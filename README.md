@@ -156,6 +156,7 @@ Older issue/PR descriptions are snapshots, not live status. Do not infer physica
 ## Documentation
 
 Start with the [documentation index](docs/README.md) for a map of architecture, contracts, operations and testing docs.
+Setup, local checks, and pull requests: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Key entry points:
 
