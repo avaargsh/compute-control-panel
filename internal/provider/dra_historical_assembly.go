@@ -20,7 +20,7 @@ func AssembleDRAHistoricalCandidate(pin KueuePreDeleteDRASnapshot, queue KueueQu
 		PriorPodClaim: DRAPodClaimObservation{
 			Pod: pin.Pod, NodeName: pin.NodeName, PodClaimAlias: pin.PodClaimAlias,
 			ConsumerContainer: pin.ConsumerContainer,
-			Claim: DRAClaimObservation{Claim: pin.Claim, PodUID: pin.Pod.UID, Device: pin.Devices[0]},
+			Claim:             DRAClaimObservation{Claim: pin.Claim, PodUID: pin.Pod.UID, Device: pin.Devices[0]},
 		},
 	}
 	if !preDeleteSnapshotMatchesReleaseCandidate(pin, candidate) {
