@@ -301,9 +301,10 @@ jobs:
           DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
         run: |
           set -euo pipefail
-          go test -count=1 -v -run '^(TestPostgresPreDeleteQueueHistory|TestPostgresPreDeleteQueueHistoryStore)$' ./internal/provider | tee predelete-queue-history-pg.log
+          go test -count=1 -v -run '^(TestPostgresPreDeleteQueueHistory|TestPostgresPreDeleteQueueHistoryStore|TestPostgresPreDeleteQueueHistoryRestrictedLogin)$' ./internal/provider | tee predelete-queue-history-pg.log
           grep -F -- '--- PASS: TestPostgresPreDeleteQueueHistory ' predelete-queue-history-pg.log
           grep -F -- '--- PASS: TestPostgresPreDeleteQueueHistoryStore ' predelete-queue-history-pg.log
+          grep -F -- '--- PASS: TestPostgresPreDeleteQueueHistoryRestrictedLogin ' predelete-queue-history-pg.log
           if grep -F -- '--- SKIP:' predelete-queue-history-pg.log; then
             echo 'queue history PostgreSQL acceptance was skipped' >&2
             exit 1
