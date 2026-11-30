@@ -14,6 +14,40 @@ func TestPostgresPreDeleteQueueHistoryStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	exercisePreDeleteQueueHistoryStore(t, store, func() *PostgresKueueJobBindingStore {
+		restarted, err := NewPostgresKueueJobBindingStore(db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return restarted
+	})
+}
+
+func TestPostgresPreDeleteQueueHistoryRestrictedLogin(t *testing.T) {
+	admin := openProviderPostgresDB(t)
+	if !postgresCurrentUserIsSuperuser(t, admin) {
+		t.Skip("requires disposable PostgreSQL superuser to provision a restricted login")
+	}
+	role := kueueTestIdent(t, "ccp_khistory_")
+	createKueueBindingRole(t, admin, role)
+	grantKueueBindingPrivileges(t, admin, role)
+	open := func() *PostgresKueueJobBindingStore {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		store, db, err := OpenDurablePostgresKueueJobBindingStore(ctx,
+			kueueBindingDSN(t, role, kueueBindingTestPassword, ""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+		return store
+	}
+	store := open()
+	exercisePreDeleteQueueHistoryStore(t, store, open)
+}
+
+func exercisePreDeleteQueueHistoryStore(t *testing.T, store *PostgresKueueJobBindingStore, reopen func() *PostgresKueueJobBindingStore) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	create := uniqueKueueRequest(t)
@@ -49,10 +83,7 @@ func TestPostgresPreDeleteQueueHistoryStore(t *testing.T) {
 	if err := store.PutPreDeleteQueueHistory(ctx, pin, q); err != nil {
 		t.Fatal(err)
 	}
-	restarted, err := NewPostgresKueueJobBindingStore(db)
-	if err != nil {
-		t.Fatal(err)
-	}
+	restarted := reopen()
 	got, ok, err := restarted.GetPreDeleteQueueHistory(ctx, pin)
 	if err != nil || !ok || got != q {
 		t.Fatalf("queue history readback: %+v ok=%t err=%v", got, ok, err)
