@@ -414,9 +414,10 @@ jobs:
           DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
         run: |
           set -euo pipefail
-          go test -count=1 -v -run '^(TestDRAHistoryRegistryPostgres|TestDRAHistoryVerificationPostgres)$' ./internal/httpapi | tee dra-history-registry-pg.log
+          go test -count=1 -v -run '^(TestDRAHistoryRegistryPostgres|TestDRAHistoryVerificationPostgres|TestDRAHistoryAttestationStorePostgres)$' ./internal/httpapi | tee dra-history-registry-pg.log
           grep -F -- '--- PASS: TestDRAHistoryRegistryPostgres ' dra-history-registry-pg.log
           grep -F -- '--- PASS: TestDRAHistoryVerificationPostgres ' dra-history-registry-pg.log
+          grep -F -- '--- PASS: TestDRAHistoryAttestationStorePostgres ' dra-history-registry-pg.log
           if grep -F -- '--- SKIP:' dra-history-registry-pg.log; then
             echo 'historical registry acceptance was skipped' >&2
             exit 1
