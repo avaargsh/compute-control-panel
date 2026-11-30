@@ -408,6 +408,19 @@ jobs:
           fi
           printf 'verified_dra_receipt_snapshot_lookup_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
 
+      - name: Require historical source registry PostgreSQL contract (no skip)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+        run: |
+          set -euo pipefail
+          go test -count=1 -v -run '^TestDRAHistoryRegistryPostgres$' ./internal/httpapi | tee dra-history-registry-pg.log
+          grep -F -- '--- PASS: TestDRAHistoryRegistryPostgres ' dra-history-registry-pg.log
+          if grep -F -- '--- SKIP:' dra-history-registry-pg.log; then
+            echo 'historical registry acceptance was skipped' >&2
+            exit 1
+          fi
+          printf 'verified_dra_history_registry_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
       - name: Require scoped historical resolver and live observation correlation (no skip)
         shell: bash
         run: |
