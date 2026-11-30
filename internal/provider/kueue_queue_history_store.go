@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+
+	"github.com/avaargsh/compute-control-panel/internal/operation"
 )
 
 // Queue history is structural evidence only. The caller must authenticate the
@@ -158,6 +160,50 @@ func (s *PostgresKueueJobBindingStore) PutPreDeleteQueueHistory(ctx context.Cont
 		VALUES($1,$2,$3,$4,$5::jsonb,$6)`, stored.Namespace, stored.TenantID,
 		stored.DeleteOperationID, stored.Digest, raw, digest); err != nil {
 		return err
+	}
+	return tx.Commit()
+}
+
+// RequirePreDeleteQueueHistory checks the exact DELETE target, stored CREATE
+// pin and immutable queue history before a caller attempts deletion. This
+// optional structural preflight is not a dispatch permit or release proof.
+// The tombstone insertion guard still owns serialization with capture.
+func (s *PostgresKueueJobBindingStore) RequirePreDeleteQueueHistory(ctx context.Context, namespace string, req Request, templateName string) error {
+	if s.usable() != nil || ctx == nil || !validKubeName(namespace) || !validKubeName(templateName) ||
+		req.Validate() != nil || req.Kind != operation.Delete {
+		return ErrInvalidKueueObservation
+	}
+	ctx, cancel := context.WithTimeout(ctx, kueueBindingQueryTimeout)
+	defer cancel()
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	snapshot, found, err := queryKueuePreDeleteSnapshot(ctx, tx, selectKueuePreDeleteSnapshotSQL,
+		namespace, req.TenantID, req.OperationID)
+	if err != nil {
+		return err
+	}
+	if !found || snapshot.ClaimTemplateName != templateName {
+		return ErrPreDeleteDRASnapshotRequired
+	}
+	pin, found, err := queryKueueCreatePin(ctx, tx, selectKueueCreatePinSQL,
+		namespace, req.TenantID, snapshot.CreateOperationID)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return ErrPreDeleteDRASnapshotRequired
+	}
+	validated, err := validateKueuePreDeleteDRASnapshot(namespace, req, pin, snapshot)
+	if err != nil || validated.Digest != snapshot.Digest {
+		return ErrPreDeleteDRASnapshotRequired
+	}
+	if _, found, err := readQueueHistory(ctx, tx, snapshot); err != nil {
+		return err
+	} else if !found {
+		return ErrPreDeleteDRASnapshotRequired
 	}
 	return tx.Commit()
 }
