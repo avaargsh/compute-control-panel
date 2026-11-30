@@ -14,9 +14,27 @@ import (
 // authenticated, tenant-scoped binding store. This is read-only history, not
 // current release authority; it cannot replace the same-transaction fence.
 func (r *Repository) ReadHistoricalReleaseCreate(ctx context.Context, pin provider.KueuePreDeleteDRASnapshot) (operation.Operation, error) {
+	if r == nil || r.db == nil || ctx == nil {
+		return operation.Operation{}, operation.ErrInvalid
+	}
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return operation.Operation{}, err
+	}
+	defer tx.Rollback()
+	o, err := readHistoricalReleaseCreateTx(ctx, tx, pin)
+	if err != nil {
+		return operation.Operation{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return operation.Operation{}, err
+	}
+	return o, nil
+}
+
+func readHistoricalReleaseCreateTx(ctx context.Context, tx *sql.Tx, pin provider.KueuePreDeleteDRASnapshot) (operation.Operation, error) {
 	var zero operation.Operation
-	if r == nil || r.db == nil || ctx == nil || pin.CreateGeneration == 0 ||
-		pin.Namespace != pin.Job.Namespace {
+	if pin.CreateGeneration == 0 || pin.Namespace != pin.Job.Namespace {
 		return zero, operation.ErrInvalid
 	}
 	for _, v := range []string{pin.TenantID, pin.WorkloadID, pin.ProviderID, pin.CreateOperationID,
@@ -25,11 +43,6 @@ func (r *Repository) ReadHistoricalReleaseCreate(ctx context.Context, pin provid
 			return zero, operation.ErrInvalid
 		}
 	}
-	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
-	if err != nil {
-		return zero, err
-	}
-	defer tx.Rollback()
 	o, err := scanOperation(tx.QueryRowContext(ctx,
 		"SELECT "+operationColumns+" FROM public.compute_operations WHERE tenant_id=$1 AND compute_operation_id=$2",
 		pin.TenantID, pin.CreateOperationID))
@@ -52,9 +65,6 @@ func (r *Repository) ReadHistoricalReleaseCreate(ctx context.Context, pin provid
 	}
 	if !exists {
 		return zero, operation.ErrObservation
-	}
-	if err := tx.Commit(); err != nil {
-		return zero, err
 	}
 	return o, nil
 }
