@@ -160,6 +160,26 @@ func admissionInspectRelease(getenv func(string) string, out io.Writer) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	remove := admissionDeleteRequest(pin.Namespace+"/"+pin.Name, pin.UID)
+	// Load the persisted history after process restart. The disposable seed
+	// is only a transport artifact, never the authority for historical queues.
+	snapshot, found, err := store.GetPreDeleteDRASnapshot(pin.Namespace, remove)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return provider.ErrUncorrelatedReleaseEvidence
+	}
+	queue, found, err := store.GetPreDeleteQueueHistory(ctx, snapshot)
+	if err != nil {
+		return err
+	}
+	if !found || queue != seed.Queue || snapshot.Claim != seed.PodClaim.Claim.Claim ||
+		snapshot.Pod != seed.PodClaim.Pod || snapshot.NodeName != seed.PodClaim.NodeName ||
+		snapshot.PodClaimAlias != seed.PodClaim.PodClaimAlias || snapshot.ConsumerContainer != seed.PodClaim.ConsumerContainer ||
+		len(snapshot.Devices) != 1 || snapshot.Devices[0] != seed.PodClaim.Claim.Device {
+		return provider.ErrUncorrelatedReleaseEvidence
+	}
+	seed.Queue = queue
 	absence, err := adapter.Inspect(ctx, remove)
 	if err != nil {
 		return err
@@ -172,6 +192,7 @@ func admissionInspectRelease(getenv func(string) string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	report["pre_delete_queue_history_reloaded"] = true
 	report["ccp_commit"] = commit
 	report["ccp_commit_source"] = "CI_CHECKOUT_UNATTESTED"
 	return writeDurable(out, report)
