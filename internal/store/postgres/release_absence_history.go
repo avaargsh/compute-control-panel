@@ -24,16 +24,29 @@ func (r *Repository) ReadDurableDeleteAbsence(ctx context.Context, tenantID, ope
 	if r == nil || r.db == nil || ctx == nil {
 		return zero, empty, operation.ErrInvalid
 	}
-	for _, v := range []string{tenantID, operationID} {
-		if v == "" || strings.TrimSpace(v) != v || strings.ContainsRune(v, 0) {
-			return zero, empty, operation.ErrInvalid
-		}
-	}
 	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return zero, empty, err
 	}
 	defer tx.Rollback()
+	o, e, err := readDurableDeleteAbsenceTx(ctx, tx, tenantID, operationID)
+	if err != nil {
+		return zero, empty, err
+	}
+	if err := tx.Commit(); err != nil {
+		return zero, empty, err
+	}
+	return o, e, nil
+}
+
+func readDurableDeleteAbsenceTx(ctx context.Context, tx *sql.Tx, tenantID, operationID string) (operation.Operation, InspectionEvidence, error) {
+	var zero operation.Operation
+	var empty InspectionEvidence
+	for _, v := range []string{tenantID, operationID} {
+		if v == "" || strings.TrimSpace(v) != v || strings.ContainsRune(v, 0) {
+			return zero, empty, operation.ErrInvalid
+		}
+	}
 	o, err := scanOperation(tx.QueryRowContext(ctx,
 		"SELECT "+operationColumns+" FROM public.compute_operations WHERE tenant_id=$1 AND compute_operation_id=$2",
 		tenantID, operationID))
@@ -110,9 +123,6 @@ func (r *Repository) ReadDurableDeleteAbsence(ctx context.Context, tenantID, ope
 		return zero, empty, operation.ErrObservation
 	}
 	if err := rows.Close(); err != nil {
-		return zero, empty, err
-	}
-	if err := tx.Commit(); err != nil {
 		return zero, empty, err
 	}
 	return o, e, nil
