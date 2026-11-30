@@ -9,13 +9,13 @@ import (
 
 func TestResolveDRAHistoricalCandidate(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		mutate     func(*KueuePreDeleteDRASnapshot, *ReleaseEvidenceCandidate, *DRAUnprepareEvent)
-		missing    bool
-		lookupErr  error
-		loadErr    error
-		wantLoads  int
-		wantErr    error
+		name      string
+		mutate    func(*KueuePreDeleteDRASnapshot, *ReleaseEvidenceCandidate, *DRAUnprepareEvent)
+		missing   bool
+		lookupErr error
+		loadErr   error
+		wantLoads int
+		wantErr   error
 	}{
 		{name: "exact history", wantLoads: 1},
 		{name: "missing snapshot", missing: true, wantErr: ErrUncorrelatedDRAUnprepare},
