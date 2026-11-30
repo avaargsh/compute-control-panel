@@ -43,6 +43,9 @@ func TestPostgresPreDeleteQueueHistoryStore(t *testing.T) {
 	if _, ok, err := store.GetPreDeleteQueueHistory(ctx, pin); err != nil || ok {
 		t.Fatalf("legacy snapshot unexpectedly has queue history: ok=%t err=%v", ok, err)
 	}
+	if err := store.RequirePreDeleteQueueHistory(ctx, namespace, remove, pin.ClaimTemplateName); !errors.Is(err, ErrPreDeleteDRASnapshotRequired) {
+		t.Fatalf("missing queue history did not block DELETE: %v", err)
+	}
 	if err := store.PutPreDeleteQueueHistory(ctx, pin, q); err != nil {
 		t.Fatal(err)
 	}
@@ -53,6 +56,29 @@ func TestPostgresPreDeleteQueueHistoryStore(t *testing.T) {
 	got, ok, err := restarted.GetPreDeleteQueueHistory(ctx, pin)
 	if err != nil || !ok || got != q {
 		t.Fatalf("queue history readback: %+v ok=%t err=%v", got, ok, err)
+	}
+	if err := restarted.RequirePreDeleteQueueHistory(ctx, namespace, remove, pin.ClaimTemplateName); err != nil {
+		t.Fatalf("valid history did not permit smoke DELETE preflight: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(*Request)
+	}{
+		{"foreign tenant", func(r *Request) { r.TenantID = "other" }},
+		{"foreign provider", func(r *Request) { r.ProviderID = "other" }},
+		{"successor UID", func(r *Request) { r.TargetResourceUID = "successor" }},
+		{"generation", func(r *Request) { r.DesiredGeneration++ }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := remove
+			tc.edit(&changed)
+			if err := restarted.RequirePreDeleteQueueHistory(ctx, namespace, changed, pin.ClaimTemplateName); err == nil {
+				t.Fatal("mismatched DELETE preflight passed")
+			}
+		})
+	}
+	if err := restarted.RequirePreDeleteQueueHistory(ctx, namespace, remove, "other-template"); err == nil {
+		t.Fatal("different ClaimTemplate passed preflight")
 	}
 	changed := q
 	changed.LocalQueue.UID = "successor"
