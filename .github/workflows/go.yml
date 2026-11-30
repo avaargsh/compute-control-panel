@@ -295,6 +295,21 @@ jobs:
             exit 1
           fi
           printf 'verified_kueue_predelete_dra_snapshot_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
+      - name: Require durable historical release evidence PostgreSQL contract (no skip)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+        run: |
+          set -euo pipefail
+          go test -count=1 -v -run '^(TestReadDurableDeleteAbsence|TestReadHistoricalReleaseCreate|TestReadHistoricalReleaseOperations)$' ./internal/store/postgres | tee release-history-pg.log
+          for test in TestReadDurableDeleteAbsence TestReadHistoricalReleaseCreate TestReadHistoricalReleaseOperations; do
+            grep -F -- "--- PASS: $test " release-history-pg.log
+          done
+          if grep -F -- '--- SKIP:' release-history-pg.log; then
+            echo 'historical release evidence PostgreSQL acceptance was skipped' >&2
+            exit 1
+          fi
+          printf 'verified_release_history_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
       - name: Require real PostgreSQL correlated release bridge acceptance (no skip)
         shell: bash
         env:
