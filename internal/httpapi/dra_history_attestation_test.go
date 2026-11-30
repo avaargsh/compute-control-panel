@@ -38,12 +38,24 @@ func TestDRAHistoryAttestationPair(t *testing.T) {
 		edit func(*[2]DRAHistoryStatement, *[2]DRAHistoryAttestation, *[2]DRAHistoryKey, *time.Time)
 	}{
 		{"exact", nil},
-		{"tampered content", func(w *[2]DRAHistoryStatement, _ *[2]DRAHistoryAttestation, _ *[2]DRAHistoryKey, _ *time.Time) { w[0].ContentDigest = w[1].ContentDigest }},
-		{"foreign tenant", func(_ *[2]DRAHistoryStatement, _ *[2]DRAHistoryAttestation, k *[2]DRAHistoryKey, _ *time.Time) { k[0].Scope.TenantID = "other" }},
-		{"revoked", func(_ *[2]DRAHistoryStatement, _ *[2]DRAHistoryAttestation, k *[2]DRAHistoryKey, _ *time.Time) { k[1].Revoked = true }},
-		{"expired now", func(_ *[2]DRAHistoryStatement, _ *[2]DRAHistoryAttestation, _ *[2]DRAHistoryKey, n *time.Time) { *n = n.Add(2 * time.Hour) }},
-		{"before key validity", func(_ *[2]DRAHistoryStatement, _ *[2]DRAHistoryAttestation, k *[2]DRAHistoryKey, _ *time.Time) { k[0].ValidFrom = now }},
-		{"role splice", func(_ *[2]DRAHistoryStatement, s *[2]DRAHistoryAttestation, _ *[2]DRAHistoryKey, _ *time.Time) { s[0] = s[1] }},
+		{"tampered content", func(w *[2]DRAHistoryStatement, _ *[2]DRAHistoryAttestation, _ *[2]DRAHistoryKey, _ *time.Time) {
+			w[0].ContentDigest = w[1].ContentDigest
+		}},
+		{"foreign tenant", func(_ *[2]DRAHistoryStatement, _ *[2]DRAHistoryAttestation, k *[2]DRAHistoryKey, _ *time.Time) {
+			k[0].Scope.TenantID = "other"
+		}},
+		{"revoked", func(_ *[2]DRAHistoryStatement, _ *[2]DRAHistoryAttestation, k *[2]DRAHistoryKey, _ *time.Time) {
+			k[1].Revoked = true
+		}},
+		{"expired now", func(_ *[2]DRAHistoryStatement, _ *[2]DRAHistoryAttestation, _ *[2]DRAHistoryKey, n *time.Time) {
+			*n = n.Add(2 * time.Hour)
+		}},
+		{"before key validity", func(_ *[2]DRAHistoryStatement, _ *[2]DRAHistoryAttestation, k *[2]DRAHistoryKey, _ *time.Time) {
+			k[0].ValidFrom = now
+		}},
+		{"role splice", func(_ *[2]DRAHistoryStatement, s *[2]DRAHistoryAttestation, _ *[2]DRAHistoryKey, _ *time.Time) {
+			s[0] = s[1]
+		}},
 		{"same signing key", func(_ *[2]DRAHistoryStatement, s *[2]DRAHistoryAttestation, k *[2]DRAHistoryKey, _ *time.Time) {
 			k[1].PublicKey = k[0].PublicKey
 			payload, err := draHistorySigningBytes(s[1].Statement)
@@ -52,7 +64,9 @@ func TestDRAHistoryAttestationPair(t *testing.T) {
 			}
 			s[1].Signature = ed25519.Sign(collectorPrivate, payload)
 		}},
-		{"zero database time", func(_ *[2]DRAHistoryStatement, _ *[2]DRAHistoryAttestation, _ *[2]DRAHistoryKey, n *time.Time) { *n = time.Time{} }},
+		{"zero database time", func(_ *[2]DRAHistoryStatement, _ *[2]DRAHistoryAttestation, _ *[2]DRAHistoryKey, n *time.Time) {
+			*n = time.Time{}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w, s, k, n := want, signed, keys, now
