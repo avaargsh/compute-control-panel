@@ -329,8 +329,15 @@ func TestPostgresKueuePreDeleteDRASnapshotIsImmutable(t *testing.T) {
 			}
 		})
 	}
-	if _, err := db.ExecContext(ctx, `TRUNCATE public.kueue_job_pre_delete_dra_snapshots`); postgresSQLState(err) != "55000" {
+	// PostgreSQL may reject a standalone TRUNCATE before invoking the
+	// immutable trigger when a companion history table references this table.
+	if _, err := db.ExecContext(ctx, `TRUNCATE public.kueue_job_pre_delete_dra_snapshots`); postgresSQLState(err) != "55000" && postgresSQLState(err) != "0A000" {
 		t.Fatalf("immutable snapshot truncate state=%s err=%v", postgresSQLState(err), err)
+	}
+	// CASCADE bypasses the foreign-key ordering restriction, not the
+	// immutable trigger. This must still fail even with the companion table.
+	if _, err := db.ExecContext(ctx, `TRUNCATE public.kueue_job_pre_delete_dra_snapshots CASCADE`); postgresSQLState(err) != "55000" {
+		t.Fatalf("immutable snapshot cascade truncate state=%s err=%v", postgresSQLState(err), err)
 	}
 }
 
