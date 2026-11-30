@@ -88,6 +88,14 @@ func TestGetPreDeleteDRASnapshotForReceiptIsTenantProviderAndIdentityScoped(t *t
 				t.Fatalf("exact receipt lookup got=%+v ok=%t err=%v", got, ok, err)
 			}
 
+			// A consumer must not be able to mutate durable history through a
+			// returned slice, including when the memory store is used.
+			got.Devices[0].Device = "caller-mutated-device"
+			reread, ok, err := store.GetPreDeleteDRASnapshotForReceipt(create.TenantID, create.ProviderID, event)
+			if err != nil || !ok || reread.Digest != want.Digest || reread.Devices[0] != event.AllocatedDevice {
+				t.Fatalf("caller mutation changed durable snapshot: got=%+v ok=%t err=%v", reread, ok, err)
+			}
+
 			if _, ok, err := store.GetPreDeleteDRASnapshotForReceipt("tenant-other", create.ProviderID, event); err != nil || ok {
 				t.Fatalf("foreign tenant resolved snapshot: ok=%t err=%v", ok, err)
 			}
@@ -135,6 +143,10 @@ func TestGetPreDeleteDRASnapshotForReceiptIsTenantProviderAndIdentityScoped(t *t
 				{name: "Pod UID", mutate: func(e *DRAUnprepareEvent) { e.PodUID = "successor-pod-uid" }},
 				{name: "Node", mutate: func(e *DRAUnprepareEvent) { e.NodeName = "successor-node" }},
 				{name: "device", mutate: func(e *DRAUnprepareEvent) { e.AllocatedDevice.Device = "successor-device" }},
+				{name: "device request", mutate: func(e *DRAUnprepareEvent) { e.AllocatedDevice.Request = "other-request" }},
+				{name: "device driver", mutate: func(e *DRAUnprepareEvent) { e.AllocatedDevice.Driver = "other.example" }},
+				{name: "device pool", mutate: func(e *DRAUnprepareEvent) { e.AllocatedDevice.Pool = "other-pool" }},
+				{name: "device share ID", mutate: func(e *DRAUnprepareEvent) { e.AllocatedDevice.ShareID += "other-share" }},
 			}
 			for _, mutation := range mutations {
 				t.Run(mutation.name, func(t *testing.T) {
