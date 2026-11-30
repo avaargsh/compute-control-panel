@@ -14,8 +14,8 @@ func TestDurableDRAHistoricalResolverRejectsUntrustedRoutes(t *testing.T) {
 	event := draReceiptTestSigned().Event
 	route := DRAHistoricalEvidenceRoute{
 		TenantID: principal.TenantID, ProviderID: "provider-a", ClusterID: event.ClusterID,
-		Namespace: event.ClaimNamespace,
-		Bindings: &provider.PostgresKueueJobBindingStore{},
+		Namespace:  event.ClaimNamespace,
+		Bindings:   &provider.PostgresKueueJobBindingStore{},
 		Operations: &postgres.Repository{},
 		Kubernetes: &provider.KubernetesObservationReader{},
 		VerifyHistory: func(context.Context, provider.KueuePreDeleteDRASnapshot, provider.KueueQueueBindingEvidence, postgres.HistoricalReleaseOperations) error {
