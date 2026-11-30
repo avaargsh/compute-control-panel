@@ -413,11 +413,12 @@ jobs:
         run: |
           set -euo pipefail
           go test -count=1 -v -run '^(TestAssembleDRAHistoricalCandidate|TestResolveDRAHistoricalCandidate|TestObserveBoundKubernetesReleaseEvidence)$' ./internal/provider | tee dra-historical-resolver-provider.log
-          go test -count=1 -v -run '^TestDurableDRAHistoricalResolverRejectsUntrustedRoutes$' ./internal/httpapi | tee dra-historical-resolver-ingress.log
+          go test -count=1 -v -run '^(TestDurableDRAHistoricalResolverRejectsUntrustedRoutes|TestDRAHistoryAttestationPair)$' ./internal/httpapi | tee dra-historical-resolver-ingress.log
           for test in TestAssembleDRAHistoricalCandidate TestResolveDRAHistoricalCandidate TestObserveBoundKubernetesReleaseEvidence; do
             grep -F -- "--- PASS: $test " dra-historical-resolver-provider.log
           done
           grep -F -- '--- PASS: TestDurableDRAHistoricalResolverRejectsUntrustedRoutes ' dra-historical-resolver-ingress.log
+          grep -F -- '--- PASS: TestDRAHistoryAttestationPair ' dra-historical-resolver-ingress.log
           if grep -F -- '--- SKIP:' dra-historical-resolver-provider.log dra-historical-resolver-ingress.log; then
             echo 'historical resolver acceptance was skipped' >&2
             exit 1
