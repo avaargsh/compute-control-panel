@@ -53,11 +53,49 @@ ALTER TABLE public.dra_history_source_revocations ENABLE ALWAYS TRIGGER dra_hist
 ALTER TABLE public.dra_history_source_revocations ENABLE ALWAYS TRIGGER dra_history_revocations_no_truncate;
 
 DO $$
+DECLARE
+    reader_oid pg_catalog.oid;
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'ccp_dra_history_reader') THEN
         CREATE ROLE ccp_dra_history_reader NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
-    ELSE
-        RAISE EXCEPTION 'ccp_dra_history_reader already exists; verify independent provisioning';
+    END IF;
+    -- Roles are cluster-wide. Permit an existing clean NOLOGIN group when
+    -- migrating another database; never repair a broader role silently.
+    SELECT oid INTO reader_oid FROM pg_catalog.pg_roles
+    WHERE rolname = 'ccp_dra_history_reader'
+      AND NOT rolcanlogin AND NOT rolsuper AND NOT rolinherit
+      AND NOT rolcreatedb AND NOT rolcreaterole
+      AND NOT rolreplication AND NOT rolbypassrls;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'ccp_dra_history_reader must be a restricted NOLOGIN role';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members WHERE member = reader_oid)
+       OR EXISTS (SELECT 1 FROM pg_catalog.pg_database WHERE datdba = reader_oid)
+       OR EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspowner = reader_oid)
+       OR EXISTS (SELECT 1 FROM pg_catalog.pg_class WHERE relowner = reader_oid)
+       OR EXISTS (SELECT 1 FROM pg_catalog.pg_proc WHERE proowner = reader_oid)
+       OR pg_catalog.has_database_privilege(reader_oid, pg_catalog.current_database(), 'CREATE')
+       OR pg_catalog.has_schema_privilege(reader_oid, 'public', 'CREATE')
+       OR pg_catalog.has_parameter_privilege(reader_oid, 'session_replication_role', 'SET')
+       OR pg_catalog.has_parameter_privilege(reader_oid, 'session_replication_role', 'ALTER SYSTEM') THEN
+        RAISE EXCEPTION 'ccp_dra_history_reader has unrelated authority';
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM pg_catalog.pg_class c
+        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+          AND (
+            pg_catalog.has_table_privilege(reader_oid, c.oid, 'SELECT')
+            OR pg_catalog.has_table_privilege(reader_oid, c.oid, 'INSERT')
+            OR pg_catalog.has_table_privilege(reader_oid, c.oid, 'UPDATE')
+            OR pg_catalog.has_table_privilege(reader_oid, c.oid, 'DELETE')
+            OR pg_catalog.has_table_privilege(reader_oid, c.oid, 'TRUNCATE')
+            OR pg_catalog.has_table_privilege(reader_oid, c.oid, 'REFERENCES')
+            OR pg_catalog.has_table_privilege(reader_oid, c.oid, 'TRIGGER')
+            OR pg_catalog.has_any_column_privilege(reader_oid, c.oid, 'SELECT,INSERT,UPDATE,REFERENCES')
+          )
+    ) THEN
+        RAISE EXCEPTION 'ccp_dra_history_reader already has public relation privileges';
     END IF;
 END
 $$;
