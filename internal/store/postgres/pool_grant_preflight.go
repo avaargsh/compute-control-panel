@@ -111,3 +111,92 @@ func CheckPoolReaderDeployment(ctx context.Context, db *sql.DB, expectedLogin st
 	}
 	return nil
 }
+
+// CheckPoolReadDeployment checks the two dedicated database login boundaries
+// before constructing a Pool read handler. It never opens a listener or
+// modifies PostgreSQL. The deployment must independently pin both DSNs to
+// the intended database and recheck after credential, role or schema changes.
+func CheckPoolReadDeployment(ctx context.Context, identityDB, grantDB *sql.DB, identityLogin, grantLogin string, requireHostRoutes bool) error {
+	if identityDB == nil || grantDB == nil || identityDB == grantDB ||
+		identityLogin == "" || grantLogin == "" || identityLogin == grantLogin {
+		return ErrPoolGrantDenied
+	}
+	if err := CheckPoolIdentityDeployment(ctx, identityDB, identityLogin); err != nil {
+		return err
+	}
+	return CheckPoolReaderDeployment(ctx, grantDB, grantLogin, requireHostRoutes)
+}
+
+// CheckPoolIdentityDeployment checks a directory-only login. It requires
+// read access to both identity tables, no write or delegation privileges,
+// no role memberships, and no other public relation or Pool-owner function
+// access. This is a candidate point-in-time catalog check, not a complete
+// database security audit or a substitute for per-request authentication.
+func CheckPoolIdentityDeployment(ctx context.Context, db *sql.DB, expectedLogin string) error {
+	if ctx == nil || db == nil || expectedLogin == "" {
+		return ErrPoolGrantDenied
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return ErrPoolGrantDenied
+	}
+	defer conn.Close()
+	var trusted bool
+	err = conn.QueryRowContext(ctx, `
+		SELECT session_user = current_user AND current_user = $1
+		  AND r.rolcanlogin AND NOT (r.rolsuper OR r.rolinherit OR r.rolcreatedb
+		    OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
+		  AND pg_catalog.current_setting('session_replication_role') = 'origin'
+		  AND NOT pg_catalog.has_parameter_privilege(current_user, 'session_replication_role', 'SET')
+		  AND NOT pg_catalog.has_parameter_privilege(current_user, 'session_replication_role', 'ALTER SYSTEM')
+		  AND NOT pg_catalog.has_database_privilege(current_user, pg_catalog.current_database(), 'CREATE')
+		  AND NOT pg_catalog.has_schema_privilege(current_user, 'public', 'CREATE')
+		  AND pg_catalog.has_schema_privilege(current_user, 'public', 'USAGE')
+		  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m
+		    WHERE m.member = r.oid OR m.roleid = r.oid)
+		FROM pg_catalog.pg_roles r WHERE r.rolname = current_user
+	`, expectedLogin).Scan(&trusted)
+	if err != nil || !trusted {
+		return ErrPoolGrantDenied
+	}
+	for _, table := range []string{"public.compute_service_identities", "public.compute_service_project_grants"} {
+		err = conn.QueryRowContext(ctx, `
+			SELECT pg_catalog.has_table_privilege(current_user, $1, 'SELECT')
+			  AND NOT pg_catalog.has_table_privilege(current_user, $1,
+			    'SELECT WITH GRANT OPTION,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+			  AND NOT pg_catalog.has_any_column_privilege(current_user, $1,
+			    'SELECT WITH GRANT OPTION,INSERT,UPDATE,REFERENCES')
+		`, table).Scan(&trusted)
+		if err != nil || !trusted {
+			return ErrPoolGrantDenied
+		}
+	}
+	// Scan the existing public schema rather than enumerating only known
+	// Pool relations, so future tables and column-level drift fail closed.
+	err = conn.QueryRowContext(ctx, `
+		SELECT NOT EXISTS (
+		  SELECT 1 FROM pg_catalog.pg_class c
+		  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+		  WHERE n.nspname = 'public'
+		    AND c.relname NOT IN ('compute_service_identities', 'compute_service_project_grants')
+		    AND CASE
+		      WHEN c.relkind IN ('r','p','v','m','f') THEN
+		        pg_catalog.has_table_privilege(current_user, c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+		        OR pg_catalog.has_any_column_privilege(current_user, c.oid, 'SELECT,INSERT,UPDATE,REFERENCES')
+		      WHEN c.relkind = 'S' THEN
+		        pg_catalog.has_sequence_privilege(current_user, c.oid, 'USAGE,SELECT,UPDATE')
+		      ELSE FALSE
+		    END
+		) AND NOT EXISTS (
+		  SELECT 1 FROM pg_catalog.pg_proc p
+		  JOIN pg_catalog.pg_roles g ON g.oid = p.proowner
+		  JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+		  WHERE n.nspname = 'public' AND g.rolname = 'ccp_pool_grant_owner'
+		    AND pg_catalog.has_function_privilege(current_user, p.oid, 'EXECUTE')
+		)
+	`).Scan(&trusted)
+	if err != nil || !trusted || ctx.Err() != nil {
+		return ErrPoolGrantDenied
+	}
+	return nil
+}
