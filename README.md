@@ -12,6 +12,8 @@ make demo
 
 That runs `go run ./cmd/ccp-demo -addr 127.0.0.1:8081`. Open `http://127.0.0.1:8081` on the same machine. See the [Demo Quickstart](docs/product/DEMO-CONSOLE-QUICKSTART.md) for verification and limitations. This is not an authenticated live Console; never expose the Demo publicly.
 
+Docker Engine on Linux, without a local Go toolchain, can run the same preview. See [Docker Demo](docs/operations/docker-demo.md). The container still binds only `127.0.0.1`, does not use PostgreSQL or Kubernetes, and does not show physical GPU readiness.
+
 ## Local checks
 
 From a checkout that contains the Makefile, select an installed Go SDK on PATH. These targets set `GOTOOLCHAIN=local` and do not download a different Go toolchain:
@@ -33,6 +35,8 @@ GOBIN="$(pwd)/bin" GOTOOLCHAIN=local go install ./cmd/ccp-demo ./cmd/compute-con
 Checkout installs and `go run` builds leave the linker values unset and fall back to Go build info. For `migrate`, use `-h`/`--help` or `-version`/`--version` alone. All other arguments are rejected before any database access.
 
 `make lint` and `make test` do not start PostgreSQL or a kind cluster. Tests that need `DATABASE_URL` skip when it is unset, so a passing local `make test` is the race command from Go validation, not that whole job. The job also applies migrations, checks schema constraints, and repeats the SIGKILL recovery test. Kind workflows are separate and are not invoked by these targets.
+
+To run that PostgreSQL portion locally, follow [Local PostgreSQL validation](docs/operations/LOCAL-POSTGRES-VALIDATION.md). It starts disposable PostgreSQL 16, creates the roles the workflow provisions, applies migrations, checks schema constraints, and runs the same race and SIGKILL commands with `DATABASE_URL` set.
 
 `bin/compute-control-panel` serves `GET /livez`, `GET /readyz`, and `GET /api/v1/meta`. It listens on `127.0.0.1:8080` unless `LISTEN_ADDR` is set. For a free local port, run `LISTEN_ADDR=127.0.0.1:0 bin/compute-control-panel` and use the address printed in the startup log. It does not mount workload, provider, host-session, or receipt handlers. `bin/kueue-observe` is a one-shot read-only Kubernetes Job observer. With no flags it exits before contacting Kubernetes (`all Job identity and credential-path flags are required`). In-cluster execution was not verified.
 
@@ -189,6 +193,8 @@ Older issue/PR descriptions are snapshots, not live status. Do not infer physica
 `gpu-compute-platform` is retired. All new Compute implementation, adapters, economics and release evidence belong here. See [migration matrix](docs/migration/GPU-COMPUTE-PLATFORM-CONSOLIDATION.md).
 
 ## Documentation
+
+Setup, local checks, and pull requests: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Start with the [documentation index](docs/README.md) for a map of architecture, contracts, operations and testing docs.
 
