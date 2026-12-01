@@ -22,14 +22,14 @@ From a checkout that contains the Makefile, select an installed Go SDK on PATH. 
 make help
 make lint   # gofmt -l ., go vet ./..., go mod verify
 make test   # go test -race -count=1 ./...
-make build  # writes bin/ccp-demo, bin/compute-control-panel, bin/migrate, bin/kueue-observe
+make build  # writes bin/ccp-demo, bin/ccp-console, bin/compute-control-panel, bin/migrate, bin/kueue-observe
 make clean  # deletes bin/ only; it does not clear the Go build cache
 ```
 
-`bin/compute-control-panel -version` prints `<binary> <version> (commit <sha>[, dirty], built <date>)` and exits. `make build` embeds those values with `-ldflags` (`VERSION` defaults to `git describe --tags --always --dirty`, or `dev` when git is unavailable; `DATE` is UTC and honors `SOURCE_DATE_EPOCH` as non-negative decimal Unix seconds; an invalid value stops the build before writing binaries). `ccp-demo`, `migrate`, and `kueue-observe` accept the same flag. From the repository root, install just the four user-facing binaries into a directory of your choice:
+`bin/compute-control-panel -version` prints `<binary> <version> (commit <sha>[, dirty], built <date>)` and exits. `make build` embeds those values with `-ldflags` (`VERSION` defaults to `git describe --tags --always --dirty`, or `dev` when git is unavailable; `DATE` is UTC and honors `SOURCE_DATE_EPOCH` as non-negative decimal Unix seconds; an invalid value stops the build before writing binaries). `ccp-demo`, `ccp-console`, `migrate`, and `kueue-observe` accept the same standalone flag. In the integrated candidate checkout, install the five user-facing binaries into a directory of your choice:
 
 ```bash
-GOBIN="$(pwd)/bin" GOTOOLCHAIN=local go install ./cmd/ccp-demo ./cmd/compute-control-panel ./cmd/migrate ./cmd/kueue-observe
+GOBIN="$(pwd)/bin" GOTOOLCHAIN=local go install ./cmd/ccp-demo ./cmd/ccp-console ./cmd/compute-control-panel ./cmd/migrate ./cmd/kueue-observe
 ```
 
 Checkout installs and `go run` builds leave the linker values unset and fall back to Go build info. For `migrate`, use `-h`/`--help` or `-version`/`--version` alone. All other arguments are rejected before any database access.
@@ -39,6 +39,8 @@ Checkout installs and `go run` builds leave the linker values unset and fall bac
 To run that PostgreSQL portion locally, follow [Local PostgreSQL validation](docs/operations/LOCAL-POSTGRES-VALIDATION.md). It starts disposable PostgreSQL 16, creates the roles the workflow provisions, applies migrations, checks schema constraints, and runs the same race and SIGKILL commands with `DATABASE_URL` set.
 
 `bin/compute-control-panel` serves `GET /livez`, `GET /readyz`, and `GET /api/v1/meta`. It listens on `127.0.0.1:8080` unless `LISTEN_ADDR` is set. For a free local port, run `LISTEN_ADDR=127.0.0.1:0 bin/compute-control-panel` and use the address printed in the startup log. It does not mount workload, provider, host-session, or receipt handlers. `bin/kueue-observe` is a one-shot read-only Kubernetes Job observer. With no flags it exits before contacting Kubernetes (`all Job identity and credential-path flags are required`). In-cluster execution was not verified.
+
+The opt-in `bin/ccp-console` is a separate, loopback-only HTTPS Live Console, not the synthetic Docker image or a production API. Follow the [Live Console quickstart](docs/product/LIVE-CONSOLE-LOCAL-QUICKSTART.md). The candidate `bin/compute-control-panel --check-pool-database` command is a read-only deployment check; see [Pool evidence candidate](docs/product/POOL-EVIDENCE-FILE-CANDIDATE.md). Neither command enables the default Pool API.
 
 ### Apply the database migrations
 
