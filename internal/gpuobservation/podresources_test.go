@@ -40,14 +40,14 @@ func TestNormalizePodResourcesRejectsMalformedSnapshot(t *testing.T) {
 		}}}}
 	}
 	for name, mutate := range map[string]func(*PodResourcesResponse){
-		"missing namespace": func(r *PodResourcesResponse) { r.Pods[0].Namespace = "" },
-		"duplicate pod": func(r *PodResourcesResponse) { r.Pods = append(r.Pods, r.Pods[0]) },
-		"duplicate container": func(r *PodResourcesResponse) { r.Pods[0].Containers = append(r.Pods[0].Containers, r.Pods[0].Containers[0]) },
-		"duplicate device": func(r *PodResourcesResponse) { r.Pods[0].Containers[0].Devices[0].DeviceIDs = []string{"opaque", "opaque"} },
-		"blank device": func(r *PodResourcesResponse) { r.Pods[0].Containers[0].Devices[0].DeviceIDs = []string{""} },
-		"missing resource": func(r *PodResourcesResponse) { r.Pods[0].Containers[0].Devices[0].ResourceName = "" },
+		"missing namespace":       func(r *PodResourcesResponse) { r.Pods[0].Namespace = "" },
+		"duplicate pod":           func(r *PodResourcesResponse) { r.Pods = append(r.Pods, r.Pods[0]) },
+		"duplicate container":     func(r *PodResourcesResponse) { r.Pods[0].Containers = append(r.Pods[0].Containers, r.Pods[0].Containers[0]) },
+		"duplicate device":        func(r *PodResourcesResponse) { r.Pods[0].Containers[0].Devices[0].DeviceIDs = []string{"opaque", "opaque"} },
+		"blank device":            func(r *PodResourcesResponse) { r.Pods[0].Containers[0].Devices[0].DeviceIDs = []string{""} },
+		"missing resource":        func(r *PodResourcesResponse) { r.Pods[0].Containers[0].Devices[0].ResourceName = "" },
 		"missing claim namespace": func(r *PodResourcesResponse) { r.Pods[0].Containers[0].Claims = []ClaimReference{{Name: "claim"}} },
-		"too many pods": func(r *PodResourcesResponse) { r.Pods = make([]PodResources, maxPodResourceRecords+1) },
+		"too many pods":           func(r *PodResourcesResponse) { r.Pods = make([]PodResources, maxPodResourceRecords+1) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := valid()
