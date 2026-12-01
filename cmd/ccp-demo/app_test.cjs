@@ -48,7 +48,7 @@ async function preview(items) {
   await vm.runInContext(app, context, { filename: "app.js" });
   const dashboard = text(get("view"));
   gpus.click();
-  return { dashboard, gpus: text(get("view")), readSnapshot: vm.runInContext("readObservationSnapshot", context) };
+  return { dashboard, gpus: text(get("view")), readSnapshot: vm.runInContext("readObservationSnapshot", context), login: vm.runInContext("liveLogin", context), logout: vm.runInContext("liveLogout", context) };
 }
 
 function quantity(capacity, allocatable = capacity) {
@@ -245,4 +245,25 @@ test("explicit observation mode and live session fences never fall back", async 
       : ["/api/v1/observations"];
     assert.deepEqual(paths, expected.slice(0, count), name);
   }
+});
+
+test("live login and logout reuse same-origin endpoints and reject unverified responses", async () => {
+  const { login, logout } = await preview([]);
+  const calls = [];
+  const fetcher = async (path, options) => {
+    calls.push([path, options]);
+    assert.equal(options.cache, "no-store");
+    assert.equal(options.credentials, "same-origin");
+    assert.equal(options.redirect, "error");
+    return { ok: true, status: path.endsWith("/logout") ? 204 : 200,
+      json: async () => ({ authenticated: true, csrf_token: "fixture-token" }) };
+  };
+  await login("fixture-admin", "fixture-password", fetcher);
+  await logout(fetcher);
+  assert.deepEqual(calls.map(([p]) => p), ["/api/v1/console/login", "/api/v1/console/session", "/api/v1/console/logout"]);
+  assert.equal(calls[0][1].method, "POST");
+  assert.deepEqual(JSON.parse(calls[0][1].body), { username: "fixture-admin", password: "fixture-password" });
+  assert.equal(calls[2][1].headers["X-CCP-CSRF"], "fixture-token");
+  await assert.rejects(login("a", "b", async () => ({ ok: false })));
+  await assert.rejects(logout(async () => ({ ok: true, json: async () => ({ authenticated: true }) })));
 });

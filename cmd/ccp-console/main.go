@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/avaargsh/compute-control-panel/internal/consoleauth"
+	"github.com/avaargsh/compute-control-panel/internal/consoleui"
 	"github.com/avaargsh/compute-control-panel/internal/kubeinventory"
 )
 
@@ -28,6 +29,7 @@ type liveConfig struct {
 	Auth      consoleauth.Config
 	Inventory kubeinventory.Config
 	Reference referenceConfig
+	UIEnabled bool
 }
 
 func newLiveHandler(cfg liveConfig) (http.Handler, error) {
@@ -42,14 +44,20 @@ func newLiveHandler(cfg liveConfig) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
+	var api http.Handler
 	if !cfg.Reference.Enabled {
-		return consoleauth.NewHandler(cfg.Auth, reader)
+		api, err = consoleauth.NewHandler(cfg.Auth, reader)
+	} else {
+		references, sourceErr := newReferenceReader(cfg.Inventory, cfg.Reference)
+		if sourceErr != nil {
+			return nil, sourceErr
+		}
+		api, err = consoleauth.NewHandlerWithGPUReferences(cfg.Auth, reader, references, cfg.Reference.Resource)
 	}
-	references, err := newReferenceReader(cfg.Inventory, cfg.Reference)
-	if err != nil {
-		return nil, err
+	if err != nil || !cfg.UIEnabled {
+		return api, err
 	}
-	return consoleauth.NewHandlerWithGPUReferences(cfg.Auth, reader, references, cfg.Reference.Resource)
+	return consoleui.LiveHandler(strings.TrimPrefix(cfg.Auth.Origin, "https://"), api)
 }
 
 const consoleHost = "127.0.0.1"
@@ -203,6 +211,7 @@ func main() {
 	token := flag.String("kube-token-file", "", "rotatable read-only ServiceAccount token file")
 	resources := flag.String("gpu-resources", "", "comma-separated explicit extended resource names")
 	checkConfig := flag.Bool("check-config", false, "validate local configuration without listening or contacting Kubernetes")
+	uiEnabled := flag.Bool("ui-enable", false, "explicitly enable local read-only Live browser UI")
 	reference := registerReferenceFlags(flag.CommandLine)
 	flag.Parse()
 	if flag.NArg() != 0 {
@@ -223,6 +232,7 @@ func main() {
 			SessionTTL: time.Hour, Now: time.Now,
 		},
 		Reference: *reference,
+		UIEnabled: *uiEnabled,
 		Inventory: kubeinventory.Config{
 			APIServer: *api, CAFile: *ca, TokenFile: *token, ClusterID: *cluster,
 			TenantID: *tenant, ProjectID: *project, ResourceNames: strings.Split(*resources, ","),

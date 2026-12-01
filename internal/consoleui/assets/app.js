@@ -3,6 +3,7 @@
 // Standalone, dependency-free product-preview UI. The production React
 // console will reuse the same observation wire contract, not this demo server.
 const $ = (id) => document.getElementById(id);
+const liveMode = document.body?.dataset?.mode === "live";
 const state = { page: "dashboard", items: [], generatedAt: "", loaded: false, failed: false };
 let freshnessTimer = null;
 const pages = {
@@ -134,20 +135,20 @@ function renderDashboard(root) {
   const nodes = clusterItems();
   const gpus = gpuItems();
   const cards = node("div", "card-grid");
-  cards.append(metric("纳管集群（演示）", new Set(nodes.map((item) => item.resource?.cluster_id)).size,
-    "集群连接未实际建立"));
+  cards.append(metric(liveMode ? "已观察集群" : "纳管集群（演示）", new Set(nodes.map((item) => item.resource?.cluster_id)).size,
+    liveMode ? "仅当前授权项目的观察结果" : "集群连接未实际建立"));
   cards.append(metric("节点上报数量", nodes.length, "包含正常与异常节点"));
   cards.append(metric("GPU 资源上报容量", sumReported(gpus, "capacity"),
     "来自 Node.status.capacity · 非空闲数量"));
   root.append(cards);
-  root.append(panel("节点状态", "观察来源：synthetic/demo", ["节点", "集群", "状态", "诊断代码", "观察时间"], nodeRows(nodes)));
+  root.append(panel("节点状态", liveMode ? "观察来源：Kubernetes Node.status" : "观察来源：synthetic/demo", ["节点", "集群", "状态", "诊断代码", "观察时间"], nodeRows(nodes)));
   root.append(note("注意：节点的 allocatable 是 Kubernetes 声明的可分配资源总量，不代表当前空闲 GPU；GPU 物理 UID、占用和释放状态需要独立证据。"));
 }
 
 function renderClusters(root) {
   const nodes = clusterItems();
   const cards = node("div", "card-grid");
-  cards.append(metric("节点总量", nodes.length, "模拟的 Node 对象"));
+  cards.append(metric("节点总量", nodes.length, liveMode ? "当前授权项目的 Node 对象" : "模拟的 Node 对象"));
   cards.append(metric("Ready 节点", nodes.filter((item) => effectiveStatus(item) === "AVAILABLE").length,
     "仅表示节点 Ready 观察"));
   cards.append(metric("需关注 / 不可用", nodes.filter((item) => !["AVAILABLE"].includes(effectiveStatus(item))).length,
@@ -192,7 +193,7 @@ function render() {
   clear(root);
   if (!state.loaded || state.failed) {
     root.append(node("div", "empty-state", state.failed ?
-      "无法读取本地 Demo 数据。请检查本地演示服务后重试。" : "正在加载观察数据…"));
+      (liveMode ? "Live 数据未验证，请登录或刷新。没有模拟数据回退。" : "无法读取本地 Demo 数据。请检查本地演示服务后重试。") : "正在加载观察数据…"));
     return;
   }
   if (state.page === "dashboard") renderDashboard(root);
@@ -264,7 +265,112 @@ async function readObservationSnapshot(mode, fetcher = fetch) {
   return payload;
 }
 
+// Browser session operations use only existing same-origin endpoints.
+// Never persist credentials, cookies, CSRF values or observation snapshots.
+async function consoleRequest(path, options = {}, fetcher = fetch) {
+  const response = await fetcher(path, {
+    ...options, cache: "no-store", credentials: "same-origin", redirect: "error",
+    headers: { Accept: "application/json", ...options.headers },
+  });
+  if (!response.ok) throw new Error("console request failed");
+  return response;
+}
+
+async function liveLogin(username, password, fetcher = fetch) {
+  const response = await consoleRequest("/api/v1/console/login", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username, password }),
+  }, fetcher);
+  if ((await response.json())?.authenticated !== true) throw new Error("login unverified");
+}
+
+async function liveLogout(fetcher = fetch) {
+  const session = await (await consoleRequest("/api/v1/console/session", {}, fetcher)).json();
+  if (session?.authenticated !== true || typeof session.csrf_token !== "string" || !session.csrf_token) {
+    throw new Error("logout session unverified");
+  }
+  const response = await consoleRequest("/api/v1/console/logout", {
+    method: "POST", headers: { "X-CCP-CSRF": session.csrf_token },
+  }, fetcher);
+  if (response.status !== 204) throw new Error("logout unverified");
+}
+
+let liveBusy = false;
+let livePaused = false;
+let liveEpoch = 0;
+
+function clearLive(message, failed = true) {
+  state.items = [];
+  state.generatedAt = "";
+  state.loaded = true;
+  state.failed = failed;
+  $("connection").textContent = message;
+  $("connection").classList.toggle("error", failed);
+  $("source").textContent = "未验证";
+  $("observed").textContent = "—";
+  renderTimed();
+}
+
+function liveControls() {
+  for (const id of ["login", "logout", "refresh", "username", "password"]) {
+    $(id).disabled = liveBusy;
+  }
+}
+
+async function runLiveAction(action) {
+  if (liveBusy) return;
+  liveBusy = true;
+  const epoch = ++liveEpoch;
+  clearLive("正在验证 Live 会话…", false);
+  // A loading state must not render even empty success metrics.
+  state.loaded = false;
+  renderTimed();
+  liveControls();
+  try {
+    if (action === "login") {
+      const username = $("username").value;
+      const password = $("password").value;
+      $("password").value = "";
+      await liveLogin(username, password);
+    }
+    if (action === "logout") {
+      livePaused = true;
+      await liveLogout();
+      if (epoch === liveEpoch) clearLive("已退出登录");
+      return;
+    }
+    const payload = await readObservationSnapshot("live");
+    if (epoch !== liveEpoch || document.visibilityState === "hidden") return;
+    state.items = payload.items;
+    state.generatedAt = payload.generated_at;
+    state.loaded = true;
+    state.failed = false;
+    $("connection").textContent = "Live 数据已验证";
+    $("connection").classList.remove("error");
+    $("source").textContent = "Kubernetes Node.status";
+    $("observed").textContent = timeLabel(payload.generated_at);
+    renderTimed();
+  } catch {
+    if (epoch === liveEpoch) clearLive(action === "logout"
+      ? "退出未确认，数据已清除。请重试退出。"
+      : "Live 会话或数据读取失败，请登录或刷新。");
+  } finally {
+    liveBusy = false;
+    liveControls();
+  }
+}
+
+function invalidateLive() {
+  liveEpoch++;
+  $("password").value = "";
+  clearLive("Live 数据已清除，返回页面后重新验证");
+}
+
 async function refresh() {
+  if (liveMode) {
+    livePaused = false;
+    return runLiveAction("refresh");
+  }
   const button = $("refresh");
   button.disabled = true;
   $("connection").textContent = "读取中…";
@@ -303,6 +409,26 @@ document.querySelectorAll("[data-page]").forEach((button) => {
 });
 $("refresh").addEventListener("click", refresh);
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") renderTimed();
+  if (!liveMode) {
+    if (document.visibilityState === "visible") renderTimed();
+    return;
+  }
+  if (document.visibilityState === "hidden") invalidateLive();
+  else if (!livePaused) void runLiveAction("refresh");
 });
+if (liveMode) {
+  $("login").addEventListener("click", () => {
+    if (liveBusy) return;
+    livePaused = false;
+    return runLiveAction("login");
+  });
+  $("logout").addEventListener("click", () => runLiveAction("logout"));
+  window.addEventListener("pagehide", invalidateLive);
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted && !livePaused) void runLiveAction("refresh");
+  });
+  setInterval(() => {
+    if (!livePaused && document.visibilityState !== "hidden") void runLiveAction("refresh");
+  }, 15000);
+}
 refresh();
