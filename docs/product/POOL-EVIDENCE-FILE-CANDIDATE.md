@@ -23,6 +23,23 @@ are still mandatory. A signed older snapshot can be accepted only within the
 current authority and freshness window; this is not a durable anti-replay
 watermark, atomic revocation or physical capacity proof.
 
+## Deployment credential preflight (candidate)
+
+Use two distinct restricted PostgreSQL login connections: the identity
+directory login has SELECT on the two service identity/project grant tables
+only, while the Pool grant login executes the restricted Pool authority
+functions and has no raw table access. Neither is an administrator login.
+Before constructing a handler, call `postgres.CheckPoolReadDeployment`
+with both trusted expected login names and the host-route requirement.
+The check denies missing directory reads, directory writes and grant options,
+access to other public relations, Pool-owner functions and role memberships
+on the identity login, and applies the existing Pool reader ACL preflight.
+
+This is a point-in-time catalog check, not per-connection authentication,
+database-instance identity proof or a complete DBA audit. Pin both DSNs
+independently to the intended database, do not log them, and recheck on
+credential, schema or role changes. The route remains unmounted.
+
 Next deployment step: bind this reader to the existing
 ComputePoolReadDependencies.ReadEvidence callback with an independently pinned
 PoolHostAuthorityResolver. Keep the route unmounted until deployment role
