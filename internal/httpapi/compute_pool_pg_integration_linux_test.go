@@ -75,6 +75,45 @@ func TestComputePoolRestrictedLoginPostgres(t *testing.T) {
 			t.Fatalf("deployment preflight want=%t err=%v", want, err)
 		}
 	}
+	// Both credentials must satisfy their own boundary before mounting a
+	// handler. Use committed grants so the actual login observes drift.
+	checkPair := func(identity, grant *sql.DB, want bool) {
+		t.Helper()
+		err := postgres.CheckPoolReadDeployment(ctx, identity, grant, "ccp_pool_http_identity_ci", "ccp_pool_http_reader_ci", false)
+		if (err == nil) != want {
+			t.Fatalf("paired deployment preflight want=%t err=%v", want, err)
+		}
+	}
+	checkPair(identityDB, grantDB, true)
+	checkPair(admin, grantDB, false)
+	checkPair(grantDB, identityDB, false)
+	checkPair(grantDB, grantDB, false)
+	for _, drift := range []struct {
+		grant, restore string
+	}{
+		{"GRANT UPDATE(status) ON public.compute_service_project_grants TO ccp_pool_http_identity_ci",
+			"REVOKE UPDATE(status) ON public.compute_service_project_grants FROM ccp_pool_http_identity_ci"},
+		{"GRANT SELECT(status) ON public.compute_service_project_grants TO ccp_pool_http_identity_ci WITH GRANT OPTION",
+			"REVOKE SELECT(status) ON public.compute_service_project_grants FROM ccp_pool_http_identity_ci"},
+		{"GRANT SELECT ON public.compute_identity_directory_audit TO ccp_pool_http_identity_ci",
+			"REVOKE SELECT ON public.compute_identity_directory_audit FROM ccp_pool_http_identity_ci"},
+		{"GRANT EXECUTE ON FUNCTION public.compute_pool_read_authority(text,text,text,text,text,text,text,text,text,text) TO ccp_pool_http_identity_ci",
+			"REVOKE EXECUTE ON FUNCTION public.compute_pool_read_authority(text,text,text,text,text,text,text,text,text,text) FROM ccp_pool_http_identity_ci"},
+		{"GRANT ccp_pool_grant_reader TO ccp_pool_http_identity_ci WITH INHERIT TRUE, SET FALSE",
+			"REVOKE ccp_pool_grant_reader FROM ccp_pool_http_identity_ci"},
+		{"REVOKE SELECT ON public.compute_service_project_grants FROM ccp_pool_http_identity_ci",
+			"GRANT SELECT ON public.compute_service_project_grants TO ccp_pool_http_identity_ci"},
+	} {
+		if _, err := admin.ExecContext(ctx, drift.grant); err != nil {
+			t.Fatal(err)
+		}
+		checkPair(identityDB, grantDB, false)
+		if _, err := admin.ExecContext(ctx, drift.restore); err != nil {
+			t.Fatal(err)
+		}
+		checkPair(identityDB, grantDB, true)
+	}
+	t.Log("pool_identity_preflight=PASS postgres=real paired_logins=verified admin=denied swapped=denied reused=denied column_write=denied delegate=denied audit_read=denied pool_execute=denied membership=denied missing_read=denied restored=accepted")
 	checkPreflight(grantDB, true)
 	checkPreflight(admin, false)
 	checkPreflight(identityDB, false)
