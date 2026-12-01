@@ -113,6 +113,15 @@ jobs:
         env:
           DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
         run: go test -race -count=1 ./...
+      - name: Require native NVML CPU stub fixture (no skip)
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          bash native/nvml_probe/test_fixture.sh | tee "$log"
+          grep -Eq '^--- PASS: TestNVMLNativeFixture ' "$log"
+          if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
       - name: SIGKILL recovery repeatability
         env:
           DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
