@@ -29,3 +29,9 @@ No new dependency, deployment mount, API endpoint, GPU rental or scheduler chang
 - The production adapter must pin node identity, independently resolve Pod/Claim UIDs and the plugin/DRA mapping, and retain observations and revisions for reconciliation with control-plane reservations. No capacity or occupancy signature is issued here.
 
 CPU tests exercise the normalized boundary using an injected reader, not an actual kubelet socket or NVIDIA driver. Transport and hardware acceptance remain pending.
+
+## Linux local socket dialer
+
+`DialPodResourcesSocket` is a Linux-only connection primitive for the future official PodResources v1 gRPC client. It requires a configured clean absolute filesystem socket path, checks the kernel-reported peer UID and positive PID with SO_PEERCRED, compares endpoint file identity before and after connection, and bounds the dial context to five seconds. Rejected connections are closed. The deployment must protect parent directories and mount/user namespaces; endpoint rechecking does not eliminate all path races, and a matching UID does not authenticate the kubelet process or Kubernetes Node UID. This primitive does not perform gRPC, protobuf decoding, RPC deadlines or message-size limits. No host mount is added.
+
+Local isolated Linux validation (Go 1.23.2): test-first RED failed to compile because the dialer was missing; after implementation, both real Unix-socket tests passed under `go test -race`, and `go vet` passed. These are not real kubelet or full repository validation. Repository Go 1.27.4 hosted CI remains required.
