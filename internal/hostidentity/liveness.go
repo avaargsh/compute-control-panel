@@ -40,6 +40,7 @@ type HostLiveness struct {
 	Corroborated bool
 	ReasonCode   string
 	ExpiresAt    time.Time
+	receipt      HostLivenessReceipt
 }
 
 // CorrelateHostLiveness combines trusted read-side snapshots only. Clocks

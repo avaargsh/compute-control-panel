@@ -69,6 +69,7 @@ func ObserveHostLiveness(ctx context.Context, scope ObservationScope,
 		if bound := before.ObservedAt.Add(maxObservationAge); bound.Before(result.ExpiresAt) {
 			result.ExpiresAt = bound
 		}
+		result.receipt = HostLivenessReceipt{scope: scope, epoch: after.Epoch, sequence: after.Sequence, recordedAt: after.LastRecordedAt, nodeVersion: lease.NodeResourceVersion, leaseUID: lease.LeaseUID, leaseVersion: lease.LeaseResourceVersion, observedAt: after.ObservedAt, expiresAt: result.ExpiresAt}
 	}
 	return result, nil
 }
