@@ -119,13 +119,9 @@ func readIdentityFrame(ctx context.Context, read IdentityJSONReader, nodeName, n
 		return IdentityFrame{}, err
 	}
 	f := IdentityFrame{ReadStarted: time.Now().UTC()}
-	var n identityNode
-	if err := read(ctx, "/api/v1/nodes/"+nodeName, &n); err != nil {
+	m, err := readPinnedNodeIdentity(ctx, read, nodeName, nodeUID)
+	if err != nil {
 		return IdentityFrame{}, err
-	}
-	m := n.Metadata
-	if n.APIVersion != "v1" || n.Kind != "Node" || m.Namespace != "" || m.Name != nodeName || m.UID != nodeUID || !validObservationID(m.ResourceVersion) || m.DeletionTimestamp != nil {
-		return IdentityFrame{}, invalid
 	}
 	f.NodeName, f.NodeUID, f.NodeResourceVersion = m.Name, m.UID, m.ResourceVersion
 	revision, continuation := "", ""
@@ -175,4 +171,28 @@ func readIdentityFrame(ctx context.Context, read IdentityJSONReader, nodeName, n
 		seenTokens[continuation] = true
 	}
 	return IdentityFrame{}, invalid
+}
+
+// readPinnedNodeIdentity shares the exact GET-only Node validation used by
+// both scoped PodResources and native observation. The configured reader
+// must establish API origin and credential trust.
+func readPinnedNodeIdentity(ctx context.Context, read IdentityJSONReader, nodeName, nodeUID string) (identityMetadata, error) {
+	if ctx == nil || read == nil || !identityDNSName(nodeName) || !validObservationID(nodeUID) {
+		return identityMetadata{}, errors.New("invalid pinned Node configuration")
+	}
+	if err := ctx.Err(); err != nil {
+		return identityMetadata{}, err
+	}
+	var n identityNode
+	if err := read(ctx, "/api/v1/nodes/"+nodeName, &n); err != nil {
+		return identityMetadata{}, err
+	}
+	m := n.Metadata
+	if n.APIVersion != "v1" || n.Kind != "Node" || m.Namespace != "" || m.Name != nodeName || m.UID != nodeUID || !validObservationID(m.ResourceVersion) || m.DeletionTimestamp != nil {
+		return identityMetadata{}, errors.New("invalid or changed pinned Kubernetes Node")
+	}
+	if err := ctx.Err(); err != nil {
+		return identityMetadata{}, err
+	}
+	return m, nil
 }
