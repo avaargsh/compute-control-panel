@@ -5,6 +5,8 @@ import (
 	"crypto/ed25519"
 	"testing"
 	"time"
+
+	"github.com/avaargsh/compute-control-panel/internal/hostidentity"
 )
 
 func TestProjectInventoryPoolView(t *testing.T) {
@@ -228,6 +230,81 @@ func TestProjectInventoryPoolView(t *testing.T) {
 				return query, nil
 			}, 30*time.Second); err == nil || got != (InventoryPoolView{}) {
 			t.Fatalf("cancelled read accepted: %+v err=%v", got, err)
+		}
+	})
+	t.Run("query rechecks scoped host receipts", func(t *testing.T) {
+		binding := InventoryPoolBinding{Scope: fence.Scope, ProviderID: fence.ProviderID, ClusterUID: fence.ClusterUID}
+		scope := hostidentity.ObservationScope{TenantID: fence.Scope.Tenant, HostID: "host-a", ProviderID: fence.ProviderID, ClusterScope: "trusted-cluster-route", NodeUID: "node-a"}
+		observe := func(at time.Time, seq int64) hostidentity.HostLivenessReceipt {
+			t.Helper()
+			h := hostidentity.HeartbeatObservation{
+				Scope: scope, Epoch: 1, Sequence: seq, ObservedAt: at.Add(-2 * time.Millisecond),
+				LastRecordedAt: now.Add(-time.Second),
+				Freshness: hostidentity.HeartbeatFreshness{State: hostidentity.HeartbeatFresh, ExpiresAt: now.Add(5 * time.Second)},
+			}
+			lease := hostidentity.NodeLeaseEvidence{
+				Scope: scope, ObservedAt: at.Add(-time.Millisecond), ExpiresAt: now.Add(5 * time.Second),
+				NodeResourceVersion: "1", LeaseUID: "lease-a", LeaseResourceVersion: "2", Fresh: true,
+			}
+			n := 0
+			got, err := hostidentity.ObserveHostLiveness(context.Background(), scope, func(context.Context) (hostidentity.HeartbeatObservation, error) {
+				n++
+				if n == 2 {
+					h.ObservedAt = at
+				}
+				return h, nil
+			}, func(context.Context) (hostidentity.NodeLeaseEvidence, error) { return lease, nil }, 10*time.Second)
+			receipt, ok := got.Receipt()
+			if err != nil || !ok {
+				t.Fatalf("receipt missing: %+v err=%v", got, err)
+			}
+			return receipt
+		}
+		first := PoolHostObservation{Route: PoolHostRoute{Pool: binding, Host: scope}, Receipt: observe(now, 1)}
+		second := first
+		second.Receipt = observe(now.Add(time.Millisecond), 1)
+		for _, tc := range []struct {
+			name   string
+			change func(*InventoryPoolHostAuthority)
+			fail   bool
+		}{
+			{"same receipt source with fresh timestamp", func(*InventoryPoolHostAuthority) {}, false},
+			{"changed heartbeat", func(a *InventoryPoolHostAuthority) { a.Hosts[0].Receipt = observe(now.Add(time.Millisecond), 2) }, true},
+			{"host removed", func(a *InventoryPoolHostAuthority) { a.Hosts = nil }, true},
+			{"duplicate host", func(a *InventoryPoolHostAuthority) { a.Hosts = append(a.Hosts, a.Hosts[0]) }, true},
+			{"foreign project route", func(a *InventoryPoolHostAuthority) { a.Hosts[0].Route.Pool.Scope.Project = "foreign" }, true},
+			{"foreign physical cluster", func(a *InventoryPoolHostAuthority) { a.Hosts[0].Route.Pool.ClusterUID = "foreign" }, true},
+			{"different cluster route", func(a *InventoryPoolHostAuthority) { a.Hosts[0].Route.Host.ClusterScope = "foreign" }, true},
+			{"raw coverage injection", func(a *InventoryPoolHostAuthority) { a.Authority.Hosts = hosts }, true},
+			{"provider draining", func(a *InventoryPoolHostAuthority) { a.Authority.Registered = false }, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				calls := 0
+				got, err := ReadInventoryPoolViewWithHosts(context.Background(), binding,
+					func(context.Context, InventoryPoolBinding) (InventoryPoolHostAuthority, error) {
+						calls++
+						a := InventoryPoolHostAuthority{
+							Authority: InventoryPoolAuthority{Fence: fence, Policies: policies, Revision: "grant-1", ProviderVersion: 1, Registered: true, ObservedAt: now},
+							Hosts: []PoolHostObservation{first},
+						}
+						if calls == 2 {
+							a.Authority.ObservedAt = now.Add(time.Millisecond)
+							a.Hosts[0] = second
+							tc.change(&a)
+						}
+						return a, nil
+					}, func(context.Context, InventoryRevisionFence) (InventoryPoolEvidence, error) { return query, nil }, 30*time.Second)
+				if calls != 2 {
+					t.Fatalf("authority calls=%d", calls)
+				}
+				if tc.fail {
+					if err == nil || got != (InventoryPoolView{}) {
+						t.Fatalf("unsafe query: %+v err=%v", got, err)
+					}
+				} else if err != nil || got != view {
+					t.Fatalf("expected original projection: %+v err=%v", got, err)
+				}
+			})
 		}
 	})
 	if got, err := VerifyInventoryPoolView(aliases.ValidUntil(), query, policies, fence, hosts); err == nil || got != (InventoryPoolView{}) {
