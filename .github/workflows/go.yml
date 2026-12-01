@@ -113,6 +113,17 @@ jobs:
         env:
           DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
         run: go test -race -count=1 ./...
+      - name: Require durable Allocation GPU lineage PostgreSQL test (no skip)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          go test -race -count=1 -v -run '^TestReadAllocationGPUCreateLineagePostgres$' ./internal/store/postgres | tee "$log"
+          grep -Eq '^--- PASS: TestReadAllocationGPUCreateLineagePostgres ' "$log"
+          if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
       - name: Require native NVML CPU stub fixture (no skip)
         shell: bash
         run: |
