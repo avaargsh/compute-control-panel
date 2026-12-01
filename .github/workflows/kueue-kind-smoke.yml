@@ -2,8 +2,8 @@ name: Kueue real-controller kind smoke (no GPU readiness claim)
 
 on:
   pull_request:
-    # Keep the scoped identity successor covered before it retargets main.
-    branches: [main, "feat/native-gpu-observation-20261201", "integration/product-stack-20261201"]
+    # Keep scoped identity and Live Console successors covered before retargeting main.
+    branches: [main, "feat/native-gpu-observation-20261201", "integration/product-stack-20261201", "integration/gpu-reference-session-20261201"]
     types: [opened, synchronize, reopened, ready_for_review, edited]
   push:
     branches: [main]
