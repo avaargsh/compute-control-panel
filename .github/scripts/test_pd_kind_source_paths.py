@@ -50,7 +50,13 @@ class PDKueueKindSourceCoverageTests(unittest.TestCase):
         cls.workflow = WORKFLOW.read_text(encoding="utf-8")
 
     def test_pd_source_changes_run_controller_smoke_on_pr_and_main(self):
-        self.assertIn("  pull_request:\n    branches: [main]", self.workflow)
+        pr = self.workflow.split("  pull_request:\n", 1)[1].split("  push:\n", 1)[0]
+        branch_lines = [line.removeprefix("    branches: ") for line in pr.splitlines()
+                        if line.startswith("    branches: ")]
+        self.assertEqual(len(branch_lines), 1, "PR gate must declare its target branches")
+        branches = branch_lines[0]
+        self.assertTrue(branches.startswith("[") and branches.endswith("]"))
+        self.assertIn("main", [part.strip().strip("'\"") for part in branches[1:-1].split(",")])
         self.assertFalse(event_paths(self.workflow, "pull_request"), "PR gate must always report")
         for event in ("push",):
             with self.subTest(event=event):
