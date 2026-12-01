@@ -76,7 +76,13 @@ type identityPodPage struct {
 // in-scope reference to a foreign Claim fails closed. No credential, host identity,
 // historical allocation, health, or capacity authority is created here.
 func CollectScopedIdentity(ctx context.Context, read IdentityJSONReader, reader PodResourcesReader, nodeName, expectedNodeUID, namespace string, maxWindow time.Duration) (CorrelatedObservation, error) {
-	if read == nil || reader == nil || !ValidIdentityScope(nodeName, expectedNodeUID, namespace) || maxWindow <= 0 || maxWindow > 30*time.Second {
+	return collectScopedIdentity(ctx, read, reader, nodeName, expectedNodeUID, namespace, maxWindow, nil)
+}
+
+// beforeList is an optional synchronous observation inside the same bounded
+// identity bracket. It must not retain the context or perform mutations.
+func collectScopedIdentity(ctx context.Context, read IdentityJSONReader, reader PodResourcesReader, nodeName, expectedNodeUID, namespace string, maxWindow time.Duration, beforeList func(context.Context, time.Time) error) (CorrelatedObservation, error) {
+	if ctx == nil || read == nil || reader == nil || !ValidIdentityScope(nodeName, expectedNodeUID, namespace) || maxWindow <= 0 || maxWindow > 30*time.Second {
 		return CorrelatedObservation{}, errors.New("invalid scoped identity collection configuration")
 	}
 	ctx, cancel := context.WithTimeout(ctx, maxWindow)
@@ -84,6 +90,11 @@ func CollectScopedIdentity(ctx context.Context, read IdentityJSONReader, reader 
 	before, err := readIdentityFrame(ctx, read, nodeName, expectedNodeUID, namespace)
 	if err != nil {
 		return CorrelatedObservation{}, fmt.Errorf("before identity read: %w", err)
+	}
+	if beforeList != nil {
+		if err := beforeList(ctx, before.ReadFinished); err != nil {
+			return CorrelatedObservation{}, err
+		}
 	}
 	snapshot, err := CollectPodResources(ctx, reader)
 	if err != nil {
