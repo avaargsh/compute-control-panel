@@ -25,7 +25,7 @@ LDFLAGS := -X github.com/avaargsh/compute-control-panel/internal/buildinfo.Versi
 
 help:
 	@echo "Targets:"
-	@echo "  make build  - compile ccp-demo, compute-control-panel, migrate, and kueue-observe into $(BIN_DIR)/"
+	@echo "  make build  - compile ccp-demo, ccp-console, compute-control-panel, migrate, and kueue-observe into $(BIN_DIR)/"
 	@echo "               VERSION defaults to git describe --tags --always --dirty, or dev when git is unavailable."
 	@echo "               Override with: make build VERSION=<version>"
 	@echo "  make lint   - gofmt -l ., go vet ./..., and go mod verify (no database, no cluster)"
@@ -38,7 +38,7 @@ build:
 	  build_date=$$(sh scripts/build-date.sh); \
 	  mkdir -p $(BIN_DIR); \
 	  flags='$(LDFLAGS) -X github.com/avaargsh/compute-control-panel/internal/buildinfo.Date='"$$build_date"; \
-	  for binary in ccp-demo compute-control-panel migrate kueue-observe; do \
+	  for binary in ccp-demo ccp-console compute-control-panel migrate kueue-observe; do \
 	    go build -ldflags "$$flags" -o "$(BIN_DIR)/$$binary" "./cmd/$$binary"; \
 	  done
 
