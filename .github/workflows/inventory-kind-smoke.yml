@@ -80,6 +80,7 @@ jobs:
         run: |
           psql --host=127.0.0.1 --username=postgres --dbname=postgres --set=ON_ERROR_STOP=1 --single-transaction \
             --file=migrations/candidates/versioned_compute_resources.sql \
+            --file=migrations/candidates/compute_pool_roles.sql \
             --file=migrations/candidates/compute_pool_read_grants.sql \
             --file=migrations/candidates/compute_pool_source_policies.sql \
             --file=migrations/candidates/compute_pool_host_routes.sql \
