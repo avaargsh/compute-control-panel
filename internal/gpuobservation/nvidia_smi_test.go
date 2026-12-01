@@ -2,6 +2,7 @@ package gpuobservation
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -49,7 +50,7 @@ func TestCollectNvidiaSMI(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, script string
-		wantOK bool
+		wantOK       bool
 	}{
 		{"success", "test \"$#\" = 2 && test \"$1\" = '--query-gpu=uuid,memory.total,memory.used' && test \"$2\" = '--format=csv,noheader,nounits' || exit 2\nprintf '%s\\n' '" + gpuA + ", 81920, 0'", true},
 		{"nonzero exit with valid output", "printf '%s\\n' '" + gpuA + ", 81920, 0'\nexit 1", false},
@@ -81,5 +82,13 @@ func TestCollectNvidiaSMIRejectsRelativePathAndCanceledContext(t *testing.T) {
 	cancel()
 	if got, err := CollectNvidiaSMI(ctx, filepath.Join(t.TempDir(), "nvidia-smi")); err == nil || len(got.Devices) != 0 {
 		t.Fatalf("canceled collection: %+v error=%v", got, err)
+	}
+}
+
+func TestBoundedOutputRejectsOversizedCopy(t *testing.T) {
+	var out boundedOutput
+	source := io.LimitReader(strings.NewReader(strings.Repeat("x", maxOutputBytes+1)), maxOutputBytes+1)
+	if _, err := io.Copy(&out, source); err == nil {
+		t.Fatal("oversized copy bypassed the output limit")
 	}
 }
