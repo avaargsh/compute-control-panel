@@ -61,6 +61,32 @@ preview and needs administrator-provisioned bcrypt/TLS and scoped read-only
 Kubernetes credentials. Follow the `docs/product/LIVE-CONSOLE-LOCAL-QUICKSTART.md` at the exact Git revision
 recorded in BUILD-INFO.txt, skipping its build step.
 
+## Collect a local NVIDIA observation
+
+On an independently authorized physical GPU host, build the optional native
+helper using the official NVML development files as documented in
+`native/nvml_probe/README.md` at the exact source revision. It is not included
+in this package. Configure trusted clean absolute executable paths and an
+independently recorded space-separated set of expected GPU UUIDs (not derived
+from the two collectors). Under a private output directory:
+
+```bash
+export CCP_NVML_PROBE=/trusted/bin/ccp-nvml-probe
+export CCP_NVIDIA_SMI=/usr/bin/nvidia-smi
+: "${CCP_EXPECTED_GPU_UUIDS:?set the independent physical GPU inventory}"
+export CCP_EXPECTED_GPU_UUIDS
+umask 077
+bin/compute-control-panel --observe-nvidia > observation.json
+```
+
+The one-shot command emits a JSON report of both intervals and raw memory,
+temperature and ECC readings when the expected UUID set and total memory
+match, with an explicit unsigned/non-authoritative status. On failure it
+exits nonzero without a report, database access or a listener. Do not upload
+raw host inventory without authorization. This is not a signed Pool evidence
+publisher and cannot grant capacity. The packaged CLI smoke uses CPU-only
+fixtures, not a physical driver.
+
 For database setup, use the matching numbered `migrations/` directory and
 the reviewed DBA procedure from that same source revision. PostgreSQL 16+
 and separate restricted roles are required. Neither extracting the archive
