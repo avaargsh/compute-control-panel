@@ -56,12 +56,35 @@ func run(ctx context.Context, addr string, logger *slog.Logger) error {
 }
 
 func main() {
-	if buildinfo.VersionRequested(os.Args[1:]) {
+	args := os.Args[1:]
+	if len(args) == 1 && buildinfo.VersionRequested(args) {
 		fmt.Println(buildinfo.Line("compute-control-panel"))
 		return
 	}
+	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
+		fmt.Println("Usage: compute-control-panel [--version | --check-pool-database]")
+		fmt.Println("With no arguments, start the metadata/health listener.")
+		fmt.Println("--check-pool-database validates candidate Pool database credentials and exits without listening.")
+		fmt.Println("Configure CCP_POOL_IDENTITY_DSN_FILE, CCP_POOL_READER_DSN_FILE, CCP_POOL_IDENTITY_LOGIN,")
+		fmt.Println("CCP_POOL_READER_LOGIN, CCP_POOL_DATABASE and CCP_POOL_HOST_ROUTES (required or not-required).")
+		return
+	}
+	checkPool := len(args) == 1 && args[0] == "--check-pool-database"
+	if len(args) != 0 && !checkPool {
+		slog.Error("unsupported arguments; use --help")
+		os.Exit(2)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if checkPool {
+		cfg := poolDBConfigFromEnv()
+		if err := runPoolDBCheck(ctx, cfg); err != nil {
+			slog.Error(err.Error())
+			os.Exit(1)
+		}
+		fmt.Printf("pool_database_preflight=PASS mode=read-only host_routes=%s listener=false\n", cfg.hostRoutes)
+		return
+	}
 	addr := os.Getenv("LISTEN_ADDR")
 	if addr == "" {
 		addr = "127.0.0.1:8080"
