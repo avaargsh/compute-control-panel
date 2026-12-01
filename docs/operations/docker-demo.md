@@ -30,8 +30,8 @@ The second command prints the source revision supplied at build time. This
 label is useful for troubleshooting, but does not identify a running container
 or independently verify where the image came from. For a source archive, or a checkout with local
 changes, omit the build argument; the label then reports `unknown`.
-The same build argument sets the embedded commit of all four user-facing CLI
-binaries (`ccp-demo`, `compute-control-panel`, `migrate`, `kueue-observe`).
+The same build argument sets the embedded commit of the four CLI binaries
+packaged in this synthetic image (`ccp-demo`, `compute-control-panel`, `migrate`, `kueue-observe`).
 It must be `unknown` or a 40-character lowercase hexadecimal commit SHA.
 The container version is the supplied revision (or `dev` when unknown); the
 build date is UTC and honors `SOURCE_DATE_EPOCH`, using the same date helper as
@@ -85,4 +85,4 @@ docker rm ccp-demo
 
 The entrypoint is `/usr/local/bin/ccp-demo` with `-addr 127.0.0.1:8081`.
 
-The builder also compiles every other `./cmd` program with `CGO_ENABLED=0` and copies those static binaries into the image. The run command above does not start them. They are not a production listener, a migration job, a scheduler, or a GPU check. `ccp-demo` loads no credentials and does not mount workload, provider, host-session, or receipt handlers. It does not need PostgreSQL or Kubernetes.
+The builder also compiles the metadata control plane, migration CLI, Kueue observer and two provider-smoke programs with `CGO_ENABLED=0` and copies those static binaries into the image. The separately installed Live Console is not included in this synthetic image; see the [Live Console quickstart](../product/LIVE-CONSOLE-LOCAL-QUICKSTART.md). The run command above does not start them. They are not a production listener, a migration job, a scheduler, or a GPU check. `ccp-demo` loads no credentials and does not mount workload, provider, host-session, or receipt handlers. It does not need PostgreSQL or Kubernetes.
