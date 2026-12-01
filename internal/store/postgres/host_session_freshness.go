@@ -110,6 +110,7 @@ func (r *Repository) readHostHeartbeatFreshness(ctx context.Context, tenant stri
 	}
 	result.Freshness = hostidentity.AssessHeartbeatFreshness(expected, current, observedAt, maxAge)
 	if result.Freshness.State != hostidentity.HeartbeatUnknown {
+		result.Sequence = current.LastSequence
 		result.LastRecordedAt = current.LastRecordedAt
 	}
 	return result, nil
