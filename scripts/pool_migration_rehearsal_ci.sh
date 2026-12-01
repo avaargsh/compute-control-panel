@@ -22,16 +22,20 @@ upgrade=ccp_pool_upgrade_ci
 fresh=ccp_pool_fresh_ci
 psql_ci() { psql -X --set=ON_ERROR_STOP=1 "$@"; }
 test "$(psql_ci -d postgres -Atc "SELECT count(*) FROM pg_catalog.pg_database WHERE datname IN ('$upgrade','$fresh')")" = 0
-test "$(psql_ci -d postgres -Atc "SELECT count(*) FROM pg_catalog.pg_roles WHERE rolname IN ('ccp_pool_grant_owner','ccp_pool_grant_reader')")" = 0
+test "$(psql_ci -d postgres -Atc "SELECT count(*) FROM pg_catalog.pg_roles WHERE rolname IN ('ccp_pool_grant_owner','ccp_pool_grant_reader','ccp_pool_rehearsal_identity_ci','ccp_pool_rehearsal_reader_ci')")" = 0
 dir="$(mktemp -d)"
 upgrade_created=0
 fresh_created=0
 roles_created=0
+logins_created=0
 cleanup() {
   local rc=$?
   trap - EXIT
   if (( fresh_created )); then dropdb --force "$fresh" || rc=1; fi
   if (( upgrade_created )); then dropdb --force "$upgrade" || rc=1; fi
+  if (( logins_created )); then
+    psql_ci -d postgres -c 'DROP ROLE ccp_pool_rehearsal_identity_ci, ccp_pool_rehearsal_reader_ci' || rc=1
+  fi
   if (( roles_created )); then
     psql_ci -d postgres -c 'DROP ROLE ccp_pool_grant_reader, ccp_pool_grant_owner' || rc=1
   fi
@@ -111,6 +115,33 @@ ledger "$fresh" > "$dir/fresh-before-replay"
 run_migrate "$fresh" "$dir/migrations"
 ledger "$fresh" > "$dir/fresh-after-replay"
 cmp "$dir/fresh-before-replay" "$dir/fresh-after-replay"
+
+# Check the actual compiled CLI against both full installed schemas. The
+# login roles are CI-only; their database-local privileges are not part of
+# numbered migrations and no production login is provisioned.
+psql_ci -d postgres --single-transaction \
+  -c "CREATE ROLE ccp_pool_rehearsal_identity_ci LOGIN PASSWORD 'pool-rehearsal-ci-only' NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS" \
+  -c "CREATE ROLE ccp_pool_rehearsal_reader_ci LOGIN PASSWORD 'pool-rehearsal-ci-only' NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS" \
+  -c "GRANT ccp_pool_grant_reader TO ccp_pool_rehearsal_reader_ci WITH INHERIT TRUE, SET FALSE"
+logins_created=1
+go build -o "$dir/compute-control-panel" ./cmd/compute-control-panel
+umask 077
+for db in "$upgrade" "$fresh"; do
+  psql_ci -d "$db" --single-transaction \
+    -c 'GRANT USAGE ON SCHEMA public TO ccp_pool_rehearsal_identity_ci' \
+    -c 'GRANT SELECT ON public.compute_service_identities,public.compute_service_project_grants TO ccp_pool_rehearsal_identity_ci'
+  printf 'postgres://ccp_pool_rehearsal_identity_ci:pool-rehearsal-ci-only@127.0.0.1:5432/%s?sslmode=disable\n' "$db" > "$dir/identity.dsn"
+  printf 'postgres://ccp_pool_rehearsal_reader_ci:pool-rehearsal-ci-only@127.0.0.1:5432/%s?sslmode=disable\n' "$db" > "$dir/reader.dsn"
+  (
+    cd "$dir"
+    export CCP_POOL_IDENTITY_DSN_FILE="$dir/identity.dsn" CCP_POOL_READER_DSN_FILE="$dir/reader.dsn"
+    export CCP_POOL_IDENTITY_LOGIN=ccp_pool_rehearsal_identity_ci CCP_POOL_READER_LOGIN=ccp_pool_rehearsal_reader_ci
+    export CCP_POOL_DATABASE="$db" CCP_POOL_HOST_ROUTES=required
+    LISTEN_ADDR=invalid ./compute-control-panel --check-pool-database | tee "$db.check"
+    grep -Fx 'pool_database_preflight=PASS mode=read-only host_routes=required listener=false' "$db.check"
+  )
+done
+echo 'pool_full_install_cli=PASS postgres=real paths=upgrade,fresh host_routes=required listener=none production=false'
 printf '\n-- intentional rehearsal checksum drift\n' >> "$dir/migrations/$candidate"
 if run_migrate "$upgrade" "$dir/migrations" > "$dir/drift" 2>&1; then
   echo 'checksum drift unexpectedly accepted' >&2; exit 1
