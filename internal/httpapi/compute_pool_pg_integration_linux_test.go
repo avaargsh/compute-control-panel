@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/ed25519"
 	"database/sql"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -94,6 +96,28 @@ func TestComputePoolRestrictedLoginPostgres(t *testing.T) {
 	}
 	fence := pd.InventoryRevisionFence{Scope: binding.Scope, ProviderID: binding.ProviderID, ClusterUID: binding.ClusterUID, PoolRevision: 2, TopologyRevision: 1}
 	authority, evidence := pdtest.SignedPoolAtRevision(t, time.Now().Add(-time.Second), fence, "node-a")
+	// Publish a complete fixture to a real local snapshot file. The handler
+	// must open it afresh instead of retaining the last successful result.
+	path := filepath.Join(t.TempDir(), "pool.json")
+	source, err := pd.NewPoolEvidenceFile(path, binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(evidence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publish := func(data []byte) {
+		t.Helper()
+		tmp := path + ".new"
+		if err := os.WriteFile(tmp, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(tmp, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	publish(raw)
 	var reads atomic.Int32
 	var revoke atomic.Bool
 	var revokeSigner atomic.Bool
@@ -108,6 +132,10 @@ func TestComputePoolRestrictedLoginPostgres(t *testing.T) {
 				return pd.InventoryPoolEvidence{}, pd.ErrUnproven
 			}
 			reads.Add(1)
+			loaded, err := source.Read(ctx, f)
+			if err != nil {
+				return pd.InventoryPoolEvidence{}, err
+			}
 			if revoke.Load() {
 				if _, err := admin.ExecContext(ctx, "UPDATE public.compute_pool_read_grants SET revoked_at=clock_timestamp() WHERE grant_id='grant-http'"); err != nil {
 					return pd.InventoryPoolEvidence{}, err
@@ -118,7 +146,7 @@ func TestComputePoolRestrictedLoginPostgres(t *testing.T) {
 					return pd.InventoryPoolEvidence{}, err
 				}
 			}
-			return evidence, nil
+			return loaded, nil
 		},
 		Now: time.Now,
 	})
@@ -194,13 +222,33 @@ func TestComputePoolRestrictedLoginPostgres(t *testing.T) {
 	if reads.Load() != 1 || !strings.Contains(body, `"declared_free_without_coverage":1`) || !strings.Contains(body, `"physical_capacity_verified":false`) {
 		t.Fatalf("unexpected advisory result: %s", body)
 	}
+	// Each unsuccessful source read follows an already successful HTTP
+	// request. It must never return that previous advisory view.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	request(502)
+	publish([]byte("{}"))
+	request(502)
+	evidence.InventorySignature[0] ^= 1
+	tampered, err := json.Marshal(evidence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publish(tampered)
+	request(502)
+	publish(raw)
+	request(200)
+	if reads.Load() != 5 {
+		t.Fatalf("expected one fresh open per authorized request, got %d", reads.Load())
+	}
 	revoke.Store(true)
 	request(403)
-	if reads.Load() != 2 {
+	if reads.Load() != 6 {
 		t.Fatal("expected mid-request revocation after evidence read")
 	}
 	request(403)
-	if reads.Load() != 2 {
+	if reads.Load() != 6 {
 		t.Fatal("revoked grant reached evidence source")
 	}
 	revoke.Store(false)
@@ -210,13 +258,14 @@ func TestComputePoolRestrictedLoginPostgres(t *testing.T) {
 	}
 	revokeSigner.Store(true)
 	request(502)
-	if reads.Load() != 3 {
+	if reads.Load() != 7 {
 		t.Fatal("expected signer revocation during evidence read")
 	}
 	request(502)
-	if reads.Load() != 3 {
+	if reads.Load() != 7 {
 		t.Fatal("revoked signer reached evidence source")
 	}
+	t.Log("pool_http_file_source=PASS mtls=real postgres=real file=real missing=denied malformed=denied tamper=denied atomic_replace=accepted gpu_inventory=fixture")
 	t.Log("pool_source_authority=PASS postgres=real missing=denied overlap=denied revocation=denied gpu_inventory=fixture")
 	t.Log("pool_http_restricted_login=PASS mtls=real postgres=real gpu_inventory=fixture host_coverage=none physical_capacity=false")
 }

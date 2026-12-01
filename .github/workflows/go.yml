@@ -172,6 +172,7 @@ jobs:
           go test -race -count=1 -v -run '^TestComputePoolRestrictedLoginPostgres$' ./internal/httpapi | tee "$log"
           grep -F 'pool_http_restricted_login=PASS mtls=real postgres=real gpu_inventory=fixture host_coverage=none physical_capacity=false' "$log"
           grep -F 'pool_source_authority=PASS postgres=real missing=denied overlap=denied revocation=denied gpu_inventory=fixture' "$log"
+          grep -F 'pool_http_file_source=PASS mtls=real postgres=real file=real missing=denied malformed=denied tamper=denied atomic_replace=accepted gpu_inventory=fixture' "$log"
           grep -Eq '^--- PASS: TestComputePoolRestrictedLoginPostgres ' "$log"
           if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
       - name: Static analysis
