@@ -117,6 +117,21 @@ jobs:
           trap 'rm -f "$log"' EXIT
           psql --host=127.0.0.1 --username=postgres --dbname=postgres --set=ON_ERROR_STOP=1 --file=migrations/tests/versioned_compute_resources_candidate.sql | tee "$log"
           grep -Fx 'versioned_pool_candidate=PASS postgres=real schema=rolled_back production_grant=false' "$log"
+      - name: Require real concurrent versioned resource publication (disposable database)
+        shell: bash
+        env:
+          PGPASSWORD: compute-ci
+          CCP_VERSIONED_POOL_CI_DSN: postgres://postgres:compute-ci@127.0.0.1:5432/ccp_versioned_pool_ci?sslmode=disable
+        run: |
+          set -euo pipefail
+          createdb --host=127.0.0.1 --username=postgres ccp_versioned_pool_ci
+          log="$(mktemp)"
+          trap 'rm -f "$log"; dropdb --host=127.0.0.1 --username=postgres --force ccp_versioned_pool_ci' EXIT
+          psql --host=127.0.0.1 --username=postgres --dbname=ccp_versioned_pool_ci --set=ON_ERROR_STOP=1 --single-transaction --file=migrations/candidates/versioned_compute_resources.sql
+          go test -race -count=1 -v -run '^TestVersionedPoolCandidateConcurrency$' ./internal/store/postgres | tee "$log"
+          grep -F 'versioned_pool_concurrency=PASS postgres=real lock=observed restricted_login=denied production_grant=false' "$log"
+          grep -Eq '^--- PASS: TestVersionedPoolCandidateConcurrency ' "$log"
+          if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
       - name: Static analysis
         run: go vet ./...
       - name: Race-enabled tests
