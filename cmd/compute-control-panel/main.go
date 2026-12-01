@@ -62,20 +62,30 @@ func main() {
 		return
 	}
 	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
-		fmt.Println("Usage: compute-control-panel [--version | --check-pool-database]")
+		fmt.Println("Usage: compute-control-panel [--version | --check-pool-database | --observe-nvidia]")
 		fmt.Println("With no arguments, start the metadata/health listener.")
 		fmt.Println("--check-pool-database validates candidate Pool database credentials and exits without listening.")
 		fmt.Println("Configure CCP_POOL_IDENTITY_DSN_FILE, CCP_POOL_READER_DSN_FILE, CCP_POOL_IDENTITY_LOGIN,")
 		fmt.Println("CCP_POOL_READER_LOGIN, CCP_POOL_DATABASE and CCP_POOL_HOST_ROUTES (required or not-required).")
+		fmt.Println("--observe-nvidia compares local NVML and nvidia-smi observations without listening.")
+		fmt.Println("Configure CCP_NVML_PROBE, CCP_NVIDIA_SMI and independently recorded CCP_EXPECTED_GPU_UUIDS.")
 		return
 	}
 	checkPool := len(args) == 1 && args[0] == "--check-pool-database"
-	if len(args) != 0 && !checkPool {
+	observeNVIDIA := len(args) == 1 && args[0] == "--observe-nvidia"
+	if len(args) != 0 && !checkPool && !observeNVIDIA {
 		slog.Error("unsupported arguments; use --help")
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if observeNVIDIA {
+		if err := runNVIDIAObservation(ctx, os.Stdout); err != nil {
+			slog.Error("NVIDIA observation failed", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if checkPool {
 		cfg := poolDBConfigFromEnv()
 		if err := runPoolDBCheck(ctx, cfg); err != nil {
