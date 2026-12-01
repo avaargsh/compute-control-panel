@@ -175,6 +175,7 @@ jobs:
           bash scripts/pool_migration_rehearsal_ci.sh .pool-main-baseline | tee "$log"
           grep -Ex 'pool_migration_main_baseline_sha=[a-f0-9]{40}' "$log"
           grep -Fx 'pool_migration_rehearsal=PASS postgres=real runner=existing current_main=verified fresh=verified rollback=verified history=preserved replay=noop checksum_drift=denied host_routes=installed production=false' "$log"
+          grep -Fx 'pool_full_install_cli=PASS postgres=real paths=upgrade,fresh host_routes=required listener=none production=false' "$log"
       - name: Require real mTLS Pool HTTP and independent PostgreSQL logins
         shell: bash
         env:
