@@ -62,7 +62,9 @@ func NewPoolHostAuthorityResolver(grants *PoolGrantReader, observer *sql.DB, rea
 		return nil, ErrPoolGrantDenied
 	}
 	return func(ctx context.Context, grant pd.PoolGrantSnapshot) (pd.InventoryPoolHostAuthority, error) {
-		fail := func() (pd.InventoryPoolHostAuthority, error) { return pd.InventoryPoolHostAuthority{}, ErrPoolGrantDenied }
+		fail := func() (pd.InventoryPoolHostAuthority, error) {
+			return pd.InventoryPoolHostAuthority{}, ErrPoolGrantDenied
+		}
 		routes, err := grants.readPoolHostRoutes(ctx, grant)
 		if err != nil {
 			return fail()
