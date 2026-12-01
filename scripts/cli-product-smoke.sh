@@ -3,8 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-if [[ -e bin || -L bin ]]; then
-  echo 'CLI product smoke requires a clean checkout without bin/' >&2
+if [[ -e bin || -L bin || -e dist || -L dist ]]; then
+  echo 'CLI product smoke requires a clean checkout without bin/ or dist/' >&2
   exit 1
 fi
 run_dir="$(mktemp -d)"
@@ -27,12 +27,37 @@ if make build VERSION=ci-product; then
 fi
 test ! -e bin
 export SOURCE_DATE_EPOCH=0
-make build VERSION=ci-product GOTOOLCHAIN=auto
+make package
+os="$(go env GOOS)"
+arch="$(go env GOARCH)"
+root="ccp-candidate-$revision-$os-$arch"
+archive="$root.tar.gz"
+(cd dist && sha256sum -c "$archive.sha256")
+tar -xzf "dist/$archive" -C "$run_dir"
+bundle="$run_dir/$root"
+(cd "$bundle" && sha256sum -c SHA256SUMS)
+test "$(find "$bundle/bin" -maxdepth 1 -type f | wc -l)" -eq 5
+test ! -e "$bundle/migrations/candidates"
+test ! -e "$bundle/migrations/tests"
+test ! -e "$bundle/.git"
+for migration in migrations/[0-9][0-9][0-9][0-9]_*.sql; do
+  cmp "$migration" "$bundle/migrations/${migration##*/}"
+done
+test "$(find "$bundle/migrations" -maxdepth 1 -type f | wc -l)" -eq "$(find migrations -maxdepth 1 -name '[0-9][0-9][0-9][0-9]_*.sql' -type f | wc -l)"
+grep -Fx "source_sha=$revision" "$bundle/BUILD-INFO.txt"
+grep -Fx 'production=false' "$bundle/BUILD-INFO.txt"
+# Verify the manifest detects byte changes without corrupting the deliverable.
+cp -a "$bundle" "$run_dir/tampered"
+printf '\n-- modified fixture\n' >> "$run_dir/tampered/migrations/$(basename "$(find "$bundle/migrations" -maxdepth 1 -type f | sort | head -n 1)")"
+if (cd "$run_dir/tampered" && sha256sum -c SHA256SUMS > /dev/null 2>&1); then
+  echo 'bundle manifest did not detect changed migration' >&2; exit 1
+fi
+printf 'candidate_bundle_extracted=PASS source_sha=%s binaries=5 numbered_migrations=verified tamper=denied production=false\n' "$revision"
 
 for binary in ccp-demo ccp-console compute-control-panel migrate kueue-observe; do
-  expected="$binary ci-product (commit $revision, built 1970-01-01T00:00:00Z)"
+  expected="$binary candidate-$revision (commit $revision, built 1970-01-01T00:00:00Z)"
   for flag in -version --version; do
-    actual="$(env DATABASE_URL=not-used LISTEN_ADDR=invalid MIGRATIONS_DIR=/nonexistent "bin/$binary" "$flag")"
+    actual="$(env DATABASE_URL=not-used LISTEN_ADDR=invalid MIGRATIONS_DIR=/nonexistent "$bundle/bin/$binary" "$flag")"
     if [[ "$actual" != "$expected" ]]; then
       printf 'unexpected %s version: %s\n' "$binary" "$actual" >&2
       exit 1
@@ -41,17 +66,17 @@ for binary in ccp-demo ccp-console compute-control-panel migrate kueue-observe; 
 done
 
 # Live Console is now part of the local install, but requires credentials.
-bin/ccp-console --help 2>&1 | grep -F 'validate local configuration without listening or contacting Kubernetes'
+"$bundle/bin/ccp-console" --help 2>&1 | grep -F 'validate local configuration without listening or contacting Kubernetes'
 status=0
-output="$(bin/ccp-console -check-config -admin-bcrypt-file "$run_dir/missing-verifier" 2>&1)" || status=$?
+output="$("$bundle/bin/ccp-console" -check-config -admin-bcrypt-file "$run_dir/missing-verifier" 2>&1)" || status=$?
 test "$status" -eq 1
 grep -F 'console bcrypt verifier unavailable' <<<"$output"
 if grep -F 'console HTTPS listener bound' <<<"$output"; then exit 1; fi
 printf '%s\n' 'installed_live_console_cli=PASS metadata=verified missing_config=denied listener=none'
 
-env DATABASE_URL=not-used MIGRATIONS_DIR=/nonexistent bin/migrate --help | grep -F 'Usage: migrate'
+env DATABASE_URL=not-used MIGRATIONS_DIR=/nonexistent "$bundle/bin/migrate" --help | grep -F 'Usage: migrate'
 status=0
-output="$(env DATABASE_URL=not-used MIGRATIONS_DIR=/nonexistent bin/migrate --dry-run 2>&1)" || status=$?
+output="$(env DATABASE_URL=not-used MIGRATIONS_DIR=/nonexistent "$bundle/bin/migrate" --dry-run 2>&1)" || status=$?
 test "$status" -eq 2
 grep -F 'does not accept arguments' <<<"$output"
 if grep -E 'load migrations|open database|apply migrations' <<<"$output"; then
@@ -60,7 +85,7 @@ if grep -E 'load migrations|open database|apply migrations' <<<"$output"; then
 fi
 # Exercise the same binary and free-port invocation documented for users.
 # Run outside the source checkout with no usable database configured.
-binary="$PWD/bin/compute-control-panel"
+binary="$bundle/bin/compute-control-panel"
 (
   cd "$run_dir"
   exec env LISTEN_ADDR=127.0.0.1:0 DATABASE_URL=not-used "$binary"
