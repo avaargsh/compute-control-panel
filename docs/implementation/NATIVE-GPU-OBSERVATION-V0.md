@@ -15,4 +15,17 @@ Memory usage alone does not establish FREE, RESERVED, ACTIVE, HEALTHY or UNHEALT
 - Before signing: bind trusted node identity, scope, source revision and validity interval; independently collect PodResources and DRA assignments, authoritative reservations and native device health; reject ambiguity.
 - Before capacity authorization: satisfy the existing inventory/alias/state/host evidence contracts and independent revision fences. No new persistent UUID store or parallel capacity model.
 
-No new dependency, deployment mount, API endpoint, GPU rental or scheduler changes are included. The native API/health and PodResources adapters remain separate follow-ups.
+No new dependency, deployment mount, API endpoint, GPU rental or scheduler changes are included. The direct NVML health collector and production PodResources transport remain separate follow-ups.
+
+## PodResources observation boundary
+
+`CollectPodResources` accepts a node-local List reader interface and normalizes successful responses into positive device-plugin assignments and DRA claim references. It is not a generated kubelet protobuf client. See [Kubernetes device plugin monitoring](https://kubernetes.io/docs/concepts/extend-kubernetes/compute-storage-net/device-plugins/#monitoring-device-plugin-resources).
+
+- Preserve the exact opaque device ID, resource name and Pod namespace/name/container; never infer GPU UUID from the device ID.
+- Preserve distinct owners of the same ID (including possible sharing); reject duplicate exact plugin assignments and duplicate Pod/container identities. Deduplicate claim references per container without interpreting them as devices.
+- Bound traversal to 65536 records and identifiers to 253 bytes. Fail closed on malformed observations or failed/missing responses; a valid empty response is not proof of release or free capacity.
+- Pass a five-second context deadline to the reader. The concrete transport must enforce it and apply a receive-message size limit before decoding.
+- Pod names are not Pod UIDs. Claim names are not claim UIDs. The current narrow projection does not resolve DRA devices, Pod-level allocations, MIG, resource sharing, or actual usage. The future transport must not silently discard unsupported allocation data.
+- The production adapter must pin node identity, independently resolve Pod/Claim UIDs and the plugin/DRA mapping, and retain observations and revisions for reconciliation with control-plane reservations. No capacity or occupancy signature is issued here.
+
+CPU tests exercise the normalized boundary using an injected reader, not an actual kubelet socket or NVIDIA driver. Transport and hardware acceptance remain pending.
