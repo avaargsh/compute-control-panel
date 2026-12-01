@@ -24,9 +24,12 @@ type DeviceAliasClaim struct {
 // VerifiedDeviceAliases records an authenticated one-to-one identity join.
 // It carries no capacity quantity, health or allocation authority.
 type VerifiedDeviceAliases struct {
-	aliases    []DeviceAlias
-	digest     string
-	validUntil time.Time
+	aliases             []DeviceAlias
+	digest              string
+	inventoryDigest     string
+	inventorySignerHash string
+	observedAt          time.Time
+	validUntil          time.Time
 }
 
 func (v VerifiedDeviceAliases) Aliases() []DeviceAlias { return slices.Clone(v.aliases) }
@@ -81,5 +84,9 @@ func VerifyDeviceAliases(now time.Time, inventory VerifiedInventory, claim Devic
 		}
 		seen[key] = true
 	}
-	return VerifiedDeviceAliases{aliases: claim.Aliases, digest: hashBytes(payload), validUntil: expires}, nil
+	return VerifiedDeviceAliases{
+		aliases: claim.Aliases, digest: hashBytes(payload),
+		inventoryDigest: inventory.digest, inventorySignerHash: inventory.signerHash,
+		observedAt: time.UnixMilli(s.ObservedAtMillis), validUntil: expires,
+	}, nil
 }
