@@ -107,6 +107,16 @@ jobs:
         env:
           PGPASSWORD: compute-ci
         run: psql --host=127.0.0.1 --username=postgres --dbname=postgres --set=ON_ERROR_STOP=1 --file=migrations/tests/0001_compute_core_constraints.sql
+      - name: Require rollback-only versioned resource candidate PostgreSQL contract
+        shell: bash
+        env:
+          PGPASSWORD: compute-ci
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          psql --host=127.0.0.1 --username=postgres --dbname=postgres --set=ON_ERROR_STOP=1 --file=migrations/tests/versioned_compute_resources_candidate.sql | tee "$log"
+          grep -Fx 'versioned_pool_candidate=PASS postgres=real schema=rolled_back production_grant=false' "$log"
       - name: Static analysis
         run: go vet ./...
       - name: Race-enabled tests
