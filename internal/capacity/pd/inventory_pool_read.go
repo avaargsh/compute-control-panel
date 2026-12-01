@@ -15,6 +15,12 @@ type InventoryPoolBinding struct {
 	ProviderID, ClusterUID string
 }
 
+// Valid checks the complete fixed PD scope and physical cluster binding.
+// It does not establish that the caller is authorized for this binding.
+func (b InventoryPoolBinding) Valid() bool {
+	return validScope(b.Scope) && validID(b.ProviderID) && validID(b.ClusterUID)
+}
+
 // InventoryPoolAuthority is a current, independently resolved authority
 // snapshot. Revision must cover the pool grant, source authorization and
 // revocation state; it is not an evidence digest. ObservedAt uses the trusted
@@ -41,8 +47,7 @@ func ReadInventoryPoolView(ctx context.Context, binding InventoryPoolBinding,
 	maxWindow time.Duration,
 ) (InventoryPoolView, error) {
 	fail := func() (InventoryPoolView, error) { return InventoryPoolView{}, ErrUnproven }
-	if ctx == nil || resolve == nil || readEvidence == nil || !validScope(binding.Scope) ||
-		!validID(binding.ProviderID) || !validID(binding.ClusterUID) ||
+	if ctx == nil || resolve == nil || readEvidence == nil || !binding.Valid() ||
 		maxWindow <= 0 || maxWindow > 30*time.Second {
 		return fail()
 	}
