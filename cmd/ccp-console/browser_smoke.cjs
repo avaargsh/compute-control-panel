@@ -29,23 +29,38 @@ async function main() {
     "--disable-background-networking", "--disable-component-update", "--disable-dev-shm-usage",
     "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0",
     "--user-data-dir=" + profile, "--ignore-certificate-errors-spki-list=" + pin, "about:blank",
-  ], { stdio: "ignore" });
-  let ws, launchError;
+  ], { stdio: ["ignore", "ignore", "pipe"] });
+  let ws, launchError, stderr = "";
+  let ready = false;
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", chunk => { stderr = (stderr + chunk).slice(-8192); });
   child.on("error", error => { launchError = error; });
   const closed = once(child, "close").catch(() => {});
   try {
-    let port;
+    let tab;
+    // Wait for both the port file and the actual page target; a port file
+    // alone is not browser readiness. No test retries or sandbox bypass.
     await until(async () => {
       if (launchError) throw launchError;
-      if (child.exitCode !== null) throw new Error("browser exited at launch");
+      if (child.exitCode !== null || child.signalCode !== null) {
+        throw new Error("browser exited at launch: code=" + child.exitCode + " signal=" + child.signalCode);
+      }
       try {
-        port = Number((await fs.readFile(path.join(profile, "DevToolsActivePort"), "utf8")).split("\n")[0]);
-        return port > 0;
+        const port = Number((await fs.readFile(path.join(profile, "DevToolsActivePort"), "utf8")).split("\n")[0]);
+        if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
+        const response = await fetch("http://127.0.0.1:" + port + "/json/list", {
+          redirect: "error", signal: AbortSignal.timeout(1000),
+        });
+        if (!response.ok) return false;
+        const targets = await response.json();
+        tab = targets.find(target => target.type === "page");
+        if (!tab?.webSocketDebuggerUrl) return false;
+        const endpoint = new URL(tab.webSocketDebuggerUrl);
+        return endpoint.protocol === "ws:" && endpoint.hostname === "127.0.0.1" &&
+          Number(endpoint.port) === port && endpoint.pathname.startsWith("/devtools/page/");
       } catch { return false; }
-    }, "DevTools endpoint");
-    const targets = await (await fetch("http://127.0.0.1:" + port + "/json/list")).json();
-    const tab = targets.find(target => target.type === "page");
-    assert.ok(tab?.webSocketDebuggerUrl, "no browser page");
+    }, "DevTools endpoint", 25000);
+    ready = true;
     ws = new WebSocket(tab.webSocketDebuggerUrl);
     await Promise.race([once(ws, "open"), sleep(5000).then(() => { throw Error("DevTools connect timeout"); })]);
     let id = 0;
@@ -101,6 +116,9 @@ async function main() {
     assert.equal(await evaluate("localStorage.length + sessionStorage.length"), 0);
     assert.deepEqual(exceptions, [], "uncaught browser exceptions");
     console.log("live_console_chromium=PASS upstream=fixture physical_gpu=false");
+  } catch (error) {
+    if (!ready) console.error("Chromium startup failed; stderr tail:", stderr || "(empty)");
+    throw error;
   } finally {
     if (ws) ws.close();
     child.kill();

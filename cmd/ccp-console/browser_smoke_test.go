@@ -89,7 +89,7 @@ func TestLiveConsoleChromium(t *testing.T) {
 	}
 	server.StartTLS()
 	pin := sha256.Sum256(server.Certificate().RawSubjectPublicKeyInfo)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "node", "browser_smoke.cjs", chrome, server.URL, base64.StdEncoding.EncodeToString(pin[:]))
 	output, err := cmd.CombinedOutput()
