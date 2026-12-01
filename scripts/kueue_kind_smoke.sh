@@ -120,6 +120,9 @@ docker exec -i --env CCP_TEST_DISPOSABLE_KUBELET_PODRESOURCES=1 \
   ' <"$dir/podresources.test" | tee "$dir/podresources.log"
 grep -Eq '^--- PASS: TestLiveKubeletPodResourcesV1 ' "$dir/podresources.log"
 
+# Exercise the actual API and kubelet together with a dedicated scoped SA.
+bash scripts/podresources_identity_kind_smoke.sh "$podresources_node" "$podresources_pod"
+
 kueue_release="v0.19.6"
 curl -fLSs --retry 3 --retry-delay 2 -o "$dir/kueue.yaml" \
   "https://github.com/kubernetes-sigs/kueue/releases/download/$kueue_release/manifests.yaml"
