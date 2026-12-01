@@ -298,6 +298,7 @@ async function liveLogout(fetcher = fetch) {
 let liveBusy = false;
 let livePaused = false;
 let liveEpoch = 0;
+let liveRefreshPending = false;
 
 function clearLive(message, failed = true) {
   state.items = [];
@@ -357,10 +358,28 @@ async function runLiveAction(action) {
   } finally {
     liveBusy = false;
     liveControls();
+    if (liveRefreshPending) {
+      liveRefreshPending = false;
+      if (!livePaused && document.visibilityState !== "hidden") {
+        await runLiveAction("refresh");
+      }
+    }
   }
 }
 
+// A visible-page transition must not be lost while an invalidated read is
+// finishing. Coalesce such transitions, without queuing periodic polls.
+function resumeLive() {
+  if (livePaused || document.visibilityState === "hidden") return;
+  if (liveBusy) {
+    liveRefreshPending = true;
+    return;
+  }
+  return runLiveAction("refresh");
+}
+
 function invalidateLive() {
+  liveRefreshPending = false;
   liveEpoch++;
   $("password").value = "";
   clearLive("Live 数据已清除，返回页面后重新验证");
@@ -414,7 +433,7 @@ document.addEventListener("visibilitychange", () => {
     return;
   }
   if (document.visibilityState === "hidden") invalidateLive();
-  else if (!livePaused) void runLiveAction("refresh");
+  else void resumeLive();
 });
 if (liveMode) {
   $("login").addEventListener("click", () => {
@@ -425,7 +444,7 @@ if (liveMode) {
   $("logout").addEventListener("click", () => runLiveAction("logout"));
   window.addEventListener("pagehide", invalidateLive);
   window.addEventListener("pageshow", (event) => {
-    if (event.persisted && !livePaused) void runLiveAction("refresh");
+    if (event.persisted) void resumeLive();
   });
   setInterval(() => {
     if (!livePaused && document.visibilityState !== "hidden") void runLiveAction("refresh");

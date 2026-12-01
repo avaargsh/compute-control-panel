@@ -267,3 +267,75 @@ test("live login and logout reuse same-origin endpoints and reject unverified re
   await assert.rejects(login("a", "b", async () => ({ ok: false })));
   await assert.rejects(logout(async () => ({ ok: true, json: async () => ({ authenticated: true }) })));
 });
+
+
+async function liveLifecycle(load) {
+  const ids = new Map();
+  const get = (id) => {
+    if (!ids.has(id)) ids.set(id, new Element());
+    return ids.get(id);
+  };
+  const doc = new Element();
+  Object.assign(doc, { body: { dataset: { mode: "live" } }, visibilityState: "visible",
+    getElementById: get, createElement: () => new Element(), querySelectorAll: () => [] });
+  const win = new Element();
+  const session = { authenticated: true, project_id: "project-a", csrf_token: "fixture-session" };
+  const record = (name) => ({
+    data_mode: "live", generated_at: new Date().toISOString(), items: [{
+      source: "kubernetes/core/v1/node.status", project_id: "project-a", status: "AVAILABLE",
+      observed_at: new Date(Date.now()-1000).toISOString(), expires_at: new Date(Date.now()+60000).toISOString(),
+      resource: { kind: "Node", name, cluster_id: "cluster-a" },
+    }],
+  });
+  let resolveRead, reads = 0, authenticated = true, failLogout = false, interval;
+  const gate = new Promise(resolve => { resolveRead = resolve; });
+  const fetcher = async (path) => {
+    if (path.endsWith("/session")) return { ok: authenticated, json: async () => session };
+    if (path.endsWith("/login")) {
+      authenticated = true;
+      return { ok: true, json: async () => ({ authenticated: true }) };
+    }
+    if (path.endsWith("/logout")) {
+      if (failLogout) return { ok: false };
+      authenticated = false;
+      return { ok: true, status: 204 };
+    }
+    if (path.endsWith("/observations")) {
+      const n = ++reads;
+      if (n === 2) await gate;
+      return { ok: true, json: async () => record(n === 2 ? "invalidated-node" : "current-node") };
+    }
+    throw new Error("unexpected path");
+  };
+  const ready = load({ document: doc, window: win, Node: Element, fetch: fetcher,
+    setTimeout: () => 1, clearTimeout: () => {}, setInterval: fn => { interval = fn; } });
+  await ready;
+  return { get, doc, win, reads: () => reads, resolveRead, tick: () => interval(),
+    failLogout: () => { failLogout = true; },
+    view: () => text(get("view")),
+    hide: () => { doc.visibilityState = "hidden"; doc.visibilitychange(); },
+    show: () => { doc.visibilityState = "visible"; doc.visibilitychange(); } };
+}
+
+test("Live returns from a hidden page with an in-flight read: discard old results and revalidate immediately", async () => {
+  const ui = await liveLifecycle(ctx => vm.runInNewContext(app, ctx, { filename: "app.js" }));
+  assert.equal(ui.view().includes("current-node"), true);
+  const pending = ui.get("refresh").click();
+  for (let i = 0; i < 32 && ui.reads() < 2; i++) await Promise.resolve();
+  assert.equal(ui.reads(), 2);
+  ui.hide();
+  assert.equal(ui.view().includes("current-node"), false);
+  ui.show();
+  ui.resolveRead();
+  await pending;
+  assert.equal(ui.reads(), 3);
+  assert.equal(ui.view().includes("invalidated-node"), false);
+  assert.equal(ui.view().includes("current-node"), true);
+  await ui.get("logout").click();
+  const reads = ui.reads();
+  ui.hide();
+  ui.show();
+  ui.tick();
+  assert.equal(ui.reads(), reads);
+  assert.equal(ui.view().includes("current-node"), false);
+});
