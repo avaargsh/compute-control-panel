@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avaargsh/compute-control-panel/internal/hostidentity"
 )
 
 const nodeLeaseSourceFixture = `{"apiVersion":"coordination.k8s.io/v1","kind":"Lease","metadata":{"namespace":"kube-node-lease","name":"worker-a","uid":"lease-uid-a","resourceVersion":"900","ownerReferences":[{"apiVersion":"v1","kind":"Node","name":"worker-a","uid":"node-uid-a"}]},"spec":{"holderIdentity":"worker-a","renewTime":"2026-11-21T07:59:55Z","leaseDurationSeconds":40}}`
@@ -146,5 +148,36 @@ func TestObserveNodeLeaseChecksScopeAndNameBeforeNetwork(t *testing.T) {
 		if err == nil || got.Assessment.State == nodeLeaseFresh || calls != 0 {
 			t.Fatalf("invalid source scope reached network: got=%+v err=%v calls=%d", got, err, calls)
 		}
+	}
+}
+
+func TestObserveBoundNodeLease(t *testing.T) {
+	calls := 0
+	reader, _ := fixtureReader(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		switch r.URL.Path {
+		case "/api/v1/nodes":
+			_, _ = fmt.Fprint(w, nodeLeaseSourceNodeList("node-uid-a", false))
+		case "/apis/coordination.k8s.io/v1/namespaces/kube-node-lease/leases/worker-a":
+			_, _ = fmt.Fprint(w, nodeLeaseSourceFixture)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	scope := hostidentity.ObservationScope{
+		TenantID: "tenant-a", HostID: "host-a", ProviderID: "provider-a",
+		ClusterScope: reader.clusterID, NodeUID: "node-uid-a",
+	}
+	foreign := scope
+	foreign.ClusterScope = "other-cluster"
+	if got, err := reader.ObserveBoundNodeLease(context.Background(), foreign, []string{"project-a"}, "worker-a", time.Minute); err == nil || got.Fresh || calls != 0 {
+		t.Fatalf("foreign cluster reached Kubernetes: %+v err=%v calls=%d", got, err, calls)
+	}
+	reader.ttl = 10 * time.Second
+	got, err := reader.ObserveBoundNodeLease(context.Background(), scope, []string{"project-a"}, "worker-a", time.Minute)
+	if err != nil || !got.Fresh || got.Scope != scope || calls != 4 ||
+		got.LeaseUID != "lease-uid-a" || got.NodeResourceVersion != "700" ||
+		got.LeaseResourceVersion != "900" || !got.ExpiresAt.Equal(got.ObservedAt.Add(reader.ttl)) {
+		t.Fatalf("unexpected bounded lease evidence: %+v err=%v calls=%d", got, err, calls)
 	}
 }

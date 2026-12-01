@@ -80,13 +80,7 @@ func validDigest(value string) bool {
 // transactional observation write; REPLAY must not extend session expiry.
 // Neither outcome establishes hardware trust, capacity or GPU readiness.
 func EvaluateHeartbeat(current SessionFence, incoming Heartbeat, now time.Time) Disposition {
-	if now.IsZero() || current.IssuedAt.IsZero() || current.ExpiresAt.IsZero() ||
-		!current.IssuedAt.Before(current.ExpiresAt) || now.Before(current.IssuedAt) || !now.Before(current.ExpiresAt) ||
-		!validBinding(current.Binding) || current.Epoch <= 0 || !validIdentity(current.SessionID) ||
-		current.LastSequence < 0 ||
-		(current.LastSequence == 0 && (current.LastDigest != "" || !current.LastRecordedAt.IsZero())) ||
-		(current.LastSequence > 0 && (!validDigest(current.LastDigest) || current.LastRecordedAt.IsZero() ||
-			current.LastRecordedAt.Before(current.IssuedAt) || now.Before(current.LastRecordedAt))) {
+	if !validSessionSnapshot(current, now) || !now.Before(current.ExpiresAt) {
 		return Reject
 	}
 	if incoming.Binding != current.Binding || incoming.Epoch != current.Epoch ||
@@ -103,4 +97,21 @@ func EvaluateHeartbeat(current SessionFence, incoming Heartbeat, now time.Time) 
 		return Reject
 	}
 	return Accept
+}
+
+// validSessionSnapshot validates durable structure and the clock lower bounds,
+// independently of whether the session has expired at the evaluation time.
+func validSessionSnapshot(current SessionFence, now time.Time) bool {
+	if now.IsZero() || current.IssuedAt.IsZero() || current.ExpiresAt.IsZero() ||
+		!current.IssuedAt.Before(current.ExpiresAt) || now.Before(current.IssuedAt) ||
+		!validBinding(current.Binding) || current.Epoch <= 0 || !validIdentity(current.SessionID) ||
+		current.LastSequence < 0 {
+		return false
+	}
+	if current.LastSequence == 0 {
+		return current.LastDigest == "" && current.LastRecordedAt.IsZero()
+	}
+	return validDigest(current.LastDigest) && !current.LastRecordedAt.IsZero() &&
+		!current.LastRecordedAt.Before(current.IssuedAt) && current.LastRecordedAt.Before(current.ExpiresAt) &&
+		!now.Before(current.LastRecordedAt)
 }
