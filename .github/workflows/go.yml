@@ -183,9 +183,10 @@ jobs:
         run: |
           set -euo pipefail
           createdb --host=127.0.0.1 --username=postgres ccp_pool_http_ci
-          log="$(mktemp)"
+          work="$(mktemp -d)"
+          log="$work/test.log"
           cleanup() {
-            rm -f "$log"
+            rm -rf "$work"
             dropdb --host=127.0.0.1 --username=postgres --force ccp_pool_http_ci
             psql --host=127.0.0.1 --username=postgres --dbname=postgres --set=ON_ERROR_STOP=1 --command="DROP ROLE IF EXISTS ccp_pool_http_identity_ci, ccp_pool_http_reader_ci, ccp_pool_grant_reader, ccp_pool_grant_owner"
           }
@@ -199,6 +200,31 @@ jobs:
             --command="CREATE ROLE ccp_pool_http_reader_ci LOGIN PASSWORD 'pool-http-ci-only' NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS" \
             --command="GRANT USAGE ON SCHEMA public TO ccp_pool_http_identity_ci; GRANT SELECT ON public.compute_service_identities,public.compute_service_project_grants TO ccp_pool_http_identity_ci" \
             --command="GRANT ccp_pool_grant_reader TO ccp_pool_http_reader_ci WITH INHERIT TRUE, SET FALSE"
+          # Exercise the compiled command from outside the source checkout.
+          # The test-only DSNs live in separate credential files.
+          umask 077
+          printf '%s\n' 'postgres://ccp_pool_http_identity_ci:pool-http-ci-only@127.0.0.1:5432/ccp_pool_http_ci?sslmode=disable' > "$work/identity.dsn"
+          printf '%s\n' 'postgres://ccp_pool_http_reader_ci:pool-http-ci-only@127.0.0.1:5432/ccp_pool_http_ci?sslmode=disable' > "$work/reader.dsn"
+          go build -o "$work/compute-control-panel" ./cmd/compute-control-panel
+          export CCP_POOL_IDENTITY_DSN_FILE="$work/identity.dsn" CCP_POOL_READER_DSN_FILE="$work/reader.dsn"
+          export CCP_POOL_IDENTITY_LOGIN=ccp_pool_http_identity_ci CCP_POOL_READER_LOGIN=ccp_pool_http_reader_ci
+          export CCP_POOL_DATABASE=ccp_pool_http_ci CCP_POOL_HOST_ROUTES=not-required
+          (
+            cd "$work"
+            LISTEN_ADDR=invalid ./compute-control-panel --check-pool-database | tee check.log
+            grep -Fx 'pool_database_preflight=PASS mode=read-only host_routes=not-required listener=false' check.log
+            # This fixture has not installed host routes; requiring them must fail.
+            if CCP_POOL_HOST_ROUTES=required LISTEN_ADDR=invalid ./compute-control-panel --check-pool-database > denied.log 2>&1; then
+              echo 'missing host routes unexpectedly accepted' >&2; exit 1
+            fi
+            grep -F 'pool database preflight: database connection or authority denied' denied.log
+            if CCP_POOL_READER_DSN_FILE="$CCP_POOL_IDENTITY_DSN_FILE" LISTEN_ADDR=invalid ./compute-control-panel --check-pool-database > denied.log 2>&1; then
+              echo 'reused identity credential unexpectedly accepted' >&2; exit 1
+            fi
+            grep -F 'pool database preflight: invalid configuration or credential file' denied.log
+            if grep -F 'pool-http-ci-only' denied.log; then exit 1; fi
+            echo 'pool_database_cli=PASS binary=installed postgres=real listener=none host_routes_missing=denied reused_credential=denied'
+          )
           go test -race -count=1 -v -run '^TestComputePoolRestrictedLoginPostgres$' ./internal/httpapi | tee "$log"
           grep -F 'pool_http_restricted_login=PASS mtls=real postgres=real gpu_inventory=fixture host_coverage=none physical_capacity=false' "$log"
           grep -F 'pool_source_authority=PASS postgres=real missing=denied overlap=denied revocation=denied gpu_inventory=fixture' "$log"
