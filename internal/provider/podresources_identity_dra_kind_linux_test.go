@@ -2,9 +2,13 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -101,6 +105,91 @@ func TestKindScopedPodResourcesDRAIdentity(t *testing.T) {
 			t.Fatalf("no scoped match via real kubelet: state=%s counts=%+v source_calls=%d err=%v", result.State, result.Counts, source.calls, err)
 		}
 		t.Logf("scoped_reference_reader=PASS podresources=real-kubelet dra=simulated claims=%d no_capacity_authority=true", result.Counts.NamespaceClaimReferences)
+	})
+	t.Run("InstalledScopedNodeGPU", func(t *testing.T) {
+		const uuid = "GPU-aaaaaaaa-0000-1111-2222-bbbbbbbbbbbb"
+		binary := os.Getenv("CCP_IDENTITY_CONTROL_PLANE")
+		if binary == "" {
+			t.Fatal("installed control-plane binary not supplied")
+		}
+		dir := t.TempDir()
+		probe, smi := filepath.Join(dir, "nvml"), filepath.Join(dir, "smi")
+		if err := os.WriteFile(probe, []byte("#!/bin/sh\nprintf '"+uuid+",8589934592,1048576,42,0\\n'\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(smi, []byte("#!/bin/sh\nprintf '"+uuid+", 8192, 17\\n'\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		run := func(scope, socket string) ([]byte, string, error) {
+			ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, binary, "--observe-node-gpu")
+			cmd.Env = append(os.Environ(),
+				"LISTEN_ADDR=invalid", "DATABASE_URL=not-used",
+				"CCP_GPU_API_SERVER="+os.Getenv("CCP_IDENTITY_API"),
+				"CCP_GPU_API_CA_FILE="+os.Getenv("CCP_IDENTITY_CA"),
+				"CCP_GPU_API_TOKEN_FILE="+os.Getenv("CCP_IDENTITY_TOKEN"),
+				"CCP_GPU_NODE_NAME="+node, "CCP_GPU_NODE_UID="+uid,
+				"CCP_GPU_NAMESPACE="+scope, "CCP_GPU_PODRESOURCES_SOCKET="+socket,
+				"CCP_NVML_PROBE="+probe, "CCP_NVIDIA_SMI="+smi, "CCP_EXPECTED_GPU_UUIDS="+uuid)
+			var stderr strings.Builder
+			cmd.Stderr = &stderr
+			stdout, err := cmd.Output()
+			return stdout, stderr.String(), err
+		}
+		const socket = "/var/lib/kubelet/pod-resources/kubelet.sock"
+		raw, stderr, err := run(namespace, socket)
+		var report struct {
+			Schema            string                                  `json:"schema"`
+			Observation       gpuobservation.ScopedNodeGPUObservation `json:"observation"`
+			APINodePinned     bool                                    `json:"api_node_pinned"`
+			NamespaceScoped   bool                                    `json:"namespace_scoped"`
+			LocalHostAttested bool                                    `json:"local_host_attested"`
+			Signed            bool                                    `json:"signed"`
+			CapacityAuthority bool                                    `json:"capacity_authority"`
+		}
+		if err != nil || stderr != "" || json.Unmarshal(raw, &report) != nil {
+			t.Fatalf("installed scoped Node GPU observation failed: %v", err)
+		}
+		o := report.Observation
+		refs := o.References
+		if report.Schema != "ccp.scoped-node-gpu-observation.v1" || !report.APINodePinned || !report.NamespaceScoped ||
+			report.LocalHostAttested || report.Signed || report.CapacityAuthority ||
+			o.NodeName != node || refs.NodeUID != uid || refs.NodeResourceVersion == "" || refs.Namespace != namespace ||
+			len(o.Native.NVML.Devices) != 1 || o.Native.NVML.Devices[0].UUID != uuid ||
+			refs.Snapshot.StartedAt.Before(o.Native.SMI.FinishedAt) || !slices.Contains(refs.Snapshot.ClaimReferences, want) {
+			t.Fatal("installed observation did not preserve the native fixture and real kubelet claim")
+		}
+		matches := 0
+		for _, p := range refs.Pods {
+			if p.Namespace != namespace {
+				t.Fatal("foreign Pod leaked")
+			}
+			if p.Name == pod && p.UID == podUID && p.NodeName == node && p.ResourceVersion != "" && !p.Deleting {
+				matches++
+			}
+		}
+		if matches != 1 {
+			t.Fatal("installed observation missing independently pinned Pod UID")
+		}
+		for _, a := range refs.Snapshot.ClaimReferences {
+			if a.Namespace != namespace || a.ClaimNamespace != namespace {
+				t.Fatal("foreign claim leaked")
+			}
+		}
+		for _, a := range refs.Snapshot.PluginAssignments {
+			if a.Namespace != namespace {
+				t.Fatal("foreign assignment leaked")
+			}
+		}
+		for _, tc := range []struct{ scope, socket string }{{"default", socket}, {namespace, probe}} {
+			raw, stderr, err := run(tc.scope, tc.socket)
+			exit, ok := err.(*exec.ExitError)
+			if !ok || exit.ExitCode() != 1 || len(raw) != 0 || strings.Contains(stderr, "control plane listening") {
+				t.Fatal("denied namespace or invalid socket did not fail closed")
+			}
+		}
+		t.Log("installed_scoped_node_gpu=PASS node_api=real-kind podresources=real-kubelet dra=simulated native_fixture=cpu host_attested=false capacity_authority=false")
 	})
 	t.Log("real API + kubelet correlated a simulated DRA Claim reference to the pinned Pod UID (not physical GPU evidence)")
 }
