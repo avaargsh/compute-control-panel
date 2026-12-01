@@ -4,9 +4,11 @@
 
 ## Try the first three screens
 
-Requirements: a locally installed Go toolchain matching `go.mod` (Go 1.27.0 or newer). GitHub Go validation pins Go 1.27.4 with `GOTOOLCHAIN=local`. No running Kubernetes cluster, GPU, PostgreSQL service, npm or cloud credentials are needed.
+For a verified extracted candidate bundle, run `bin/ccp-demo -addr 127.0.0.1:8081` from the bundle root. No Go toolchain or source checkout is needed.
 
-Run from the repository root.
+For building from source, requirements: a locally installed Go toolchain matching `go.mod` (Go 1.27.0 or newer). GitHub Go validation pins Go 1.27.4 with `GOTOOLCHAIN=local`. No running Kubernetes cluster, GPU, PostgreSQL service, npm or cloud credentials are needed.
+
+For source checkouts only, run from the repository root.
 
 ```bash
 GOTOOLCHAIN=local go test ./internal/demoinventory ./cmd/ccp-demo
@@ -43,6 +45,8 @@ The product's planned `web/` implementation remains **React + TypeScript + Vite 
 
 ## Verification / acceptance boundaries
 
+The source-level commands and repository links below are for developers, not prerequisites for running an extracted candidate bundle.
+
 - Local Go tests exercise Demo/Live schema parity, project isolation, source provenance, timestamp validity, read-only route behavior and loopback-only binding.
 - GitHub CI runs gofmt, vet and the Go race suite. The separate Demo workflow checks `app.js` syntax and runs the rendering regressions. Run `node --test cmd/ccp-demo/app_test.cjs` to reproduce those regressions locally with Node.js 22 or newer, without installing npm packages. They simulate the DOM to verify missing versus reported-zero GPU quantities, incomplete totals and exact integer sums; they are not a full browser test.
 - Real kind/ServiceAccount L2 acceptance lives in [PR #141](https://github.com/avaargsh/compute-control-panel/pull/141).
@@ -61,7 +65,7 @@ The first UI should explain **why** a resource is UNKNOWN rather than claim that
 
 ## Troubleshooting
 
-These checks are for the synthetic process started by `go run ./cmd/ccp-demo -addr 127.0.0.1:8081`. They do not start kind, PostgreSQL, or a live Console. Kind inventory remains the separate disposable script in [KUBEINVENTORY-KIND-L2.md](../testing/KUBEINVENTORY-KIND-L2.md); that path was not re-run for this section.
+These checks are for the synthetic process started by `go run ./cmd/ccp-demo -addr 127.0.0.1:8081` or the extracted `bin/ccp-demo`. They do not start kind, PostgreSQL, or a live Console. Kind inventory remains the separate disposable script in [KUBEINVENTORY-KIND-L2.md](../testing/KUBEINVENTORY-KIND-L2.md); that path was not re-run for this section.
 
 The process logs `CCP Demo stopped` and exits non-zero when startup fails. The `error` value is one of:
 

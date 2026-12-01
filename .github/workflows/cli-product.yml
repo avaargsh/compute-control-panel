@@ -14,6 +14,9 @@ on:
       - 'scripts/cli-product-smoke.sh'
       - 'scripts/package-candidate.sh'
       - 'docs/operations/CANDIDATE-BUNDLE.md'
+      - 'docs/product/LIVE-CONSOLE-LOCAL-QUICKSTART.md'
+      - 'docs/product/DEMO-CONSOLE-QUICKSTART.md'
+      - 'docs/security/CONSOLE-SESSION-V0.md'
       - '.gitignore'
       - '.github/workflows/cli-product.yml'
   pull_request:
@@ -28,6 +31,9 @@ on:
       - 'scripts/cli-product-smoke.sh'
       - 'scripts/package-candidate.sh'
       - 'docs/operations/CANDIDATE-BUNDLE.md'
+      - 'docs/product/LIVE-CONSOLE-LOCAL-QUICKSTART.md'
+      - 'docs/product/DEMO-CONSOLE-QUICKSTART.md'
+      - 'docs/security/CONSOLE-SESSION-V0.md'
       - '.gitignore'
       - '.github/workflows/cli-product.yml'
 

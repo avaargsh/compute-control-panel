@@ -2,8 +2,9 @@
 
 This is an **unsigned, non-production candidate**, not a GitHub Release.
 It contains five native Linux binaries, only the numbered SQL migrations from
-the same source revision, and a checksum manifest. No experimental Pool
-candidate SQL, test fixtures, credential files, private keys, or source tree
+the same source revision, the local Console preview guides, and a checksum
+manifest. No experimental Pool candidate SQL, test fixtures, credential files,
+private keys, or source tree
 are included. A build SHA and checksum identify bytes; neither is a signature,
 a complete software supply-chain attestation, or proof of production acceptance.
 
@@ -58,8 +59,9 @@ Open http://127.0.0.1:8081 on the same machine. The control-plane binary
 without arguments serves only health and metadata; it does not mount the
 Compute Pool API. The Live Console is an independent opt-in local HTTPS
 preview and needs administrator-provisioned bcrypt/TLS and scoped read-only
-Kubernetes credentials. Follow the `docs/product/LIVE-CONSOLE-LOCAL-QUICKSTART.md` at the exact Git revision
-recorded in BUILD-INFO.txt, skipping its build step.
+Kubernetes credentials. Follow the bundled [Live Console quickstart](docs/product/LIVE-CONSOLE-LOCAL-QUICKSTART.md)
+for that exact source revision. Use its extracted-bundle install option; a Go
+SDK and source checkout are not needed to run the installed preview.
 
 ## Collect a local NVIDIA observation
 

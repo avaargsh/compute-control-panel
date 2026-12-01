@@ -63,6 +63,14 @@ for migration in "${migrations[@]}"; do
   install -m 0644 "$migration" "$payload/migrations/${migration##*/}"
 done
 install -m 0644 docs/operations/CANDIDATE-BUNDLE.md "$payload/README.md"
+# Include only the existing, explicitly selected preview instructions and
+# their local security/demo references; do not copy the source tree.
+for guide in docs/product/LIVE-CONSOLE-LOCAL-QUICKSTART.md \
+  docs/product/DEMO-CONSOLE-QUICKSTART.md docs/security/CONSOLE-SESSION-V0.md; do
+  test -f "$guide" && test ! -L "$guide"
+  git ls-files --error-unmatch -- "$guide" >/dev/null
+  install -D -m 0644 "$guide" "$payload/$guide"
+done
 {
   printf 'source_sha=%s\nversion=%s\nbuild_date=%s\nos=%s\narch=%s\n' \
     "$revision" "$version" "$build_date" "$os" "$arch"

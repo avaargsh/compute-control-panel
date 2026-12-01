@@ -40,6 +40,15 @@ test "$(find "$bundle/bin" -maxdepth 1 -type f | wc -l)" -eq 5
 test ! -e "$bundle/migrations/candidates"
 test ! -e "$bundle/migrations/tests"
 test ! -e "$bundle/.git"
+# The installed README must not require a source checkout for the Live guide.
+for guide in docs/product/LIVE-CONSOLE-LOCAL-QUICKSTART.md \
+  docs/product/DEMO-CONSOLE-QUICKSTART.md docs/security/CONSOLE-SESSION-V0.md; do
+  cmp "$guide" "$bundle/$guide"
+  grep -F "  ./$guide" "$bundle/SHA256SUMS"
+done
+test "$(find "$bundle/docs" -type f | wc -l)" -eq 3
+grep -F 'docs/product/LIVE-CONSOLE-LOCAL-QUICKSTART.md' "$bundle/README.md"
+grep -F 'For an extracted candidate bundle' "$bundle/docs/product/LIVE-CONSOLE-LOCAL-QUICKSTART.md"
 for migration in migrations/[0-9][0-9][0-9][0-9]_*.sql; do
   cmp "$migration" "$bundle/migrations/${migration##*/}"
 done
@@ -175,5 +184,44 @@ fi
 wait "$service_pid" || report_failure 'installed service returned a nonzero shutdown status'
 service_pid=
 printf '%s\n' 'installed_control_plane_smoke=PASS'
+
+# Exercise the first user-facing Demo command from the extracted archive.
+(
+  cd "$run_dir"
+  exec "$bundle/bin/ccp-demo" -addr 127.0.0.1:0
+) >"$run_dir/demo.log" 2>&1 &
+service_pid=$!
+addr=
+for ((attempt=0; attempt<50; attempt++)); do
+  addr="$(sed -nE 's/.*synthetic observations only: http:\/\/(127\.0\.0\.1:[1-9][0-9]*).*/\1/p' "$run_dir/demo.log")"
+  [[ -z "$addr" ]] || break
+  kill -0 "$service_pid" 2>/dev/null || { cat "$run_dir/demo.log" >&2; exit 1; }
+  sleep 0.1
+done
+[[ "$addr" =~ ^127\.0\.0\.1:[1-9][0-9]*$ ]] || { cat "$run_dir/demo.log" >&2; exit 1; }
+base="http://$addr"
+"${http[@]}" --fail "$base/" > "$run_dir/demo.html"
+grep -F 'CCP Demo' "$run_dir/demo.html"
+"${http[@]}" --fail "$base/assets/app.js" > "$run_dir/demo.js"
+test -s "$run_dir/demo.js"
+"${http[@]}" --fail "$base/api/v1/observations" |
+  jq -e '.data_mode == "demo" and (.items | length > 0) and
+    all(.items[]; .source == "synthetic/demo" and (.evidence_ref // "") == "") and
+    any(.items[]; .resource.kind == "NodeGPUResource" and .status == "UNKNOWN")' >/dev/null
+[[ "$("${http[@]}" -o /dev/null -w '%{http_code}' "$base/api/v1/compute-pool")" == 404 ]]
+[[ "$("${http[@]}" -o /dev/null -w '%{http_code}' -X POST "$base/api/v1/observations")" == 405 ]]
+kill -TERM "$service_pid"
+for ((attempt=0; attempt<100; attempt++)); do
+  kill -0 "$service_pid" 2>/dev/null || break
+  sleep 0.1
+done
+if kill -0 "$service_pid" 2>/dev/null; then
+  echo "installed Demo did not stop after SIGTERM" >&2
+  cat "$run_dir/demo.log" >&2
+  exit 1
+fi
+wait "$service_pid"
+service_pid=
+printf '%s\n' 'installed_demo_smoke=PASS data_mode=demo physical_capacity=false'
 
 printf 'verified_cli_product_source_sha=%s\n' "$revision"

@@ -1,19 +1,19 @@
 # CCP Live Console — local HTTPS read-only preview
 
-**Status:** opt-in **draft** product stack, including the HTTPS Console ([#251](https://github.com/avaargsh/compute-control-panel/pull/251)), embedded Live browser UI ([#252](https://github.com/avaargsh/compute-control-panel/pull/252)) and subsequent query candidates. Use the integrated candidate checkout containing those changes; they are not a main-branch release. Independent review, [#166 governance](https://github.com/avaargsh/compute-control-panel/issues/166) and production packaging remain pending. This is **not** the unauthenticated [synthetic Demo](DEMO-CONSOLE-QUICKSTART.md), not the default CCP service, and not approved for internet/LAN exposure or production use.
+**Status:** opt-in **draft** product stack, including the HTTPS Console ([#251](https://github.com/avaargsh/compute-control-panel/pull/251)), embedded Live browser UI ([#252](https://github.com/avaargsh/compute-control-panel/pull/252)) and subsequent query candidates. Use the integrated candidate checkout or its verified candidate bundle containing those changes; they are not a main-branch release. Independent review, [#166 governance](https://github.com/avaargsh/compute-control-panel/issues/166) and production packaging remain pending. This is **not** the unauthenticated [synthetic Demo](DEMO-CONSOLE-QUICKSTART.md), not the default CCP service, and not approved for internet/LAN exposure or production use.
 
 The separate `cmd/ccp-console` executable exposes a **single-administrator** HTTPS API on explicit `127.0.0.1:<port>`. Its dependency-free embedded Live browser UI is disabled by default and enabled with `-ui-enable`. It reads Kubernetes Node `status.capacity` / `status.allocatable` through a scoped read-only ServiceAccount token and reports GPU quantities with **UNKNOWN** physical availability. It cannot allocate or release devices.
 
 ## Requirements and boundaries
 
-- Go matching `go.mod` (CI pins Go **1.27.4**), `openssl`, and `htpasswd` for creating an interactive bcrypt verifier. `curl` and `jq` are used to verify the API and logout without printing session secrets.
+- A verified extracted candidate bundle or Go matching `go.mod` to build from source (CI pins Go **1.27.4**). Use `openssl` and `htpasswd` for creating an interactive bcrypt verifier. `curl` and `jq` are used to verify the API and logout without printing session secrets.
 - An already reachable **HTTPS** Kubernetes API endpoint; its verified CA PEM; a **dedicated, time-bounded, rotatable ServiceAccount bearer-token file** that can only **list core/v1 Nodes**, not workloads or Secrets; and administrator-selected cluster, tenant and project IDs. Do not use cluster-admin credentials or a kubeconfig's client private key as the reader token.
 - A private workspace for the bcrypt verifier, TLS key, and session cookies (`umask 077`). Keep the verifier in a regular file containing the bcrypt hash (at most 256 bytes). Never add these files to Git, pass the password on a command line, or log them.
 - This preview requires direct TLS to the local server. No reverse proxy, port forwarding, shared host, public load balancer, ingress, wildcard listener, `X-Forwarded-Proto` trust, or persistent/HA browser sessions.
 
 ## 1. Create local-only development credentials
 
-From the repository root:
+From the repository root or extracted bundle root:
 
 ```bash
 umask 077
@@ -80,7 +80,17 @@ install -m 0700 bin/ccp-console "$work/bin/ccp-console"
 "$work/bin/ccp-console" --version
 ```
 
-Alternatively, install directly with `GOBIN="$work/bin" GOTOOLCHAIN=local go install ./cmd/ccp-console`; that uses Go build metadata without the Make linker overrides.
+For an extracted candidate bundle, first verify `SHA256SUMS` as described
+in the bundle README, then run only the following from the bundle root
+instead of `make build`. This uses the packaged binary:
+
+```bash
+mkdir -p "$work/bin"
+install -m 0700 bin/ccp-console "$work/bin/ccp-console"
+"$work/bin/ccp-console" --version
+```
+
+When building from a source checkout, you can alternatively install directly with `GOBIN="$work/bin" GOTOOLCHAIN=local go install ./cmd/ccp-console`; that uses Go build metadata without the Make linker overrides.
 
 Replace only the example cluster endpoint and scoped identifiers with actual administrator-approved values:
 
@@ -233,6 +243,8 @@ reference view: it cannot grant capacity, schedule workloads or prove physical
 GPU readiness.
 
 ## 7. Repeatable test checks and cleanup
+
+For source checkouts only (not needed to use the extracted bundle):
 
 ```bash
 go test -count=1 ./cmd/ccp-console ./internal/consoleauth ./internal/kubeinventory ./internal/consoleui
