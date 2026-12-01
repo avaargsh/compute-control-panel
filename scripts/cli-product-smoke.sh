@@ -29,7 +29,7 @@ test ! -e bin
 export SOURCE_DATE_EPOCH=0
 make build VERSION=ci-product GOTOOLCHAIN=auto
 
-for binary in ccp-demo compute-control-panel migrate kueue-observe; do
+for binary in ccp-demo ccp-console compute-control-panel migrate kueue-observe; do
   expected="$binary ci-product (commit $revision, built 1970-01-01T00:00:00Z)"
   for flag in -version --version; do
     actual="$(env DATABASE_URL=not-used LISTEN_ADDR=invalid MIGRATIONS_DIR=/nonexistent "bin/$binary" "$flag")"
@@ -39,6 +39,15 @@ for binary in ccp-demo compute-control-panel migrate kueue-observe; do
     fi
   done
 done
+
+# Live Console is now part of the local install, but requires credentials.
+bin/ccp-console --help 2>&1 | grep -F 'validate local configuration without listening or contacting Kubernetes'
+status=0
+output="$(bin/ccp-console -check-config -admin-bcrypt-file "$run_dir/missing-verifier" 2>&1)" || status=$?
+test "$status" -eq 1
+grep -F 'console bcrypt verifier unavailable' <<<"$output"
+if grep -F 'console HTTPS listener bound' <<<"$output"; then exit 1; fi
+printf '%s\n' 'installed_live_console_cli=PASS metadata=verified missing_config=denied listener=none'
 
 env DATABASE_URL=not-used MIGRATIONS_DIR=/nonexistent bin/migrate --help | grep -F 'Usage: migrate'
 status=0
