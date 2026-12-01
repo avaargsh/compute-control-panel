@@ -9,8 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avaargsh/compute-control-panel/internal/capacity/pd"
 	"github.com/avaargsh/compute-control-panel/internal/hostidentity"
 	"github.com/avaargsh/compute-control-panel/internal/kubeinventory"
+	"github.com/avaargsh/compute-control-panel/internal/pdtest"
 )
 
 // TestKindHostLivenessPostgres is disposable L2 acceptance, not GPU evidence.
@@ -152,6 +154,70 @@ func TestKindHostLivenessPostgres(t *testing.T) {
 	if got, err := observe(denied); !errors.Is(err, kubeinventory.ErrForbidden) || got.Corroborated || !got.ExpiresAt.IsZero() {
 		t.Fatalf("unprivileged Kubernetes identity accepted: %+v err=%v", got, err)
 	}
+	// Use a fixture-only independently pinned pool route and signed synthetic
+	// GPU declaration, but obtain both host receipts from the real restricted
+	// PostgreSQL observer and real Kubernetes API. No admin read fallback.
+	pool := pd.InventoryPoolBinding{
+		Scope:      pd.Scope{Tenant: tenant, Project: "project-kind", Pool: "pool-kind", Model: "model-kind", GPU: "gpu-kind", Shape: "shape-kind", Fabric: "fabric-kind"},
+		ProviderID: binding.ProviderID, ClusterUID: "fixture-cluster-uid",
+	}
+	scope := hostidentity.ObservationScope{TenantID: tenant, HostID: binding.HostID, ProviderID: binding.ProviderID, ClusterScope: binding.ClusterScope, NodeUID: binding.NodeUID}
+	authority, signed := pdtest.SignedPool(t, reloaded.ObservedAt, pool, binding.NodeUID)
+	resolvePool := func(ctx context.Context, target pd.InventoryPoolBinding) (pd.InventoryPoolHostAuthority, error) {
+		if target != pool {
+			return pd.InventoryPoolHostAuthority{}, pd.ErrUnproven
+		}
+		liveness, err := observeRestrictedHostLiveness(ctx, observer, tenant, binding, "project-kind", nodeName, reader, time.Minute, time.Minute, 10*time.Second)
+		if err != nil {
+			return pd.InventoryPoolHostAuthority{}, err
+		}
+		receipt, ok := liveness.Receipt()
+		if !ok {
+			return pd.InventoryPoolHostAuthority{}, pd.ErrUnproven
+		}
+		clock, err := readRestrictedHostHeartbeat(ctx, observer, tenant, binding, time.Minute)
+		if err != nil {
+			return pd.InventoryPoolHostAuthority{}, err
+		}
+		if clock.Epoch != session.Epoch || clock.Sequence != 1 || clock.Freshness.State != hostidentity.HeartbeatFresh {
+			return pd.InventoryPoolHostAuthority{}, pd.ErrUnproven
+		}
+		a := authority
+		a.ObservedAt = clock.ObservedAt
+		return pd.InventoryPoolHostAuthority{
+			Authority: a,
+			Hosts:     []pd.PoolHostObservation{{Route: pd.PoolHostRoute{Pool: pool, Host: scope}, Receipt: receipt}},
+		}, nil
+	}
+	evidenceReads := 0
+	readEvidence := func(_ context.Context, fence pd.InventoryRevisionFence) (pd.InventoryPoolEvidence, error) {
+		if fence != authority.Fence {
+			return pd.InventoryPoolEvidence{}, pd.ErrUnproven
+		}
+		evidenceReads++
+		return signed, nil
+	}
+	var view pd.InventoryPoolView
+	for attempt := 0; attempt < 5; attempt++ {
+		view, err = pd.ReadInventoryPoolViewWithHosts(ctx, pool, resolvePool, readEvidence, 10*time.Second)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, pd.ErrUnproven) {
+			t.Fatal(err)
+		}
+		// A real kubelet may renew its Lease between the two reads.
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	if err != nil || view.DeclaredDevices != 1 || view.Coverage.DeclaredFreeOnCoveredHosts != 1 ||
+		view.Coverage.DeclaredFreeWithoutCoverage != 0 || view.Coverage.DeclaredNonFree != 0 ||
+		view.Coverage.PhysicalCapacityVerified || !view.Coverage.ExpiresAt.Before(reloaded.ObservedAt.Add(time.Minute)) {
+		t.Fatalf("signed pool read with real host observation: %+v err=%v", view, err)
+	}
 	// Execute the genuine Lease read, then revoke in PostgreSQL before the
 	// second database observation. No injected success or synthetic Lease.
 	revoked := false
@@ -180,5 +246,10 @@ func TestKindHostLivenessPostgres(t *testing.T) {
 	if got, err := readRestrictedHostHeartbeat(ctx, observer, tenant, binding, time.Minute); !errors.Is(err, ErrHostSessionUnauthorized) || got != (hostHeartbeatObservation{}) {
 		t.Fatalf("reconnect accepted revoked subject: %+v err=%v", got, err)
 	}
+	readsBefore := evidenceReads
+	if got, err := pd.ReadInventoryPoolViewWithHosts(ctx, pool, resolvePool, readEvidence, 10*time.Second); err == nil || got != (pd.InventoryPoolView{}) || evidenceReads != readsBefore {
+		t.Fatalf("revoked host retained pool coverage: %+v err=%v", got, err)
+	}
+	t.Log("kind_pool_host_receipt=PASS postgres=real kubelet=real gpu_inventory=fixture physical_capacity=false")
 	t.Log("verified independent execute-only PostgreSQL Observer login + UID-bound Kubernetes Lease L2; no physical GPU evidence")
 }
