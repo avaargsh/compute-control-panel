@@ -2,10 +2,12 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"os"
 	"testing"
 	"time"
 
+	"github.com/avaargsh/compute-control-panel/internal/hostidentity"
 	"github.com/avaargsh/compute-control-panel/internal/pgtest"
 )
 
@@ -44,6 +46,10 @@ func TestHostObserverCandidateRestrictedRead(t *testing.T) {
 	var observed time.Time
 	if err := tx.QueryRowContext(ctx, query, tenant, binding.Subject, binding.HostID, binding.ProviderID, binding.ClusterScope, binding.NodeUID).Scan(&epoch, &seq, &observed); err != nil || epoch != 0 || seq != 0 || observed.IsZero() {
 		t.Fatalf("missing session projection: epoch=%d seq=%d observed=%v err=%v", epoch, seq, observed, err)
+	}
+	projected, err := readRestrictedHostHeartbeat(ctx, tx, tenant, binding, time.Minute)
+	if err != nil || projected.Epoch != 0 || projected.Freshness.ReasonCode != "HOST_SESSION_MISSING" {
+		t.Fatalf("sanitized missing-session projection: %+v err=%v", projected, err)
 	}
 	deny := func(statement string, args ...any) {
 		t.Helper()
@@ -89,6 +95,13 @@ func TestHostObserverCandidateRestrictedRead(t *testing.T) {
 	if err := tx.QueryRowContext(ctx, query, tenant, binding.Subject, binding.HostID, binding.ProviderID, binding.ClusterScope, binding.NodeUID).Scan(&epoch, &seq, &observed); err != nil || epoch != 1 || seq != 1 {
 		t.Fatalf("latest receipt projection: epoch=%d seq=%d err=%v", epoch, seq, err)
 	}
+	projected, err = readRestrictedHostHeartbeat(ctx, tx, tenant, binding, time.Minute)
+	if err != nil || projected.Epoch != 1 || projected.Sequence != 1 || projected.Freshness.State != hostidentity.HeartbeatFresh || projected.LastRecordedAt.IsZero() {
+		t.Fatalf("sanitized fresh projection: %+v err=%v", projected, err)
+	}
+	if got, err := readRestrictedHostHeartbeat(ctx, tx, tenant+"-foreign", binding, time.Minute); !errors.Is(err, ErrHostSessionUnauthorized) || got != (hostHeartbeatObservation{}) {
+		t.Fatalf("foreign sanitized query: %+v err=%v", got, err)
+	}
 	if _, err := tx.ExecContext(ctx, "RESET ROLE"); err != nil {
 		t.Fatal(err)
 	}
@@ -100,5 +113,8 @@ func TestHostObserverCandidateRestrictedRead(t *testing.T) {
 	}
 	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM public.compute_host_observer_snapshot($1,$2,$3,$4,$5,$6)", tenant, binding.Subject, binding.HostID, binding.ProviderID, binding.ClusterScope, binding.NodeUID).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("revoked grant returned rows=%d err=%v", count, err)
+	}
+	if got, err := readRestrictedHostHeartbeat(ctx, tx, tenant, binding, time.Minute); !errors.Is(err, ErrHostSessionUnauthorized) || got != (hostHeartbeatObservation{}) {
+		t.Fatalf("revoked sanitized query: %+v err=%v", got, err)
 	}
 }
