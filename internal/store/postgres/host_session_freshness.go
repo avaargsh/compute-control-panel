@@ -12,12 +12,7 @@ import (
 
 // hostHeartbeatObservation contains no session identifier, subject, digest or
 // credential. This point-in-time projection is not allocation authority.
-type hostHeartbeatObservation struct {
-	Epoch          int64
-	ObservedAt     time.Time
-	LastRecordedAt time.Time
-	Freshness      hostidentity.HeartbeatFreshness
-}
+type hostHeartbeatObservation = hostidentity.HeartbeatObservation
 
 // readHostHeartbeatFreshness is an unmounted internal query foundation.
 // It requires independently authorized tenant/binding inputs and a trusted
@@ -94,7 +89,13 @@ func (r *Repository) readHostHeartbeatFreshness(ctx context.Context, tenant stri
 	if observedAt.IsZero() || grantStart.IsZero() || grantRegistered.IsZero() {
 		return zero, ErrHostSessionRejected
 	}
-	result := hostHeartbeatObservation{Epoch: current.Epoch, ObservedAt: observedAt.UTC()}
+	result := hostHeartbeatObservation{
+		Scope: hostidentity.ObservationScope{
+			TenantID: tenant, HostID: expected.HostID, ProviderID: expected.ProviderID,
+			ClusterScope: expected.ClusterScope, NodeUID: expected.NodeUID,
+		},
+		Epoch: current.Epoch, ObservedAt: observedAt.UTC(),
+	}
 	if current.Epoch == 0 {
 		result.Freshness = hostidentity.HeartbeatFreshness{State: hostidentity.HeartbeatUnknown, ReasonCode: "HOST_SESSION_MISSING"}
 		return result, nil
