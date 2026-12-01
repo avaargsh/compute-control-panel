@@ -211,6 +211,10 @@ func TestKindHostLivenessPostgres(t *testing.T) {
 	if _, err := grantDB.ExecContext(ctx, "SELECT * FROM public.compute_pool_grant_host_routes"); hostSessionSQLState(err) != "42501" {
 		t.Fatalf("grant reader can inspect raw routes: %v", err)
 	}
+	if err := CheckPoolReaderDeployment(ctx, grantDB, "ccp_pool_kind_reader", true); err != nil {
+		t.Fatalf("full pool host-route deployment preflight: %v", err)
+	}
+	t.Log("kind_pool_reader_preflight=PASS postgres=real host_routes=required")
 	grants, err := NewPoolGrantReader(grantDB)
 	if err != nil {
 		t.Fatal(err)
