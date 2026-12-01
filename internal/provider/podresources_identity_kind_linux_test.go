@@ -2,8 +2,11 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -98,5 +101,49 @@ func TestKindScopedPodResourcesIdentity(t *testing.T) {
 			}
 		}
 		t.Log("node_nvidia_observation=PASS node_api=real-kind native_fixture=cpu host_attested=false capacity_authority=false")
+
+		binary := os.Getenv("CCP_IDENTITY_CONTROL_PLANE")
+		if binary == "" {
+			t.Fatal("installed control-plane binary not supplied")
+		}
+		run := func(nodeUID string) ([]byte, string, error) {
+			ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, binary, "--observe-node-nvidia")
+			cmd.Env = append(os.Environ(),
+				"LISTEN_ADDR=invalid", "DATABASE_URL=not-used",
+				"CCP_GPU_API_SERVER="+os.Getenv("CCP_IDENTITY_API"),
+				"CCP_GPU_API_CA_FILE="+os.Getenv("CCP_IDENTITY_CA"),
+				"CCP_GPU_API_TOKEN_FILE="+os.Getenv("CCP_IDENTITY_TOKEN"),
+				"CCP_GPU_NODE_NAME="+node, "CCP_GPU_NODE_UID="+nodeUID,
+				"CCP_NVML_PROBE="+probe, "CCP_NVIDIA_SMI="+smi, "CCP_EXPECTED_GPU_UUIDS="+uuid)
+			var stderr strings.Builder
+			cmd.Stderr = &stderr
+			stdout, err := cmd.Output()
+			return stdout, stderr.String(), err
+		}
+		raw, stderr, err := run(uid)
+		var report struct {
+			Schema            string                              `json:"schema"`
+			Observation       gpuobservation.NodeNVIDIAComparison `json:"node_observation"`
+			APINodePinned     bool                                `json:"api_node_pinned"`
+			LocalHostAttested bool                                `json:"local_host_attested"`
+			Signed            bool                                `json:"signed"`
+			CapacityAuthority bool                                `json:"capacity_authority"`
+		}
+		if err != nil || stderr != "" || json.Unmarshal(raw, &report) != nil {
+			t.Fatalf("installed Node observation failed: %v", err)
+		}
+		o := report.Observation
+		if report.Schema != "ccp.node-nvidia-observation.v1" || !report.APINodePinned || report.LocalHostAttested || report.Signed || report.CapacityAuthority ||
+			o.NodeName != node || o.NodeUID != uid || o.NodeResourceVersion == "" || len(o.Comparison.NVML.Devices) != 1 || o.Comparison.NVML.Devices[0].UUID != uuid {
+			t.Fatal("invalid installed Node observation")
+		}
+		raw, stderr, err = run(uid + "-wrong")
+		exit, ok := err.(*exec.ExitError)
+		if !ok || exit.ExitCode() != 1 || len(raw) != 0 || !strings.Contains(stderr, "Node NVIDIA observation failed") || strings.Contains(stderr, "control plane listening") {
+			t.Fatal("installed binary did not deny wrong Node UID")
+		}
+		t.Log("installed_node_nvidia_observation=PASS node_api=real-kind native_fixture=cpu host_attested=false capacity_authority=false")
 	})
 }
