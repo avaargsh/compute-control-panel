@@ -34,6 +34,7 @@ func TestPoolGrantCandidateReaderPostgres(t *testing.T) {
 	}
 	for _, path := range []string{
 		"../../../migrations/candidates/versioned_compute_resources.sql",
+		"../../../migrations/candidates/compute_pool_roles.sql",
 		"../../../migrations/candidates/compute_pool_read_grants.sql",
 		"../../../migrations/tests/fixtures/versioned_pool_grant_seed.sql",
 	} {
