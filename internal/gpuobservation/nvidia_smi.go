@@ -26,7 +26,7 @@ var gpuUUID = regexp.MustCompile(`^GPU-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]
 
 // DeviceObservation reports framebuffer memory in MiB, not schedulable capacity.
 type DeviceObservation struct {
-	UUID string
+	UUID              string
 	TotalMiB, UsedMiB uint64
 }
 
@@ -34,7 +34,7 @@ type DeviceObservation struct {
 // source revision, signature, or completeness guarantee.
 type Snapshot struct {
 	StartedAt, FinishedAt time.Time
-	Devices []DeviceObservation
+	Devices               []DeviceObservation
 }
 
 // CollectNvidiaSMI executes a fixed, read-only query using an absolute executable
@@ -62,20 +62,23 @@ func CollectNvidiaSMI(ctx context.Context, executable string) (Snapshot, error) 
 	if finish.Before(start) {
 		return Snapshot{}, errors.New("GPU observation clock reversed")
 	}
-	devices, err := parseNvidiaSMI(out.Bytes())
+	devices, err := parseNvidiaSMI(out.buf.Bytes())
 	if err != nil {
 		return Snapshot{}, err
 	}
 	return Snapshot{StartedAt: start, FinishedAt: finish, Devices: devices}, nil
 }
 
-type boundedOutput struct { bytes.Buffer }
+// Do not embed bytes.Buffer: promoted ReadFrom could bypass Write's limit.
+type boundedOutput struct {
+	buf bytes.Buffer
+}
 
 func (b *boundedOutput) Write(p []byte) (int, error) {
-	if len(p) > maxOutputBytes-b.Len() {
+	if len(p) > maxOutputBytes-b.buf.Len() {
 		return 0, errors.New("GPU query output exceeds limit")
 	}
-	return b.Buffer.Write(p)
+	return b.buf.Write(p)
 }
 
 func parseNvidiaSMI(raw []byte) ([]DeviceObservation, error) {
