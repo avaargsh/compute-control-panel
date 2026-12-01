@@ -66,6 +66,36 @@ func TestComputePoolRestrictedLoginPostgres(t *testing.T) {
 	}
 	identityDB := login("ccp_pool_http_identity_ci")
 	grantDB := login("ccp_pool_http_reader_ci")
+	// The deployment preflight is read-only and must reject accidental
+	// privileged credentials and drift before an API can be mounted.
+	checkPreflight := func(db *sql.DB, want bool) {
+		t.Helper()
+		err := postgres.CheckPoolReaderDeployment(ctx, db, "ccp_pool_http_reader_ci", false)
+		if (err == nil) != want {
+			t.Fatalf("deployment preflight want=%t err=%v", want, err)
+		}
+	}
+	checkPreflight(grantDB, true)
+	checkPreflight(admin, false)
+	checkPreflight(identityDB, false)
+	// Use committed changes in the disposable database so the independent
+	// reader connection can see the drift. Restore before HTTP acceptance.
+	if _, err := admin.ExecContext(ctx, "GRANT SELECT(key_id) ON public.compute_pool_source_keys TO ccp_pool_http_reader_ci"); err != nil {
+		t.Fatal(err)
+	}
+	checkPreflight(grantDB, false)
+	if _, err := admin.ExecContext(ctx, "REVOKE SELECT(key_id) ON public.compute_pool_source_keys FROM ccp_pool_http_reader_ci"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.ExecContext(ctx, "GRANT EXECUTE ON FUNCTION public.compute_pool_read_authority(text,text,text,text,text,text,text,text,text,text) TO PUBLIC"); err != nil {
+		t.Fatal(err)
+	}
+	checkPreflight(grantDB, false)
+	if _, err := admin.ExecContext(ctx, "REVOKE EXECUTE ON FUNCTION public.compute_pool_read_authority(text,text,text,text,text,text,text,text,text,text) FROM PUBLIC"); err != nil {
+		t.Fatal(err)
+	}
+	checkPreflight(grantDB, true)
+	t.Log("pool_reader_preflight=PASS postgres=real admin=denied identity=denied column_drift=denied public_execute=denied restored=accepted")
 	// Failed DML alone is not ACL evidence: a trigger or a constraint can
 	// reject an operation even when the login was accidentally granted it.
 	for _, db := range []*sql.DB{identityDB, grantDB} {
