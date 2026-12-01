@@ -65,6 +65,56 @@ for binary in ccp-demo ccp-console compute-control-panel migrate kueue-observe; 
   done
 done
 
+# CPU-only native C driver fixture + fixed-query SMI fixture. Exercise the
+# unpacked control-plane binary; neither helper is included in the archive.
+cc -std=c11 -Wall -Wextra -Werror -I native/nvml_probe/testdata \
+  native/nvml_probe/main.c native/nvml_probe/testdata/fake_nvml.c -o "$run_dir/nvml-fixture"
+cat > "$run_dir/smi-fixture" <<'EOF'
+#!/bin/sh
+set -eu
+test "$#" -eq 2
+test "$1" = '--query-gpu=uuid,memory.total,memory.used'
+test "$2" = '--format=csv,noheader,nounits'
+printf 'GPU-aaaaaaaa-0000-1111-2222-bbbbbbbbbbbb, %s, 17\n' "${CCP_SMI_FIXTURE_TOTAL:-8192}"
+EOF
+chmod 0700 "$run_dir/smi-fixture"
+observe() {
+  env LISTEN_ADDR=invalid DATABASE_URL=not-used \
+    CCP_NVML_PROBE="$run_dir/nvml-fixture" CCP_NVIDIA_SMI="$run_dir/smi-fixture" \
+    CCP_EXPECTED_GPU_UUIDS="$1" CCP_NVML_FIXTURE_MODE="$2" CCP_SMI_FIXTURE_TOTAL="$3" \
+    "$bundle/bin/compute-control-panel" --observe-nvidia
+}
+uuid=GPU-aaaaaaaa-0000-1111-2222-bbbbbbbbbbbb
+observe "$uuid" normal 8192 | jq -e --arg revision "$revision" --arg uuid "$uuid" '
+  .schema == "ccp.nvidia-observation.v1" and
+  (.build | contains($revision)) and .uuid_memory_matched == true and
+  .signed == false and .capacity_authority == false and
+  (.comparison.nvml.Devices | length) == 1 and
+  .comparison.nvml.Devices[0] == {
+    UUID: $uuid, TotalBytes: 8589934592, UsedBytes: 1048576,
+    TemperatureC: 42, VolatileUncorrectedECC: 0
+  } and
+  .comparison.nvidia_smi.Devices == [{UUID: $uuid, TotalMiB: 8192, UsedMiB: 17}]
+' > /dev/null
+observe "$uuid" unsupported 8192 | jq -e '
+  .comparison.nvml.Devices[0].TemperatureC == null and
+  .comparison.nvml.Devices[0].VolatileUncorrectedECC == null
+' > /dev/null
+deny_observation() {
+  local status=0
+  observe "$1" "$2" "$3" > "$run_dir/denied.json" 2> "$run_dir/denied.log" || status=$?
+  test "$status" -eq 1
+  test ! -s "$run_dir/denied.json"
+  grep -F 'NVIDIA observation failed' "$run_dir/denied.log" >/dev/null
+  if grep -F 'control plane listening' "$run_dir/denied.log"; then exit 1; fi
+}
+deny_observation "" normal 8192
+deny_observation "$uuid $uuid" normal 8192
+deny_observation GPU-aaaaaaaa-0000-1111-2222-cccccccccccc normal 8192
+deny_observation "$uuid" late-fail 8192
+deny_observation "$uuid" normal 8190
+printf '%s\n' 'installed_nvidia_observation=PASS cpu_fixture=true physical_gpu=false signed=false capacity_authority=false mismatch=denied listener=none'
+
 # Live Console is now part of the local install, but requires credentials.
 "$bundle/bin/ccp-console" --help 2>&1 | grep -F 'validate local configuration without listening or contacting Kubernetes'
 status=0
