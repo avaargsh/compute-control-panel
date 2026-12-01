@@ -49,7 +49,7 @@ func TestMigrateOfflineArgumentsMustStandAlone(t *testing.T) {
 		{"check"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
-			stdout, stderr, code := runCLI(t, args)
+			stdout, stderr, code := runCLI(t, args, "DATABASE_URL=not-used")
 			if code != 2 || stdout != "" || !strings.Contains(stderr, "does not accept arguments") || strings.Contains(stderr, "DATABASE_URL is required") {
 				t.Fatalf("exit=%d stdout=%q stderr=%q; want argument rejection without database configuration", code, stdout, stderr)
 			}
