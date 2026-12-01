@@ -98,5 +98,79 @@ BEGIN
     SET CONSTRAINTS ALL IMMEDIATE;
 END;
 $test$;
+-- The existing fixture advances Pool to revision 2 while Project stays at 1.
+-- No grant may silently follow a new revision. Publish a matching Project.
+\ir ../candidates/compute_pool_read_grants.sql
+INSERT INTO public.compute_project_revisions(tenant_id,project_id,revision,spec,spec_digest,created_by)
+VALUES('tenant-a','project-a',2,'{"schema_version":1,"pool_refs":[{"pool_id":"pool-a","revision":2}]}','sha256:'||repeat('a',64),'fixture');
+INSERT INTO public.compute_project_pool_revision_refs(tenant_id,project_id,project_revision,pool_id,pool_revision)
+VALUES('tenant-a','project-a',2,'pool-a',2);
+UPDATE public.compute_projects SET current_revision=2,version=2,last_action='REVISION_PUBLISHED',last_reason_code='PUBLISHED'
+WHERE tenant_id='tenant-a' AND project_id='project-a';
+INSERT INTO public.compute_providers(provider_id,cluster_scope,adapter_source,adapter_version,capability_digest)
+VALUES('pool-grant-fixture','scope-a','kubernetes','v1','sha256:'||repeat('a',64));
+INSERT INTO public.compute_service_identities(spiffe_id,tenant_id,service_name,not_before)
+VALUES('spiffe://fixture/pool-reader','tenant-a','pool-reader',clock_timestamp()-interval '1 minute');
+INSERT INTO public.compute_service_project_grants(spiffe_id,tenant_id,project_id,granted_by,not_before)
+VALUES('spiffe://fixture/pool-reader','tenant-a','project-a','fixture',clock_timestamp()-interval '1 minute');
+INSERT INTO public.compute_pool_provider_revision_routes(tenant_id,pool_id,pool_revision,provider_id,cluster_scope,cluster_uid,topology_revision)
+VALUES('tenant-a','pool-a',2,'pool-grant-fixture','scope-a','uid-a',1);
+
+-- A service-side caller gets no row merely because it has a Project grant.
+SET LOCAL ROLE ccp_pool_grant_reader;
+DO $test$
+BEGIN
+    IF EXISTS (SELECT 1 FROM public.compute_pool_read_authority('spiffe://fixture/pool-reader','tenant-a','project-a','pool-a','pool-grant-fixture','uid-a','model-a','gpu-a','shape-a','fabric-a')) THEN
+        RAISE EXCEPTION 'project grant escalated to pool permission';
+    END IF;
+    BEGIN
+        PERFORM 1 FROM public.compute_pool_read_grants;
+        RAISE EXCEPTION 'reader accessed raw grant rows';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+END;
+$test$;
+RESET ROLE;
+INSERT INTO public.compute_pool_read_grants(grant_id,subject,tenant_id,project_id,project_revision,pool_id,pool_revision,provider_id,model_id,gpu_id,shape_id,fabric_id,not_before,expires_at)
+VALUES('grant-a','spiffe://fixture/pool-reader','tenant-a','project-a',2,'pool-a',2,'pool-grant-fixture','model-a','gpu-a','shape-a','fabric-a',clock_timestamp()-interval '1 minute',clock_timestamp()+interval '10 minutes');
+SET LOCAL ROLE ccp_pool_grant_reader;
+DO $test$
+BEGIN
+    IF (SELECT count(*) FROM public.compute_pool_read_authority('spiffe://fixture/pool-reader','tenant-a','project-a','pool-a','pool-grant-fixture','uid-a','model-a','gpu-a','shape-a','fabric-a') WHERE grant_id='grant-a' AND project_version=2 AND pool_revision=2 AND provider_version=1 AND expires_at>observed_at)<>1 THEN
+        RAISE EXCEPTION 'exact grant lookup failed';
+    END IF;
+    IF EXISTS (SELECT 1 FROM public.compute_pool_read_authority('spiffe://fixture/pool-reader','tenant-a','project-a','pool-a','pool-grant-fixture','foreign-uid','model-a','gpu-a','shape-a','fabric-a'))
+       OR EXISTS (SELECT 1 FROM public.compute_pool_read_authority('spiffe://fixture/pool-reader','tenant-b','project-a','pool-a','pool-grant-fixture','uid-a','model-a','gpu-a','shape-a','fabric-a'))
+       OR EXISTS (SELECT 1 FROM public.compute_pool_read_authority('spiffe://fixture/pool-reader','tenant-a','project-a','pool-a','pool-grant-fixture','uid-a','foreign-model','gpu-a','shape-a','fabric-a')) THEN
+        RAISE EXCEPTION 'scope escaped exact grant';
+    END IF;
+    BEGIN
+        UPDATE public.compute_pool_read_grants SET revoked_at=clock_timestamp();
+        RAISE EXCEPTION 'reader mutated grant';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+END;
+$test$;
+RESET ROLE;
+UPDATE public.compute_pool_read_grants SET revoked_at=clock_timestamp() WHERE grant_id='grant-a';
+DO $test$
+BEGIN
+    BEGIN
+        UPDATE public.compute_pool_read_grants SET revoked_at=NULL WHERE grant_id='grant-a';
+        RAISE EXCEPTION 'grant resurrection accepted';
+    EXCEPTION WHEN object_not_in_prerequisite_state THEN NULL;
+    END;
+END;
+$test$;
+SET LOCAL ROLE ccp_pool_grant_reader;
+DO $test$
+BEGIN
+    IF EXISTS (SELECT 1 FROM public.compute_pool_read_authority('spiffe://fixture/pool-reader','tenant-a','project-a','pool-a','pool-grant-fixture','uid-a','model-a','gpu-a','shape-a','fabric-a')) THEN
+        RAISE EXCEPTION 'revoked pool grant remained visible';
+    END IF;
+END;
+$test$;
+RESET ROLE;
 ROLLBACK;
 \echo versioned_pool_candidate=PASS postgres=real schema=rolled_back production_grant=false
+\echo pool_grant_candidate=PASS postgres=real schema=rolled_back production_grant=false

@@ -117,6 +117,7 @@ jobs:
           trap 'rm -f "$log"' EXIT
           psql --host=127.0.0.1 --username=postgres --dbname=postgres --set=ON_ERROR_STOP=1 --file=migrations/tests/versioned_compute_resources_candidate.sql | tee "$log"
           grep -Fx 'versioned_pool_candidate=PASS postgres=real schema=rolled_back production_grant=false' "$log"
+          grep -Fx 'pool_grant_candidate=PASS postgres=real schema=rolled_back production_grant=false' "$log"
       - name: Require real concurrent versioned resource publication (disposable database)
         shell: bash
         env:
