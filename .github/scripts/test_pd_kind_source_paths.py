@@ -13,6 +13,9 @@ WORKFLOW = Path(__file__).resolve().parents[1] / "workflows" / "kueue-kind-smoke
 PD_SOURCE_PATHS = (
     "internal/pdstaging/stage.go",
     "cmd/compute-control-panel/node_nvidia_observation.go",
+    "cmd/compute-control-panel/scoped_node_gpu_linux.go",
+    "internal/gpuobservation/scoped_node_gpu.go",
+    "internal/gpuobservation/scoped_node_gpu_linux_test.go",
     "internal/gpuobservation/node_nvidia_comparison.go",
     "internal/provider/podresources_identity.go",
     "internal/provider/podresources_identity_kind_linux_test.go",
@@ -139,6 +142,19 @@ class PDKueueKindSourceCoverageTests(unittest.TestCase):
                 self.assertIn(required, source)
         test = WORKFLOW.parents[2] / "internal" / "provider" / "podresources_identity_kind_linux_test.go"
         self.assertIn('exec.CommandContext(ctx, binary, "--observe-node-nvidia")', test.read_text(encoding="utf-8"))
+
+    def test_installed_joint_observer_is_built_invoked_and_required(self):
+        runner = WORKFLOW.parents[2] / "scripts" / "podresources_identity_kind_smoke.sh"
+        source = runner.read_text(encoding="utf-8")
+        for required in (
+            'TMPDIR="$stage" "$stage/probe" -test.v',
+            "PASS: TestKindScopedPodResourcesDRAIdentity/InstalledScopedNodeGPU ",
+            "installed_scoped_node_gpu=PASS node_api=real-kind podresources=real-kubelet dra=simulated native_fixture=cpu host_attested=false capacity_authority=false",
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required, source)
+        test = WORKFLOW.parents[2] / "internal" / "provider" / "podresources_identity_dra_kind_linux_test.go"
+        self.assertIn('exec.CommandContext(ctx, binary, "--observe-node-gpu")', test.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
