@@ -3,7 +3,6 @@ package pd
 import (
 	"crypto/ed25519"
 	"testing"
-	"time"
 )
 
 func TestVerifyDeviceAliases(t *testing.T) {
