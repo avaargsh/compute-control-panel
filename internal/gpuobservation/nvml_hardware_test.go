@@ -2,7 +2,6 @@ package gpuobservation
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -21,17 +20,11 @@ func TestNVMLHardwareComparison(t *testing.T) {
 	if len(expected) == 0 {
 		t.Fatal("CCP_EXPECTED_GPU_UUIDS must contain independently recorded physical GPU UUIDs")
 	}
-	native, err := CollectNVML(context.Background(), probe)
+	comparison, err := CollectNVIDIAComparison(context.Background(), probe, smi, expected)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cli, err := CollectNvidiaSMI(context.Background(), smi)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := compareHardwareInventory(expected, native.Devices, cli.Devices); err != nil {
-		t.Fatal(err)
-	}
+	native, cli := comparison.NVML, comparison.SMI
 	// Used memory is time-varying: log both snapshots rather than infer health.
 	t.Logf("NVML interval=%s..%s devices=%+v", native.StartedAt, native.FinishedAt, native.Devices)
 	t.Logf("SMI interval=%s..%s devices=%+v", cli.StartedAt, cli.FinishedAt, cli.Devices)
@@ -77,43 +70,4 @@ func TestCompareHardwareInventory(t *testing.T) {
 			}
 		})
 	}
-}
-
-// Compare only independently expected UUIDs and total memory. SMI rounds to
-// MiB; allow at most one MiB difference, never compare time-varying usage.
-func compareHardwareInventory(expected []string, native []NVMLDeviceObservation, cli []DeviceObservation) error {
-	const mib = uint64(1 << 20)
-	if len(expected) == 0 || len(native) != len(expected) || len(cli) != len(expected) {
-		return fmt.Errorf("device count differs from expected inventory")
-	}
-	want := make(map[string]bool, len(expected))
-	for _, id := range expected {
-		if !gpuUUID.MatchString(id) {
-			return fmt.Errorf("invalid expected GPU UUID")
-		}
-		id = "GPU-" + strings.ToLower(id[4:])
-		if want[id] {
-			return fmt.Errorf("duplicate expected GPU UUID")
-		}
-		want[id] = true
-	}
-	totals := make(map[string]uint64, len(native))
-	for _, d := range native {
-		if !want[d.UUID] || totals[d.UUID] != 0 || d.TotalBytes == 0 {
-			return fmt.Errorf("unexpected, duplicate or invalid NVML device %q", d.UUID)
-		}
-		totals[d.UUID] = d.TotalBytes
-	}
-	for _, d := range cli {
-		n, ok := totals[d.UUID]
-		if !ok || d.TotalMiB == 0 || d.TotalMiB > ^uint64(0)/mib {
-			return fmt.Errorf("unexpected, duplicate or invalid SMI device %q", d.UUID)
-		}
-		delete(totals, d.UUID)
-		c := d.TotalMiB * mib
-		if (n > c && n-c > mib) || (c > n && c-n > mib) {
-			return fmt.Errorf("total memory mismatch for %s: NVML=%d bytes SMI=%d MiB", d.UUID, n, d.TotalMiB)
-		}
-	}
-	return nil
 }
