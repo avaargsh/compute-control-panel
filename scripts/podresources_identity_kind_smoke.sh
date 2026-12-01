@@ -84,10 +84,8 @@ kubectl -n "$fixture" create token observer --duration=10m > "$dir/token"
 kubectl config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 --decode > "$dir/ca.pem"
 [[ -s "$dir/token" && -s "$dir/ca.pem" ]]
 CGO_ENABLED=0 GOOS=linux go test -c -o "$dir/probe" ./internal/provider
-if [[ $# == 2 ]]; then
-  CGO_ENABLED=0 GOOS=linux go build -o "$dir/compute-control-panel" ./cmd/compute-control-panel
-  artifacts+=(compute-control-panel)
-fi
+CGO_ENABLED=0 GOOS=linux go build -o "$dir/compute-control-panel" ./cmd/compute-control-panel
+artifacts+=(compute-control-panel)
 if [[ $# == 5 ]]; then
   # Separate list-only identity for the installed Console's inventory reader.
   kubectl apply -f - <<YAML
@@ -153,6 +151,8 @@ if [[ $# == 2 ]]; then
 fi
 if [[ $# == 5 ]]; then
   grep -Fq 'PASS: TestKindScopedPodResourcesDRAIdentity/ScopedNodeReferenceReader ' "$dir/probe.log"
+  grep -Fq 'PASS: TestKindScopedPodResourcesDRAIdentity/InstalledScopedNodeGPU ' "$dir/probe.log"
+  grep -Fq 'installed_scoped_node_gpu=PASS node_api=real-kind podresources=real-kubelet dra=simulated native_fixture=cpu host_attested=false capacity_authority=false' "$dir/probe.log"
   grep -Eq '^--- PASS: TestKindConsoleGPUReferenceTLS ' "$dir/probe.log"
   grep -Eq '^--- PASS: TestKindInstalledConsoleGPUReferences ' "$dir/probe.log"
   grep -Fq 'installed_console_gpu_references=PASS podresources=real-kubelet dra=simulated no_capacity_authority=true' "$dir/probe.log"
