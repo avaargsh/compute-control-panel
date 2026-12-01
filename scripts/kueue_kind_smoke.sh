@@ -1353,6 +1353,9 @@ run_podresources_probe TestLiveKubeletPodResourcesDRAClaim "$dir/podresources-dr
   --env "CCP_TEST_PODRESOURCES_EXPECT_POD=$admission_pod_name" \
   --env "CCP_TEST_PODRESOURCES_EXPECT_CONTAINER=$admission_claim_container" \
   --env "CCP_TEST_PODRESOURCES_EXPECT_CLAIM=$CCP_KUEUE_DRA_CLAIM"
+# Correlate the positive kubelet reference with the independently pinned Pod UID.
+bash scripts/podresources_identity_kind_smoke.sh "$podresources_node" "$admission_pod_name" \
+  "$admission_pod_uid" "$admission_claim_container" "$CCP_KUEUE_DRA_CLAIM"
 single_workload_dra_report() {
  run_admission "$dir/m1-single-workload-dra.json" admission inspect dra
 }
