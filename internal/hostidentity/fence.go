@@ -99,7 +99,6 @@ func EvaluateHeartbeat(current SessionFence, incoming Heartbeat, now time.Time) 
 	return Accept
 }
 
-
 // validSessionSnapshot validates durable structure and the clock lower bounds,
 // independently of whether the session has expired at the evaluation time.
 func validSessionSnapshot(current SessionFence, now time.Time) bool {
