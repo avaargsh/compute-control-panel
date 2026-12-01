@@ -160,3 +160,10 @@ The disposable PostgreSQL 16 acceptance test uses a real, distinct LOGIN with on
 - All three immutable/insert/truncate triggers are ENABLE ALWAYS.
 
 These are database-boundary tests only. Production enrollment still requires independently authenticated host attestation, authorization, revocation, durable session issuance/CAS and operational credential provisioning before any listener is mounted.
+
+
+## Read-only heartbeat freshness projection (#182)
+
+The pure `hostidentity.AssessHeartbeatFreshness` projection consumes an independently resolved immutable binding, the latest durable session/receipt and database-authoritative time. No receipt means UNKNOWN, even if the session was recently issued. FRESH expires at the earlier of the receipt timestamp plus configured heartbeat maximum age and the absolute session expiry; the boundary is exclusive. A mismatched binding, invalid digest, malformed session or backward clock is UNKNOWN. A valid old receipt is STALE. Exact replay never changes the durable timestamp, so it cannot refresh this projection.
+
+This is an unmounted domain predicate only. A subsequent restricted read path must independently resolve current subject grant/Provider state and latest epoch, correlate Kubernetes Node UID/Lease observations and recheck authorization. FRESH here is not physical GPU health, allocation eligibility, a release decision, or metering authority. Missing/stale evidence must not release an existing allocation. No new persistence store or API is introduced.
