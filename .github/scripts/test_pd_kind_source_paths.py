@@ -15,6 +15,11 @@ PD_SOURCE_PATHS = (
     "internal/kubeinventory/reference_reader.go",
     "internal/provider/podresources_identity_dra_kind_linux_test.go",
     "internal/provider/podresources_identity_console_kind_linux_test.go",
+    "cmd/ccp-console/main.go",
+    "cmd/ccp-console/reference_source_linux.go",
+    "cmd/ccp-console/reference_config.go",
+    "cmd/ccp-console/reference_flags.go",
+    "internal/provider/podresources_identity_installed_console_kind_linux_test.go",
     "internal/consoleauth/handler.go",
     "internal/httpapi/gpu_reference_read.go",
     "scripts/podresources_identity_kind_smoke.sh",
@@ -99,6 +104,22 @@ class PDKueueKindSourceCoverageTests(unittest.TestCase):
                            text.index("bash scripts/pd_jobset_activation_gate_kind_smoke.sh"))
         self.assertGreater(text.index("bash scripts/pd_jobset_pg_kind_golden_smoke.sh"),
                            text.index("bash scripts/pd_jobset_provider_kind_smoke.sh"))
+
+    def test_installed_console_smoke_is_built_invoked_and_required(self):
+        runner = WORKFLOW.parents[2] / "scripts" / "podresources_identity_kind_smoke.sh"
+        source = runner.read_text(encoding="utf-8")
+        for required in (
+            'go build -o "$dir/ccp-console" ./cmd/ccp-console',
+            "artifacts+=(ccp-console inventory.token)",
+            'CCP_IDENTITY_CONSOLE="$stage/ccp-console"',
+            "TestKindInstalledConsoleGPUReferences)",
+            "^--- PASS: TestKindInstalledConsoleGPUReferences ",
+            "installed_console_gpu_references=PASS podresources=real-kubelet dra=simulated no_capacity_authority=true",
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required, source)
+        self.assertLess(source.index('go build -o "$dir/ccp-console"'),
+                        source.index('tar -C "$dir" -cf -'))
 
 
 if __name__ == "__main__":

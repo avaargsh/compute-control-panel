@@ -29,6 +29,7 @@ on:
       - 'internal/kubeinventory/reference_reader*.go'
       - 'internal/provider/podresources_identity_*.go'
       - 'internal/consoleauth/**'
+      - 'cmd/ccp-console/**'
       - 'internal/httpapi/gpu_reference_read*.go'
       - 'scripts/podresources_identity_kind_smoke.sh'
       - 'internal/store/postgres/pd_*.go'
