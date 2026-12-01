@@ -89,6 +89,62 @@ func TestProjectInventoryPoolView(t *testing.T) {
 		!view.Coverage.ExpiresAt.Equal(state.ValidUntil()) {
 		t.Fatalf("invalid pool projection: %+v err=%v", view, err)
 	}
+	// The query entry must reproduce the exact existing verified projection.
+	query := InventoryPoolEvidence{
+		Inventory: e.Inventory, InventorySignature: e.InventorySignature,
+		Aliases: claim, AliasSignature: ed25519.Sign(aliasKey, payload), DeviceStates: artifacts,
+	}
+	policies := InventoryPoolPolicies{Inventory: p.Inventory, Aliases: policy, Health: healthPolicy, Occupancy: occupancyPolicy}
+	if got, err := VerifyInventoryPoolView(now, query, policies, fence, hosts); err != nil || got != view {
+		t.Fatalf("query projection differs: %+v err=%v", got, err)
+	}
+	t.Run("query rejects stale authority and tampered evidence", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			mutate func(*InventoryPoolEvidence, *InventoryPoolPolicies, *InventoryRevisionFence, *[]HostCoverage)
+		}{
+			{"wrong project", func(_ *InventoryPoolEvidence, _ *InventoryPoolPolicies, f *InventoryRevisionFence, _ *[]HostCoverage) {
+				f.Scope.Project = "other-project"
+			}},
+			{"pool revision changed", func(_ *InventoryPoolEvidence, _ *InventoryPoolPolicies, f *InventoryRevisionFence, _ *[]HostCoverage) {
+				f.PoolRevision++
+			}},
+			{"topology revision changed", func(_ *InventoryPoolEvidence, _ *InventoryPoolPolicies, f *InventoryRevisionFence, _ *[]HostCoverage) {
+				f.TopologyRevision++
+			}},
+			{"inventory signature missing", func(q *InventoryPoolEvidence, _ *InventoryPoolPolicies, _ *InventoryRevisionFence, _ *[]HostCoverage) {
+				q.InventorySignature = nil
+			}},
+			{"alias signature missing", func(q *InventoryPoolEvidence, _ *InventoryPoolPolicies, _ *InventoryRevisionFence, _ *[]HostCoverage) {
+				q.AliasSignature = nil
+			}},
+			{"device state missing", func(q *InventoryPoolEvidence, _ *InventoryPoolPolicies, _ *InventoryRevisionFence, _ *[]HostCoverage) {
+				q.DeviceStates = nil
+			}},
+			{"health signer expired", func(_ *InventoryPoolEvidence, p *InventoryPoolPolicies, _ *InventoryRevisionFence, _ *[]HostCoverage) {
+				p.Health.ValidUntil = now
+			}},
+			{"foreign occupancy policy", func(_ *InventoryPoolEvidence, p *InventoryPoolPolicies, _ *InventoryRevisionFence, _ *[]HostCoverage) {
+				p.Occupancy.Scope.Project = "other-project"
+			}},
+			{"foreign host coverage", func(_ *InventoryPoolEvidence, _ *InventoryPoolPolicies, _ *InventoryRevisionFence, h *[]HostCoverage) {
+				copyHosts := append([]HostCoverage(nil), (*h)...)
+				copyHosts[0].Project = "other-project"
+				*h = copyHosts
+			}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				q, p, f, h := query, policies, fence, hosts
+				tc.mutate(&q, &p, &f, &h)
+				if got, err := VerifyInventoryPoolView(now, q, p, f, h); err == nil || got != (InventoryPoolView{}) {
+					t.Fatalf("unproven query accepted: %+v err=%v", got, err)
+				}
+			})
+		}
+	})
+	if got, err := VerifyInventoryPoolView(aliases.ValidUntil(), query, policies, fence, hosts); err == nil || got != (InventoryPoolView{}) {
+		t.Fatalf("expired query accepted: %+v err=%v", got, err)
+	}
 	if got, err := ProjectInventoryPoolView(now, inventory, VerifiedDeviceAliases{}, state, fence, hosts); err == nil || got != (InventoryPoolView{}) {
 		t.Fatalf("missing alias receipt accepted: %+v err=%v", got, err)
 	}
