@@ -99,5 +99,5 @@ BEGIN
        ) THEN
         RAISE EXCEPTION 'unsafe HostObserver candidate role or ACL';
     END IF;
-END
+END;
 $observer_acl$;
