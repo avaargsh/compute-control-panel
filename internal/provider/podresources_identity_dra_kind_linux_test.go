@@ -2,12 +2,14 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"os"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/avaargsh/compute-control-panel/internal/gpuobservation"
+	"github.com/avaargsh/compute-control-panel/internal/kubeinventory"
 )
 
 // Positive simulated DRA reference correlation, not a physical allocation,
@@ -64,5 +66,52 @@ func TestKindScopedPodResourcesDRAIdentity(t *testing.T) {
 			t.Fatal("foreign device assignment in scoped result")
 		}
 	}
+	t.Run("ScopedNodeReferenceReader", func(t *testing.T) {
+		const resource = "ccp-smoke.example/gpu"
+		cfg := kubeinventory.Config{
+			APIServer: os.Getenv("CCP_IDENTITY_API"), CAFile: os.Getenv("CCP_IDENTITY_CA"),
+			TokenFile: os.Getenv("CCP_IDENTITY_TOKEN"), ClusterID: "disposable-kind",
+			TenantID: "kind-tenant", ProjectID: "kind-project", ResourceNames: []string{resource},
+			Timeout: 10 * time.Second, ObservationTTL: 30 * time.Second,
+		}
+		binding := kubeinventory.NodeReferenceBinding{NodeName: node, NodeUID: uid, Namespace: namespace}
+		source := &countedKindPodResources{live: live}
+		reader, err := kubeinventory.NewNodeReferenceReader(cfg, binding, source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := context.Background()
+		result, err := reader.Read(ctx, "kind-tenant", []string{"different-project"}, resource)
+		if !errors.Is(err, kubeinventory.ErrScope) || result.State != gpuobservation.ReferencesUnknown ||
+			result.Counts != nil || source.calls != 0 {
+			t.Fatalf("unbound project did not fail closed: state=%s source_calls=%d err=%v", result.State, source.calls, err)
+		}
+		binding.NodeUID = "unbound-" + uid
+		unbound, err := kubeinventory.NewNodeReferenceReader(cfg, binding, source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err = unbound.Read(ctx, "kind-tenant", []string{"kind-project"}, resource)
+		if err == nil || result.State != gpuobservation.ReferencesUnknown || result.Counts != nil || source.calls != 0 {
+			t.Fatalf("unbound Node did not fail closed: state=%s source_calls=%d err=%v", result.State, source.calls, err)
+		}
+		result, err = reader.Read(ctx, "kind-tenant", []string{"kind-project"}, resource)
+		if err != nil || result.State != gpuobservation.ReferencesMatched || result.Counts == nil ||
+			result.Counts.SameResourcePluginReferences != 0 || result.Counts.NamespaceClaimReferences < 1 || source.calls != 1 {
+			t.Fatalf("no scoped match via real kubelet: state=%s counts=%+v source_calls=%d err=%v", result.State, result.Counts, source.calls, err)
+		}
+		t.Logf("scoped_reference_reader=PASS podresources=real-kubelet dra=simulated claims=%d no_capacity_authority=true", result.Counts.NamespaceClaimReferences)
+	})
 	t.Log("real API + kubelet correlated a simulated DRA Claim reference to the pinned Pod UID (not physical GPU evidence)")
+}
+
+// The counter witnesses whether denied reads reached the real local socket.
+type countedKindPodResources struct {
+	live  *gpuobservation.PodResourcesGRPCReader
+	calls int
+}
+
+func (s *countedKindPodResources) List(ctx context.Context) (*gpuobservation.PodResourcesResponse, error) {
+	s.calls++
+	return s.live.List(ctx)
 }

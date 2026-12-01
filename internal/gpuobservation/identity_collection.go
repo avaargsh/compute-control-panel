@@ -18,9 +18,9 @@ type IdentityJSONReader func(context.Context, string, any) error
 // CorrelatedObservation contains positive references in exactly one namespace.
 // It is never a complete node allocation snapshot or evidence of free capacity.
 type CorrelatedObservation struct {
-	Namespace, NodeUID string
-	Snapshot           PodResourceSnapshot
-	Pods               []PodIdentity
+	Namespace, NodeUID, NodeResourceVersion string
+	Snapshot                                PodResourceSnapshot
+	Pods                                    []PodIdentity
 }
 
 var identityDNSLabel = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
@@ -35,6 +35,13 @@ func identityDNSName(s string) bool {
 		}
 	}
 	return true
+}
+
+// ValidIdentityScope checks the operator-selected Node and namespace before
+// they can become API paths. The Node UID remains opaque.
+func ValidIdentityScope(nodeName, nodeUID, namespace string) bool {
+	return identityDNSName(nodeName) && validObservationID(nodeUID) &&
+		len(namespace) <= 63 && identityDNSLabel.MatchString(namespace)
 }
 
 type identityMetadata struct {
@@ -69,7 +76,7 @@ type identityPodPage struct {
 // in-scope reference to a foreign Claim fails closed. No credential, host identity,
 // historical allocation, health, or capacity authority is created here.
 func CollectScopedIdentity(ctx context.Context, read IdentityJSONReader, reader PodResourcesReader, nodeName, expectedNodeUID, namespace string, maxWindow time.Duration) (CorrelatedObservation, error) {
-	if read == nil || reader == nil || !identityDNSName(nodeName) || len(namespace) > 63 || !identityDNSLabel.MatchString(namespace) || !validObservationID(expectedNodeUID) || maxWindow <= 0 || maxWindow > 30*time.Second {
+	if read == nil || reader == nil || !ValidIdentityScope(nodeName, expectedNodeUID, namespace) || maxWindow <= 0 || maxWindow > 30*time.Second {
 		return CorrelatedObservation{}, errors.New("invalid scoped identity collection configuration")
 	}
 	ctx, cancel := context.WithTimeout(ctx, maxWindow)
@@ -103,7 +110,7 @@ func CollectScopedIdentity(ctx context.Context, read IdentityJSONReader, reader 
 	if err := ctx.Err(); err != nil {
 		return CorrelatedObservation{}, err
 	}
-	return CorrelatedObservation{Namespace: namespace, NodeUID: expectedNodeUID, Snapshot: snapshot, Pods: pods}, nil
+	return CorrelatedObservation{Namespace: namespace, NodeUID: expectedNodeUID, NodeResourceVersion: after.NodeResourceVersion, Snapshot: snapshot, Pods: pods}, nil
 }
 
 func readIdentityFrame(ctx context.Context, read IdentityJSONReader, nodeName, nodeUID, namespace string) (IdentityFrame, error) {

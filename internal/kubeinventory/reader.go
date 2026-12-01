@@ -24,17 +24,18 @@ var (
 	ErrScope           = errors.New("cluster inventory scope is not authorized")
 	ErrCredentials     = errors.New("Kubernetes client credentials are unavailable")
 	ErrUnauthorized    = errors.New("Kubernetes API authentication failed")
-	ErrForbidden       = errors.New("Kubernetes API node list permission denied")
+	ErrForbidden       = errors.New("Kubernetes API inventory read permission denied")
 	ErrUnavailable     = errors.New("Kubernetes API inventory unavailable")
 	ErrInvalidResponse = errors.New("Kubernetes API returned invalid node inventory")
 )
 
 const (
-	listPageSize    = 100
-	maxPages        = 10
-	maxNodes        = 400
-	maxResponseSize = 2 << 20
-	maxTokenSize    = 8192
+	nodeStatusSource = "kubernetes/core/v1/node.status"
+	listPageSize     = 100
+	maxPages         = 10
+	maxNodes         = 400
+	maxResponseSize  = 2 << 20
+	maxTokenSize     = 8192
 )
 
 var gpuResourceName = regexp.MustCompile(`^[A-Za-z0-9.-]+/[A-Za-z0-9._-]+$`)
@@ -162,7 +163,8 @@ func (r *Reader) ListObservations(ctx context.Context, tenantID string, projects
 		condition, reason := nodeCondition(n)
 		base := observation.Record{
 			TenantID: r.tenantID, ProjectID: r.projectID,
-			Source:         "kubernetes/core/v1/node.status",
+			Resource:       observation.ResourceRef{ClusterID: r.clusterID},
+			Source:         nodeStatusSource,
 			SourceRevision: n.Metadata.ResourceVersion,
 			ObservedAt:     startedAt, ExpiresAt: expiresAt,
 		}
@@ -174,31 +176,37 @@ func (r *Reader) ListObservations(ctx context.Context, tenantID string, projects
 		nr.Condition, nr.ReasonCode = condition, reason
 		snapshot.Items = append(snapshot.Items, nr)
 		for _, name := range r.names {
-			capacity, capOK := n.Status.Capacity[name]
-			allocatable, allocOK := n.Status.Allocatable[name]
-			if !capOK && !allocOK {
-				continue
+			gpu, err := nodeGPURecord(base, n, name)
+			if err != nil {
+				return observation.Snapshot{}, err
 			}
-			if !capOK || !allocOK || !nonnegativeInteger(capacity) || !nonnegativeInteger(allocatable) ||
-				exceedsCapacity(capacity, allocatable) {
-				return observation.Snapshot{}, ErrInvalidResponse
+			if gpu.Quantity != nil {
+				snapshot.Items = append(snapshot.Items, gpu)
 			}
-			gpu := base
-			gpu.Resource = observation.ResourceRef{
-				ClusterID: r.clusterID, Kind: "NodeGPUResource",
-				Name:            n.Metadata.Name + "/" + name,
-				ResourceVersion: n.Metadata.ResourceVersion,
-				NodeUID:         n.Metadata.UID,
-				// Node UID is deliberately not mislabeled as physical GPU UID.
-			}
-			gpu.Quantity = &observation.Quantity{ResourceName: name, Capacity: capacity, Allocatable: allocatable}
-			gpu.Condition = observation.ConditionUnknown
-			gpu.ReasonCode = "NODE_ALLOCATABLE_NOT_FREE_CAPACITY"
-			gpu.Message = "Node reports total resource quantities; free GPUs and physical GPU identity are unverified"
-			snapshot.Items = append(snapshot.Items, gpu)
 		}
 	}
 	return snapshot, nil
+}
+
+func nodeGPURecord(base observation.Record, n node, name string) (observation.Record, error) {
+	capacity, capOK := n.Status.Capacity[name]
+	allocatable, allocOK := n.Status.Allocatable[name]
+	if !capOK && !allocOK {
+		return observation.Record{}, nil
+	}
+	if !capOK || !allocOK || !nonnegativeInteger(capacity) || !nonnegativeInteger(allocatable) ||
+		exceedsCapacity(capacity, allocatable) {
+		return observation.Record{}, ErrInvalidResponse
+	}
+	base.Resource.Kind = "NodeGPUResource"
+	base.Resource.Name = n.Metadata.Name + "/" + name
+	base.Resource.ResourceVersion = n.Metadata.ResourceVersion
+	base.Resource.NodeUID = n.Metadata.UID
+	base.Quantity = &observation.Quantity{ResourceName: name, Capacity: capacity, Allocatable: allocatable}
+	base.Condition = observation.ConditionUnknown
+	base.ReasonCode = "NODE_ALLOCATABLE_NOT_FREE_CAPACITY"
+	base.Message = "Node reports total resource quantities; free GPUs and physical GPU identity are unverified"
+	return base, nil
 }
 
 func nonnegativeInteger(s string) bool {
@@ -325,37 +333,48 @@ func (r *Reader) getNodePage(ctx context.Context, continuation string) (nodeList
 	if continuation != "" {
 		params.Set("continue", continuation)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.endpoint+"/api/v1/nodes?"+params.Encode(), nil)
+	if err := r.readJSON(ctx, "/api/v1/nodes?"+params.Encode(), &result); err != nil {
+		return nodeList{}, err
+	}
+	if result.Items == nil {
+		return nodeList{}, ErrInvalidResponse
+	}
+	return result, nil
+}
+
+// readJSON is private: only server-built Kubernetes paths may reach this transport.
+func (r *Reader) readJSON(ctx context.Context, path string, dst any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.endpoint+path, nil)
 	if err != nil {
-		return result, ErrInvalidResponse
+		return ErrInvalidResponse
 	}
 	tokenBytes, err := os.ReadFile(r.tokenFile)
 	if err != nil || len(tokenBytes) > maxTokenSize {
-		return result, ErrCredentials
+		return ErrCredentials
 	}
 	token := strings.TrimSpace(string(tokenBytes))
 	if token == "" || strings.ContainsAny(token, "\r\n\t ") {
-		return result, ErrCredentials
+		return ErrCredentials
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
 	resp, err := r.client.Do(req)
 	if err != nil {
-		return result, ErrUnavailable
+		return ErrUnavailable
 	}
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusUnauthorized:
-		return result, ErrUnauthorized
+		return ErrUnauthorized
 	case http.StatusForbidden:
-		return result, ErrForbidden
+		return ErrForbidden
 	default:
-		return result, ErrUnavailable
+		return ErrUnavailable
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize+1))
-	if err != nil || len(body) > maxResponseSize || json.Unmarshal(body, &result) != nil || result.Items == nil {
-		return nodeList{}, ErrInvalidResponse
+	if err != nil || len(body) > maxResponseSize || json.Unmarshal(body, dst) != nil {
+		return ErrInvalidResponse
 	}
-	return result, nil
+	return nil
 }

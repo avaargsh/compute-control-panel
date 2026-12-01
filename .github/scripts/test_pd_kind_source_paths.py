@@ -12,6 +12,9 @@ from pathlib import Path
 WORKFLOW = Path(__file__).resolve().parents[1] / "workflows" / "kueue-kind-smoke.yml"
 PD_SOURCE_PATHS = (
     "internal/pdstaging/stage.go",
+    "internal/kubeinventory/reference_reader.go",
+    "internal/provider/podresources_identity_dra_kind_linux_test.go",
+    "scripts/podresources_identity_kind_smoke.sh",
     "internal/provider/pd_jobset_adapter.go",
     "internal/store/postgres/pd_staging_write_fence.go",
     "cmd/pd-jobset-provider-smoke/main.go",

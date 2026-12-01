@@ -68,3 +68,19 @@ socket. It reuses the existing workload with the simulated example driver
 and compares the observed namespace, Pod, container and generated claim name
 with the Kubernetes API. The kubelet reference does not prove a claim UID,
 physical GPU mapping, device release, or free capacity.
+
+### Scoped Node reference reader (not mounted in Console)
+
+The opt-in reader binds one project/tenant to one namespace, a pinned
+Kubernetes HTTPS origin and CA, and a named Node with a pinned UID. Supply a
+dedicated service-account credential with core/v1 `get` on that Node
+(`resourceNames`) and `list` on Pods in the one namespace. No cluster-wide Pod
+or Node list permission is needed by this reader.
+
+Run collection alongside the kubelet for the bound Node. The operator must
+bind that local socket to the same cluster and Node; PodResources v1 does not
+attest its cluster or Node identity. Do not mount this reader in a Console
+route until the caller can supply the independently authorized server-side
+project grant and enforce that deployment boundary. The reader returns only
+matched positive reference counts; empty, denied, or inconsistent reads
+produce no counts. No outcome grants capacity or proves a GPU is free.

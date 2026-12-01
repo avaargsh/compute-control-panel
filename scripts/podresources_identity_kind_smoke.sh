@@ -21,6 +21,12 @@ fi
 uid="$(kubectl get node "$node" -o jsonpath='{.metadata.uid}')"
 ip="$(kubectl get node "$node" -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}')"
 [[ -n "$uid" && "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 2
+if [[ $# == 5 ]]; then
+  # A synthetic extended-resource quantity exercises Node.status; the real
+  # kubelet claim below still comes only from the simulated DRA driver.
+  kubectl patch node "$node" --subresource=status --type=merge \
+    -p '{"status":{"capacity":{"ccp-smoke.example/gpu":"2"},"allocatable":{"ccp-smoke.example/gpu":"1"}}}'
+fi
 umask 077
 dir="$(mktemp -d)"
 trap 'rm -rf "$dir"' EXIT
@@ -92,3 +98,6 @@ tar -C "$dir" -cf - probe token ca.pem | docker exec -i \
     "$stage/probe" -test.v -test.timeout=45s -test.run "^$1$"
   ' ccp-identity "$test_name" | tee "$dir/probe.log"
 grep -Eq "^--- PASS: $test_name " "$dir/probe.log"
+if [[ $# == 5 ]]; then
+  grep -Fq 'PASS: TestKindScopedPodResourcesDRAIdentity/ScopedNodeReferenceReader ' "$dir/probe.log"
+fi

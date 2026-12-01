@@ -26,6 +26,9 @@ on:
       - 'internal/provider/pd_*.go'
       - 'internal/pdstaging/**'
       - 'internal/gpuobservation/**'
+      - 'internal/kubeinventory/reference_reader*.go'
+      - 'internal/provider/podresources_identity_*.go'
+      - 'scripts/podresources_identity_kind_smoke.sh'
       - 'internal/store/postgres/pd_*.go'
       - 'cmd/pd-jobset-provider-smoke/**'
   workflow_dispatch:
@@ -98,6 +101,7 @@ jobs:
       - name: Check shell syntax before starting Docker
         run: |
           bash -n scripts/kueue_kind_smoke.sh
+          bash -n scripts/podresources_identity_kind_smoke.sh
           bash -n scripts/dra_example_kind_smoke.sh
           bash -n scripts/kueue_dra_quota_kind_smoke.sh
           bash -n scripts/pd_jobset_dra_kind_smoke.sh
