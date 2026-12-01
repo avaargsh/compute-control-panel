@@ -88,11 +88,11 @@ CREATE FUNCTION public.compute_pool_read_authority(
 ) RETURNS TABLE (
     grant_id text,project_version bigint,pool_version bigint,provider_version bigint,
     pool_revision bigint,topology_revision bigint,cluster_scope text,
-    observed_at timestamptz,expires_at timestamptz
+    observed_at timestamptz,expires_at timestamptz,service_name text
 ) LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp
 AS $authority$
     SELECT g.grant_id,j.version,p.version,v.version,g.pool_revision,r.topology_revision,r.cluster_scope,
-           c.at,LEAST(g.expires_at,i.expires_at,s.expires_at)
+           c.at,LEAST(g.expires_at,i.expires_at,s.expires_at),i.service_name
     FROM public.compute_pool_read_grants g
     JOIN public.compute_service_identities i ON i.spiffe_id=g.subject AND i.tenant_id=g.tenant_id
     JOIN public.compute_service_project_grants s ON s.spiffe_id=g.subject AND s.tenant_id=g.tenant_id AND s.project_id=g.project_id

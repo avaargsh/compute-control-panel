@@ -133,6 +133,18 @@ jobs:
           grep -F 'versioned_pool_concurrency=PASS postgres=real lock=observed restricted_login=denied production_grant=false' "$log"
           grep -Eq '^--- PASS: TestVersionedPoolCandidateConcurrency ' "$log"
           if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
+      - name: Require Go pool grant reader PostgreSQL contract (no skip)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          go test -race -count=1 -v -run '^TestPoolGrantCandidateReaderPostgres$' ./internal/store/postgres | tee "$log"
+          grep -F 'pool_grant_go_reader=PASS postgres=real schema=rolled_back production_grant=false' "$log"
+          grep -Eq '^--- PASS: TestPoolGrantCandidateReaderPostgres ' "$log"
+          if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
       - name: Static analysis
         run: go vet ./...
       - name: Race-enabled tests
