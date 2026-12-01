@@ -218,6 +218,7 @@ if [[ "${CCP_KIND_HOST_LIVENESS_SMOKE:-}" == "1" ]]; then
   grep -F -- '--- PASS: TestKindHostLivenessPostgres' "$dir/host-liveness.log"
   grep -F -- 'kind_pool_host_receipt=PASS postgres=real kubelet=real gpu_inventory=fixture physical_capacity=false' "$dir/host-liveness.log"
   grep -F -- 'kind_pool_persisted_authority=PASS postgres=real kubelet=real grant=restricted signer=database gpu_inventory=fixture physical_capacity=false' "$dir/host-liveness.log"
+  grep -F -- 'kind_pool_reader_preflight=PASS postgres=real host_routes=required' "$dir/host-liveness.log"
   if grep -F -- '--- SKIP:' "$dir/host-liveness.log"; then
     echo "joint Host liveness acceptance was skipped" >&2
     exit 1
