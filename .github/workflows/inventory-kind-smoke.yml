@@ -74,6 +74,17 @@ jobs:
         run: |
           psql --host=127.0.0.1 --username=postgres --dbname=postgres --set=ON_ERROR_STOP=1 --single-transaction --file=migrations/candidates/host_observer.sql
           psql --host=127.0.0.1 --username=postgres --dbname=postgres --set=ON_ERROR_STOP=1 --command="ALTER ROLE ccp_host_observer LOGIN PASSWORD 'host-observer-ci-only'"
+      - name: Provision candidate Pool authority only in disposable database
+        env:
+          PGPASSWORD: compute-ci
+        run: |
+          psql --host=127.0.0.1 --username=postgres --dbname=postgres --set=ON_ERROR_STOP=1 --single-transaction \
+            --file=migrations/candidates/versioned_compute_resources.sql \
+            --file=migrations/candidates/compute_pool_read_grants.sql \
+            --file=migrations/candidates/compute_pool_source_policies.sql \
+            --file=migrations/candidates/compute_pool_host_routes.sql \
+            --command="CREATE ROLE ccp_pool_kind_reader LOGIN PASSWORD 'pool-kind-ci-only' NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS" \
+            --command="GRANT ccp_pool_grant_reader TO ccp_pool_kind_reader WITH INHERIT TRUE, SET FALSE"
       - name: Install kind v0.30.0
         run: |
           go install sigs.k8s.io/kind@v0.30.0
@@ -84,6 +95,7 @@ jobs:
         env:
           CCP_DISPOSABLE_KIND_SMOKE: '1'
           CCP_KIND_HOST_LIVENESS_SMOKE: '1'
+          CCP_KIND_POOL_GRANT_DSN: postgres://ccp_pool_kind_reader:pool-kind-ci-only@127.0.0.1:5432/postgres?sslmode=disable
           CCP_KIND_OBSERVER_DSN: postgres://ccp_host_observer:host-observer-ci-only@127.0.0.1:5432/postgres?sslmode=disable
           DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
         run: bash scripts/kubeinventory_kind_smoke.sh
