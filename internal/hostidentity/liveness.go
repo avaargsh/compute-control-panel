@@ -20,6 +20,7 @@ func (s ObservationScope) Valid() bool {
 type HeartbeatObservation struct {
 	Scope          ObservationScope
 	Epoch          int64
+	Sequence       int64
 	ObservedAt     time.Time
 	LastRecordedAt time.Time
 	Freshness      HeartbeatFreshness
@@ -56,7 +57,7 @@ func CorrelateHostLiveness(expected ObservationScope, heartbeat HeartbeatObserva
 	if heartbeat.Scope != expected || lease.Scope != expected {
 		return unknown("HOST_LIVENESS_SCOPE_MISMATCH")
 	}
-	if heartbeat.Epoch <= 0 || heartbeat.Freshness.State != HeartbeatFresh ||
+	if heartbeat.Epoch <= 0 || heartbeat.Sequence <= 0 || heartbeat.Freshness.State != HeartbeatFresh ||
 		heartbeat.LastRecordedAt.IsZero() || heartbeat.LastRecordedAt.After(heartbeat.ObservedAt) {
 		return unknown("HOST_HEARTBEAT_NOT_FRESH")
 	}
