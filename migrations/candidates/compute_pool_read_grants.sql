@@ -1,6 +1,37 @@
 -- Candidate only, applied after versioned_compute_resources.sql in disposable
 -- tests. No numbered migration, login provisioning or production grants.
 -- An administrator must independently establish the physical cluster mapping.
+-- Database-local install. Cluster-global roles must be independently
+-- provisioned before installation; never create or repair roles here.
+DO $pool_role_preflight$
+BEGIN
+    IF (SELECT count(*) FROM pg_catalog.pg_roles r
+        WHERE r.rolname IN ('ccp_pool_grant_owner','ccp_pool_grant_reader')
+          AND NOT (r.rolcanlogin OR r.rolinherit OR r.rolsuper OR r.rolcreatedb
+                   OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
+          AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid)
+          AND NOT pg_catalog.has_database_privilege(r.oid,pg_catalog.current_database(),'CREATE')
+          AND NOT pg_catalog.has_schema_privilege(r.oid,'public','CREATE')) <> 2
+       OR EXISTS (
+          SELECT 1 FROM pg_catalog.pg_auth_members m
+          JOIN pg_catalog.pg_roles r ON r.oid=m.roleid
+          WHERE r.rolname='ccp_pool_grant_owner'
+       )
+       OR EXISTS (
+          SELECT 1 FROM pg_catalog.pg_auth_members m
+          JOIN pg_catalog.pg_roles r ON r.oid=m.roleid
+          JOIN pg_catalog.pg_roles member ON member.oid=m.member
+          WHERE r.rolname='ccp_pool_grant_reader'
+            AND (m.admin_option OR m.set_option OR NOT m.inherit_option
+                 OR NOT member.rolcanlogin OR member.rolsuper OR member.rolinherit
+                 OR member.rolcreatedb OR member.rolcreaterole
+                 OR member.rolreplication OR member.rolbypassrls)
+       ) THEN
+        RAISE EXCEPTION 'pool role preflight: restricted roles missing or unsafe';
+    END IF;
+END;
+$pool_role_preflight$;
+
 CREATE TABLE public.compute_pool_provider_revision_routes (
     tenant_id text NOT NULL,
     pool_id text NOT NULL,
@@ -73,8 +104,6 @@ FOR EACH STATEMENT EXECUTE FUNCTION public.compute_versioned_resource_ref_immuta
 -- Its caller must independently authenticate the supplied SPIFFE subject.
 -- This snapshot is an authorization prerequisite only: signer policies and
 -- host receipts are separate, and no device capacity is granted by it.
-CREATE ROLE ccp_pool_grant_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
-CREATE ROLE ccp_pool_grant_reader NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 GRANT USAGE ON SCHEMA public TO ccp_pool_grant_owner,ccp_pool_grant_reader;
 GRANT SELECT ON public.compute_pool_read_grants,public.compute_pool_provider_revision_routes,
     public.compute_service_identities,public.compute_service_project_grants,
