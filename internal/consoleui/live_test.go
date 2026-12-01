@@ -63,4 +63,3 @@ func TestLiveHandlerStaticBoundary(t *testing.T) {
 		})
 	}
 }
-
