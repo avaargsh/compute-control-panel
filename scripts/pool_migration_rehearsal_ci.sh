@@ -2,32 +2,74 @@
 # Only for disposable PG16 CI. Rehearse candidate SQL with the existing
 # checksummed runner without reserving a global numbered migration.
 set -euo pipefail
-export PGHOST=127.0.0.1 PGUSER=postgres
+test "${CCP_POOL_REHEARSAL_DISPOSABLE_CI:-}" = 1
+export PGHOST=127.0.0.1 PGPORT=5432 PGUSER=postgres
 : "${PGPASSWORD:?requires disposable PostgreSQL service}"
+baseline="$(cd "${1:?requires a checked-out main migration baseline}" && pwd)"
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-db=ccp_pool_upgrade_ci
+main_sha="$(git -C "$baseline" rev-parse --verify HEAD)"
+[[ "$main_sha" =~ ^[a-f0-9]{40}$ ]]
+shopt -s nullglob
+main_files=("$baseline"/migrations/[0-9][0-9][0-9][0-9]_*.sql)
+test "${#main_files[@]}" -gt 0
+# Fail closed if main advanced beyond this integration tree or a historical
+# filename/blob has changed. Never apply a guessed migration baseline.
+for file in "${main_files[@]}"; do
+  cmp "$file" "migrations/${file##*/}"
+done
+printf 'pool_migration_main_baseline_sha=%s\n' "$main_sha"
+upgrade=ccp_pool_upgrade_ci
+fresh=ccp_pool_fresh_ci
 psql_ci() { psql -X --set=ON_ERROR_STOP=1 "$@"; }
-test "$(psql_ci -d postgres -Atc "SELECT count(*) FROM pg_catalog.pg_database WHERE datname='$db'")" = 0
+test "$(psql_ci -d postgres -Atc "SELECT count(*) FROM pg_catalog.pg_database WHERE datname IN ('$upgrade','$fresh')")" = 0
 test "$(psql_ci -d postgres -Atc "SELECT count(*) FROM pg_catalog.pg_roles WHERE rolname IN ('ccp_pool_grant_owner','ccp_pool_grant_reader')")" = 0
 dir="$(mktemp -d)"
+upgrade_created=0
+fresh_created=0
+roles_created=0
 cleanup() {
-  rm -rf "$dir"
-  dropdb --if-exists --force "$db"
-  psql_ci -d postgres -c 'DROP ROLE IF EXISTS ccp_pool_grant_reader, ccp_pool_grant_owner'
+  local rc=$?
+  trap - EXIT
+  if (( fresh_created )); then dropdb --force "$fresh" || rc=1; fi
+  if (( upgrade_created )); then dropdb --force "$upgrade" || rc=1; fi
+  if (( roles_created )); then
+    psql_ci -d postgres -c 'DROP ROLE ccp_pool_grant_reader, ccp_pool_grant_owner' || rc=1
+  fi
+  rm -rf "$dir" || rc=1
+  exit "$rc"
 }
 trap cleanup EXIT
-createdb "$db"
+createdb "$upgrade"
+upgrade_created=1
+createdb "$fresh"
+fresh_created=1
 mkdir "$dir/migrations"
 cp migrations/[0-9][0-9][0-9][0-9]_*.sql "$dir/migrations/"
 go build -o "$dir/migrate" ./cmd/migrate
-export DATABASE_URL="postgres://postgres:$PGPASSWORD@127.0.0.1:5432/$db?sslmode=disable"
-export MIGRATIONS_DIR="$dir/migrations"
-"$dir/migrate"
-ledger() {
-  psql_ci -d "$db" -Atc 'SELECT version,name,checksum,applied_at FROM public.schema_migrations ORDER BY version'
+run_migrate() {
+  DATABASE_URL="postgres://postgres:$PGPASSWORD@127.0.0.1:5432/$1?sslmode=disable" \
+    MIGRATIONS_DIR="$2" "$dir/migrate"
 }
-ledger > "$dir/before"
-last="$(psql_ci -d "$db" -Atc 'SELECT max(version) FROM public.schema_migrations')"
+ledger() {
+  psql_ci -d "$1" -Atc 'SELECT version,name,checksum,applied_at FROM public.schema_migrations ORDER BY version'
+}
+lineage() {
+  psql_ci -d "$1" -Atc 'SELECT version,name,checksum FROM public.schema_migrations ORDER BY version'
+}
+require_pool_functions() {
+  test "$(psql_ci -d "$1" -Atc "SELECT count(*) FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_roles r ON r.oid=p.proowner JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.proname IN ('compute_pool_read_authority','compute_pool_source_authority','compute_pool_host_routes') AND r.rolname='ccp_pool_grant_owner' AND p.prosecdef")" = 3
+}
+# First install exactly the observed main migrations, then upgrade to all
+# numbered migrations already in the stacked candidate.
+run_migrate "$upgrade" "$baseline/migrations"
+ledger "$upgrade" > "$dir/main-before"
+main_last="$(psql_ci -d "$upgrade" -Atc 'SELECT max(version) FROM public.schema_migrations')"
+test "$main_last" -eq "${#main_files[@]}"
+run_migrate "$upgrade" "$dir/migrations"
+ledger "$upgrade" > "$dir/before"
+head -n "$main_last" "$dir/before" > "$dir/main-after"
+cmp "$dir/main-before" "$dir/main-after"
+last="$(psql_ci -d "$upgrade" -Atc 'SELECT max(version) FROM public.schema_migrations')"
 next=$((last + 1))
 candidate="$(printf '%04d_pool_upgrade_rehearsal.sql' "$next")"
 # A single transaction avoids a partially installed resource/authorization
@@ -38,30 +80,42 @@ for component in versioned_compute_resources compute_pool_read_grants compute_po
 done
 # Missing cluster roles must fail within the migration transaction, including
 # rolling back the resource tables created before the grant role preflight.
-if "$dir/migrate" > "$dir/failure" 2>&1; then
+if run_migrate "$upgrade" "$dir/migrations" > "$dir/failure" 2>&1; then
   echo 'missing role upgrade unexpectedly succeeded' >&2; exit 1
 fi
 grep -F 'pool role preflight: restricted roles missing or unsafe' "$dir/failure"
-ledger > "$dir/failed"
+ledger "$upgrade" > "$dir/failed"
 cmp "$dir/before" "$dir/failed"
-test "$(psql_ci -d "$db" -Atc "SELECT to_regclass('public.compute_projects') IS NULL AND to_regclass('public.compute_pool_read_grants') IS NULL")" = t
+test "$(psql_ci -d "$upgrade" -Atc "SELECT to_regclass('public.compute_projects') IS NULL AND to_regclass('public.compute_pool_read_grants') IS NULL")" = t
 psql_ci -d postgres --single-transaction -f migrations/candidates/compute_pool_roles.sql
-"$dir/migrate"
-ledger > "$dir/after"
+roles_created=1
+run_migrate "$upgrade" "$dir/migrations"
+ledger "$upgrade" > "$dir/after"
 head -n "$last" "$dir/after" > "$dir/history"
 cmp "$dir/before" "$dir/history"
 test "$(wc -l < "$dir/after")" -eq "$next"
 sum="$(sha256sum "$dir/migrations/$candidate" | cut -d' ' -f1)"
-test "$(psql_ci -d "$db" -Atc "SELECT checksum FROM public.schema_migrations WHERE version=$next AND name='$candidate'")" = "$sum"
-test "$(psql_ci -d "$db" -Atc "SELECT count(*) FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_roles r ON r.oid=p.proowner JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.proname IN ('compute_pool_read_authority','compute_pool_source_authority','compute_pool_host_routes') AND r.rolname='ccp_pool_grant_owner' AND p.prosecdef")" = 3
-"$dir/migrate"
-ledger > "$dir/replay"
+test "$(psql_ci -d "$upgrade" -Atc "SELECT checksum FROM public.schema_migrations WHERE version=$next AND name='$candidate'")" = "$sum"
+require_pool_functions "$upgrade"
+run_migrate "$upgrade" "$dir/migrations"
+ledger "$upgrade" > "$dir/replay"
 cmp "$dir/after" "$dir/replay"
+# Install the same bytes on an empty database and compare the full ledger,
+# excluding only applied_at. Replaying either path must not rewrite history.
+run_migrate "$fresh" "$dir/migrations"
+require_pool_functions "$fresh"
+lineage "$upgrade" > "$dir/upgrade-lineage"
+lineage "$fresh" > "$dir/fresh-lineage"
+cmp "$dir/upgrade-lineage" "$dir/fresh-lineage"
+ledger "$fresh" > "$dir/fresh-before-replay"
+run_migrate "$fresh" "$dir/migrations"
+ledger "$fresh" > "$dir/fresh-after-replay"
+cmp "$dir/fresh-before-replay" "$dir/fresh-after-replay"
 printf '\n-- intentional rehearsal checksum drift\n' >> "$dir/migrations/$candidate"
-if "$dir/migrate" > "$dir/drift" 2>&1; then
+if run_migrate "$upgrade" "$dir/migrations" > "$dir/drift" 2>&1; then
   echo 'checksum drift unexpectedly accepted' >&2; exit 1
 fi
 grep -F 'applied migration checksum differs from file' "$dir/drift"
-ledger > "$dir/drift-ledger"
+ledger "$upgrade" > "$dir/drift-ledger"
 cmp "$dir/after" "$dir/drift-ledger"
-echo 'pool_migration_rehearsal=PASS postgres=real runner=existing rollback=verified history=preserved replay=noop checksum_drift=denied host_routes=installed production=false'
+echo 'pool_migration_rehearsal=PASS postgres=real runner=existing current_main=verified fresh=verified rollback=verified history=preserved replay=noop checksum_drift=denied host_routes=installed production=false'
