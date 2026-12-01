@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -65,6 +66,40 @@ func TestComputePoolRestrictedLoginPostgres(t *testing.T) {
 	}
 	identityDB := login("ccp_pool_http_identity_ci")
 	grantDB := login("ccp_pool_http_reader_ci")
+	// Failed DML alone is not ACL evidence: a trigger or a constraint can
+	// reject an operation even when the login was accidentally granted it.
+	for _, db := range []*sql.DB{identityDB, grantDB} {
+		for _, table := range []string{
+			"public.compute_pool_read_grants",
+			"public.compute_pool_provider_revision_routes",
+			"public.compute_pool_source_keys",
+			"public.compute_pool_source_revocations",
+		} {
+			var access bool
+			err := db.QueryRowContext(ctx, `
+				SELECT pg_catalog.has_table_privilege(current_user, $1, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+				    OR pg_catalog.has_any_column_privilege(current_user, $1, 'SELECT,INSERT,UPDATE,REFERENCES')
+			`, table).Scan(&access)
+			if err != nil || access {
+				t.Fatalf("restricted login table ACL %s: access=%v err=%v", table, access, err)
+			}
+		}
+	}
+	for _, fn := range []string{
+		"public.compute_pool_read_authority(text,text,text,text,text,text,text,text,text,text)",
+		"public.compute_pool_source_authority(text,text,text,text,text,text,text,text,text,text,text)",
+	} {
+		for _, check := range []struct {
+			db   *sql.DB
+			want bool
+		}{{identityDB, false}, {grantDB, true}} {
+			var access bool
+			err := check.db.QueryRowContext(ctx, "SELECT pg_catalog.has_function_privilege(current_user, $1, 'EXECUTE')", fn).Scan(&access)
+			if err != nil || access != check.want {
+				t.Fatalf("restricted login function ACL %s: access=%v want=%v err=%v", fn, access, check.want, err)
+			}
+		}
+	}
 	for _, statement := range []string{
 		"SELECT * FROM public.compute_pool_read_grants",
 		"SELECT * FROM public.compute_service_identities",
@@ -74,8 +109,10 @@ func TestComputePoolRestrictedLoginPostgres(t *testing.T) {
 		"TRUNCATE public.compute_pool_provider_revision_routes",
 		"SET ROLE ccp_pool_grant_owner",
 	} {
-		if _, err := grantDB.ExecContext(ctx, statement); err == nil {
-			t.Fatalf("restricted grant login permitted %q", statement)
+		_, err := grantDB.ExecContext(ctx, statement)
+		var state interface{ SQLState() string }
+		if !errors.As(err, &state) || state.SQLState() != "42501" {
+			t.Fatalf("expected PostgreSQL insufficient_privilege for %q, got %v", statement, err)
 		}
 	}
 	repo, err := postgres.NewRepository(identityDB)
@@ -265,6 +302,7 @@ func TestComputePoolRestrictedLoginPostgres(t *testing.T) {
 	if reads.Load() != 7 {
 		t.Fatal("revoked signer reached evidence source")
 	}
+	t.Log("pool_http_acl_catalog=PASS postgres=real raw_table=denied column=denied function=isolated sqlstate=42501")
 	t.Log("pool_http_file_source=PASS mtls=real postgres=real file=real missing=denied malformed=denied tamper=denied atomic_replace=accepted gpu_inventory=fixture")
 	t.Log("pool_source_authority=PASS postgres=real missing=denied overlap=denied revocation=denied gpu_inventory=fixture")
 	t.Log("pool_http_restricted_login=PASS mtls=real postgres=real gpu_inventory=fixture host_coverage=none physical_capacity=false")
