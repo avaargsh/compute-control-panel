@@ -68,6 +68,12 @@ jobs:
         run: |
           go run ./cmd/migrate
           go run ./cmd/migrate
+      - name: Provision candidate Observer only in disposable PostgreSQL service
+        env:
+          PGPASSWORD: compute-ci
+        run: |
+          psql --host=127.0.0.1 --username=postgres --dbname=postgres --set=ON_ERROR_STOP=1 --single-transaction --file=migrations/candidates/host_observer.sql
+          psql --host=127.0.0.1 --username=postgres --dbname=postgres --set=ON_ERROR_STOP=1 --command="ALTER ROLE ccp_host_observer LOGIN PASSWORD 'host-observer-ci-only'"
       - name: Install kind v0.30.0
         run: |
           go install sigs.k8s.io/kind@v0.30.0
@@ -78,5 +84,6 @@ jobs:
         env:
           CCP_DISPOSABLE_KIND_SMOKE: '1'
           CCP_KIND_HOST_LIVENESS_SMOKE: '1'
+          CCP_KIND_OBSERVER_DSN: postgres://ccp_host_observer:host-observer-ci-only@127.0.0.1:5432/postgres?sslmode=disable
           DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
         run: bash scripts/kubeinventory_kind_smoke.sh
