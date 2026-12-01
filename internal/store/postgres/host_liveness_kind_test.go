@@ -173,7 +173,7 @@ func TestKindHostLivenessPostgres(t *testing.T) {
 	if got, err := observe(revoking); !revoked || !errors.Is(err, ErrHostSessionUnauthorized) || got.Corroborated || !got.ExpiresAt.IsZero() {
 		t.Fatalf("revocation did not fence joint evidence: revoked=%t result=%+v err=%v", revoked, got, err)
 	}
-		if err := observer.Close(); err != nil {
+	if err := observer.Close(); err != nil {
 		t.Fatal(err)
 	}
 	observer = openObserver()
