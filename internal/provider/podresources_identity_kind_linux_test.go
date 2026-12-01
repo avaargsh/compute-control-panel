@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -74,4 +75,28 @@ func TestKindScopedPodResourcesIdentity(t *testing.T) {
 		}
 	}
 	t.Log("real API + kubelet scoped identity collection and early rejection passed (CPU-only, no GPU assignments)")
+	t.Run("PinnedNodeNVIDIA", func(t *testing.T) {
+		const uuid = "GPU-aaaaaaaa-0000-1111-2222-bbbbbbbbbbbb"
+		dir := t.TempDir()
+		probe, smi := filepath.Join(dir, "nvml"), filepath.Join(dir, "smi")
+		if err := os.WriteFile(probe, []byte("#!/bin/sh\nprintf '"+uuid+",8589934592,1048576,42,0\\n'\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(smi, []byte("#!/bin/sh\nprintf '"+uuid+", 8192, 17\\n'\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		// Real scoped API reads, but only synthetic native observations.
+		expected := []string{uuid}
+		got, err := r.CollectNodeNVIDIAComparison(ctx, node, uid, probe, smi, expected)
+		if err != nil || got.NodeUID != uid || got.NodeName != node || got.NodeResourceVersion == "" || len(got.Comparison.NVML.Devices) != 1 || got.Comparison.NVML.Devices[0].UUID != uuid {
+			t.Fatalf("pinned Node observation failed: %v", err)
+		}
+		for _, target := range []struct{ node, uid string }{{node, uid + "-wrong"}, {"not-granted", uid}} {
+			denied, err := r.CollectNodeNVIDIAComparison(ctx, target.node, target.uid, probe, smi, expected)
+			if err == nil || denied.NodeUID != "" || len(denied.Comparison.NVML.Devices) != 0 {
+				t.Fatal("wrong Node or denied API target produced an observation")
+			}
+		}
+		t.Log("node_nvidia_observation=PASS node_api=real-kind native_fixture=cpu host_attested=false capacity_authority=false")
+	})
 }
