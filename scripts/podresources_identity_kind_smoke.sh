@@ -84,6 +84,10 @@ kubectl -n "$fixture" create token observer --duration=10m > "$dir/token"
 kubectl config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 --decode > "$dir/ca.pem"
 [[ -s "$dir/token" && -s "$dir/ca.pem" ]]
 CGO_ENABLED=0 GOOS=linux go test -c -o "$dir/probe" ./internal/provider
+if [[ $# == 2 ]]; then
+  CGO_ENABLED=0 GOOS=linux go build -o "$dir/compute-control-panel" ./cmd/compute-control-panel
+  artifacts+=(compute-control-panel)
+fi
 if [[ $# == 5 ]]; then
   # Separate list-only identity for the installed Console's inventory reader.
   kubectl apply -f - <<YAML
@@ -129,6 +133,10 @@ tar -C "$dir" -cf - "${artifacts[@]}" | docker exec -i \
     tar -xf - -C "$stage"
     chmod 0700 "$stage/probe"
     export CCP_IDENTITY_CA="$stage/ca.pem" CCP_IDENTITY_TOKEN="$stage/token"
+    if [ -f "$stage/compute-control-panel" ]; then
+      chmod 0700 "$stage/compute-control-panel"
+      export CCP_IDENTITY_CONTROL_PLANE="$stage/compute-control-panel"
+    fi
     if [ -f "$stage/ccp-console" ]; then
       chmod 0700 "$stage/ccp-console"
       export CCP_IDENTITY_CONSOLE="$stage/ccp-console" CCP_IDENTITY_INVENTORY_TOKEN="$stage/inventory.token"
@@ -139,6 +147,7 @@ grep -Eq "^--- PASS: $test_name " "$dir/probe.log"
 if [[ $# == 2 ]]; then
   grep -Fq 'PASS: TestKindScopedPodResourcesIdentity/PinnedNodeNVIDIA ' "$dir/probe.log"
   grep -Fq 'node_nvidia_observation=PASS node_api=real-kind native_fixture=cpu host_attested=false capacity_authority=false' "$dir/probe.log"
+  grep -Fq 'installed_node_nvidia_observation=PASS node_api=real-kind native_fixture=cpu host_attested=false capacity_authority=false' "$dir/probe.log"
 fi
 if [[ $# == 5 ]]; then
   grep -Fq 'PASS: TestKindScopedPodResourcesDRAIdentity/ScopedNodeReferenceReader ' "$dir/probe.log"
