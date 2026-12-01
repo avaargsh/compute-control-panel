@@ -1,6 +1,7 @@
 package pd
 
 import (
+	"context"
 	"crypto/ed25519"
 	"testing"
 	"time"
@@ -140,6 +141,93 @@ func TestProjectInventoryPoolView(t *testing.T) {
 					t.Fatalf("unproven query accepted: %+v err=%v", got, err)
 				}
 			})
+		}
+	})
+	t.Run("read brackets trusted authority", func(t *testing.T) {
+		binding := InventoryPoolBinding{Scope: fence.Scope, ProviderID: fence.ProviderID, ClusterUID: fence.ClusterUID}
+		authority := InventoryPoolAuthority{
+			Fence: fence, Policies: policies, Hosts: hosts, Revision: "grant-revision-1",
+			ProviderVersion: 1, Registered: true, ObservedAt: now,
+		}
+		for _, tc := range []struct {
+			name   string
+			change func(*InventoryPoolAuthority)
+			fail   bool
+		}{
+			{"unchanged authority", func(_ *InventoryPoolAuthority) {}, false},
+			{"grant revision changed", func(a *InventoryPoolAuthority) { a.Revision = "grant-revision-2" }, true},
+			{"provider draining", func(a *InventoryPoolAuthority) { a.Registered = false }, true},
+			{"provider version changed", func(a *InventoryPoolAuthority) { a.ProviderVersion++ }, true},
+			{"pool revision changed", func(a *InventoryPoolAuthority) { a.Fence.PoolRevision++ }, true},
+			{"signer policy changed", func(a *InventoryPoolAuthority) { a.Policies.Health.KeyID = "new-health-key" }, true},
+			{"host coverage changed", func(a *InventoryPoolAuthority) { a.Hosts = nil }, true},
+			{"clock rollback", func(a *InventoryPoolAuthority) { a.ObservedAt = now.Add(-time.Second) }, true},
+			{"evidence expired during read", func(a *InventoryPoolAuthority) { a.ObservedAt = view.Coverage.ExpiresAt }, true},
+			{"authority window expired", func(a *InventoryPoolAuthority) { a.ObservedAt = now.Add(30 * time.Second) }, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				resolves, reads := 0, 0
+				got, err := ReadInventoryPoolView(context.Background(), binding,
+					func(_ context.Context, b InventoryPoolBinding) (InventoryPoolAuthority, error) {
+						if b != binding {
+							t.Fatal("authority binding changed")
+						}
+						resolves++
+						a := authority
+						if resolves == 2 {
+							tc.change(&a)
+						}
+						return a, nil
+					},
+					func(_ context.Context, f InventoryRevisionFence) (InventoryPoolEvidence, error) {
+						if f != fence {
+							t.Fatal("evidence fence changed")
+						}
+						reads++
+						return query, nil
+					}, 30*time.Second)
+				if resolves != 2 || reads != 1 {
+					t.Fatalf("unexpected call sequence: resolves=%d reads=%d", resolves, reads)
+				}
+				if tc.fail {
+					if err == nil || got != (InventoryPoolView{}) {
+						t.Fatalf("changed authority published: %+v err=%v", got, err)
+					}
+				} else if err != nil || got != view {
+					t.Fatalf("valid query differs: %+v err=%v", got, err)
+				}
+			})
+		}
+		for _, revokeFirst := range []bool{true, false} {
+			resolves, reads := 0, 0
+			got, err := ReadInventoryPoolView(context.Background(), binding,
+				func(_ context.Context, _ InventoryPoolBinding) (InventoryPoolAuthority, error) {
+					resolves++
+					if revokeFirst || resolves == 2 {
+						return InventoryPoolAuthority{}, ErrUnproven
+					}
+					return authority, nil
+				},
+				func(_ context.Context, _ InventoryRevisionFence) (InventoryPoolEvidence, error) {
+					reads++
+					return query, nil
+				}, 30*time.Second)
+			if err == nil || got != (InventoryPoolView{}) || (revokeFirst && reads != 0) || (!revokeFirst && reads != 1) {
+				t.Fatalf("revoked authority not rejected: first=%v reads=%d got=%+v err=%v", revokeFirst, reads, got, err)
+			}
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if got, err := ReadInventoryPoolView(ctx, binding,
+			func(_ context.Context, _ InventoryPoolBinding) (InventoryPoolAuthority, error) {
+				t.Fatal("cancelled read resolved authority")
+				return authority, nil
+			},
+			func(_ context.Context, _ InventoryRevisionFence) (InventoryPoolEvidence, error) {
+				t.Fatal("cancelled read fetched evidence")
+				return query, nil
+			}, 30*time.Second); err == nil || got != (InventoryPoolView{}) {
+			t.Fatalf("cancelled read accepted: %+v err=%v", got, err)
 		}
 	})
 	if got, err := VerifyInventoryPoolView(aliases.ValidUntil(), query, policies, fence, hosts); err == nil || got != (InventoryPoolView{}) {
