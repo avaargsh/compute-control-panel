@@ -155,17 +155,26 @@ jobs:
           trap 'rm -f "$log"' EXIT
           bash scripts/pool_role_split_ci.sh | tee "$log"
           grep -Fx 'pool_role_split=PASS postgres=real databases=2 missing=denied drift=denied rollback=verified roles=shared' "$log"
+      - name: Checkout current main migration baseline
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 immutable commit
+        with:
+          ref: refs/heads/main
+          path: .pool-main-baseline
+          sparse-checkout: migrations
+          persist-credentials: false
       - name: Require checksummed atomic Pool migration upgrade rehearsal
         shell: bash
         env:
           PGPASSWORD: compute-ci
+          CCP_POOL_REHEARSAL_DISPOSABLE_CI: '1'
         run: |
           set -euo pipefail
           log="$(mktemp)"
           trap 'rm -f "$log"' EXIT
           bash -n scripts/pool_migration_rehearsal_ci.sh
-          bash scripts/pool_migration_rehearsal_ci.sh | tee "$log"
-          grep -Fx 'pool_migration_rehearsal=PASS postgres=real runner=existing rollback=verified history=preserved replay=noop checksum_drift=denied host_routes=installed production=false' "$log"
+          bash scripts/pool_migration_rehearsal_ci.sh .pool-main-baseline | tee "$log"
+          grep -Ex 'pool_migration_main_baseline_sha=[a-f0-9]{40}' "$log"
+          grep -Fx 'pool_migration_rehearsal=PASS postgres=real runner=existing current_main=verified fresh=verified rollback=verified history=preserved replay=noop checksum_drift=denied host_routes=installed production=false' "$log"
       - name: Require real mTLS Pool HTTP and independent PostgreSQL logins
         shell: bash
         env:
