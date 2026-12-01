@@ -77,6 +77,7 @@ base="http://$addr"
 "${http[@]}" --fail "$base/api/v1/meta" |
   jq -e '. == {"service":"compute-control-panel","api_version":"v1"}' >/dev/null
 [[ "$("${http[@]}" -o /dev/null -w '%{http_code}' "$base/api/v1/observations")" == 404 ]]
+[[ "$("${http[@]}" -o /dev/null -w '%{http_code}' "$base/api/v1/compute-pool")" == 404 ]]
 [[ "$("${http[@]}" -o /dev/null -w '%{http_code}' -X POST "$base/api/v1/meta")" == 405 ]]
 
 kill -TERM "$service_pid"
