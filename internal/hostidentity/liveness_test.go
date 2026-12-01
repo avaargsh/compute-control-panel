@@ -9,7 +9,7 @@ func TestCorrelateHostLiveness(t *testing.T) {
 	now := time.Date(2026, 12, 1, 1, 0, 0, 0, time.UTC)
 	scope := ObservationScope{TenantID: "tenant-a", HostID: "host-a", ProviderID: "provider-a", ClusterScope: "cluster-a", NodeUID: "uid-a"}
 	heartbeat := HeartbeatObservation{
-		Scope: scope, Epoch: 2, ObservedAt: now.Add(-time.Second), LastRecordedAt: now.Add(-2 * time.Second),
+		Scope: scope, Epoch: 2, Sequence: 7, ObservedAt: now.Add(-time.Second), LastRecordedAt: now.Add(-2 * time.Second),
 		Freshness: HeartbeatFreshness{State: HeartbeatFresh, ExpiresAt: now.Add(10 * time.Second)},
 	}
 	lease := NodeLeaseEvidence{
@@ -48,6 +48,9 @@ func TestCorrelateHostLiveness(t *testing.T) {
 		}},
 		{name: "missing lease revision", mutate: func(_ *HeartbeatObservation, l *NodeLeaseEvidence, _ *time.Time) {
 			l.LeaseResourceVersion = ""
+		}},
+		{name: "missing receipt sequence", mutate: func(h *HeartbeatObservation, _ *NodeLeaseEvidence, _ *time.Time) {
+			h.Sequence = 0
 		}},
 		{name: "invalid heartbeat epoch", mutate: func(h *HeartbeatObservation, _ *NodeLeaseEvidence, _ *time.Time) {
 			h.Epoch = 0
