@@ -1,0 +1,112 @@
+"use strict";
+
+// Real browser + actual Go Console handler. The Go fixture supplies the
+// Kubernetes API and pins only its disposable Console TLS public key.
+const assert = require("node:assert/strict");
+const { spawn } = require("node:child_process");
+const { once } = require("node:events");
+const fs = require("node:fs/promises");
+const os = require("node:os");
+const path = require("node:path");
+const [chrome, origin, pin] = process.argv.slice(2);
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+async function until(predicate, label, timeout = 10000) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    if (await predicate()) return;
+    await sleep(50);
+  }
+  throw new Error("browser condition not met: " + label);
+}
+
+async function main() {
+  assert.equal(typeof WebSocket, "function", "Node with native WebSocket required");
+  assert.match(origin, /^https:\/\/127\.0\.0\.1:\d+$/);
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), "ccp-browser-"));
+  const child = spawn(chrome, [
+    "--headless=new", "--no-first-run", "--no-default-browser-check",
+    "--disable-background-networking", "--disable-component-update", "--disable-dev-shm-usage",
+    "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0",
+    "--user-data-dir=" + profile, "--ignore-certificate-errors-spki-list=" + pin, "about:blank",
+  ], { stdio: "ignore" });
+  let ws, launchError;
+  child.on("error", error => { launchError = error; });
+  const closed = once(child, "close").catch(() => {});
+  try {
+    let port;
+    await until(async () => {
+      if (launchError) throw launchError;
+      if (child.exitCode !== null) throw new Error("browser exited at launch");
+      try {
+        port = Number((await fs.readFile(path.join(profile, "DevToolsActivePort"), "utf8")).split("\n")[0]);
+        return port > 0;
+      } catch { return false; }
+    }, "DevTools endpoint");
+    const targets = await (await fetch("http://127.0.0.1:" + port + "/json/list")).json();
+    const tab = targets.find(target => target.type === "page");
+    assert.ok(tab?.webSocketDebuggerUrl, "no browser page");
+    ws = new WebSocket(tab.webSocketDebuggerUrl);
+    await Promise.race([once(ws, "open"), sleep(5000).then(() => { throw Error("DevTools connect timeout"); })]);
+    let id = 0;
+    const pending = new Map();
+    const exceptions = [];
+    ws.addEventListener("message", event => {
+      const data = JSON.parse(event.data);
+      if (data.method === "Runtime.exceptionThrown") exceptions.push(data.method);
+      if (!pending.has(data.id)) return;
+      const done = pending.get(data.id);
+      pending.delete(data.id);
+      if (data.error) done.reject(new Error("DevTools command failed"));
+      else done.resolve(data.result);
+    });
+    const send = (method, params = {}) => new Promise((resolve, reject) => {
+      const request = ++id;
+      pending.set(request, { resolve, reject });
+      ws.send(JSON.stringify({ id: request, method, params }));
+    });
+    async function evaluate(expression) {
+      const result = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+      if (result.exceptionDetails) throw new Error("browser evaluation failed");
+      return result.result.value;
+    }
+    const byID = id => "document.getElementById(" + JSON.stringify(id) + ")";
+    const connection = () => evaluate(byID("connection") + "?.textContent");
+    const view = () => evaluate(byID("view") + "?.textContent");
+    await send("Runtime.enable");
+    await send("Page.enable");
+    const navigation = await send("Page.navigate", { url: origin + "/" });
+    assert.equal(navigation.errorText, undefined, "navigation failed");
+    await until(async () => (await connection())?.includes("Live 会话或数据读取失败"), "anonymous denied");
+    assert.equal(await evaluate("document.body.dataset.mode"), "live");
+    assert.ok(!(await view()).includes("browser-live-node"));
+    await evaluate(byID("username") + '.value="admin";' + byID("password") + '.value="browser-fixture-password";' + byID("login") + ".click()");
+    await until(async () => (await connection()) === "Live 数据已验证", "authenticated live observation");
+    assert.equal(await evaluate(byID("password") + ".value"), "");
+    assert.ok((await view()).includes("browser-live-node"));
+    await evaluate('document.querySelector(\'[data-page="clusters"]\').click()');
+    assert.ok((await view()).includes("browser-live-node"));
+    await evaluate('document.querySelector(\'[data-page="gpus"]\').click()');
+    const gpu = await view();
+    assert.ok(gpu.includes("nvidia.com/gpu") && gpu.includes("Allocatable") && gpu.includes("非空闲数"), "GPU resource rendering");
+    assert.ok(gpu.includes("4") && gpu.includes("3"), "fixture resource counts");
+    await evaluate(byID("refresh") + ".click()");
+    await until(async () => (await connection())?.includes("Live 会话或数据读取失败"), "upstream denial");
+    assert.ok(!(await view()).includes("nvidia.com/gpu"), "old resource retained");
+    assert.ok(!(await view()).includes("browser-live-node"), "old node retained");
+    assert.ok((await view()).includes("没有模拟数据回退"), "missing no-fallback warning");
+    await evaluate(byID("logout") + ".click()");
+    await until(async () => (await connection()) === "已退出登录", "logout");
+    assert.equal(await evaluate('fetch("/api/v1/console/session", {cache:"no-store"}).then(r=>r.status)'), 401);
+    assert.equal(await evaluate("localStorage.length + sessionStorage.length"), 0);
+    assert.deepEqual(exceptions, [], "uncaught browser exceptions");
+    console.log("live_console_chromium=PASS upstream=fixture physical_gpu=false");
+  } finally {
+    if (ws) ws.close();
+    child.kill();
+    await Promise.race([closed, sleep(3000)]);
+    await fs.rm(profile, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
+main().catch(error => { console.error(error.message); process.exitCode = 1; });
