@@ -67,6 +67,23 @@ type Manager struct {
 // requires direct TLS. It is intentionally NOT registered by the default
 // cmd/compute-control-panel/main.go process.
 func NewHandler(cfg Config, reader httpapi.ObservationReader) (http.Handler, error) {
+	return newHandler(cfg, reader, nil)
+}
+
+type gpuReferenceBinding struct {
+	reader       httpapi.GPUReferenceReader
+	resourceName string
+}
+
+// NewHandlerWithGPUReferences explicitly composes the optional read-only GPU
+// route with the existing session manager. The caller must independently bind
+// the trusted source to the configured tenant/project and local Node. Neither
+// executable selects this constructor by default.
+func NewHandlerWithGPUReferences(cfg Config, reader httpapi.ObservationReader, references httpapi.GPUReferenceReader, resourceName string) (http.Handler, error) {
+	return newHandler(cfg, reader, &gpuReferenceBinding{reader: references, resourceName: resourceName})
+}
+
+func newHandler(cfg Config, reader httpapi.ObservationReader, references *gpuReferenceBinding) (http.Handler, error) {
 	// Interfaces may contain a typed-nil Reader. Such an implementation can
 	// pass a plain nil check and panic only when an authenticated read occurs.
 	readerMissing := reader == nil
@@ -111,6 +128,16 @@ func NewHandler(cfg Config, reader httpapi.ObservationReader) (http.Handler, err
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/api/v1/observations", observations)
+	if references != nil {
+		handler, err := httpapi.NewGPUReferenceReadHandler(httpapi.GPUReferenceReadDependencies{
+			Authenticator: m, Authorizer: m, Reader: references.reader,
+			TenantID: cfg.TenantID, ProjectID: cfg.ProjectID, ResourceName: references.resourceName,
+		})
+		if err != nil {
+			return nil, err
+		}
+		mux.Handle("/api/v1/gpu-references", handler)
+	}
 	mux.HandleFunc("POST /api/v1/console/login", m.login)
 	mux.HandleFunc("POST /api/v1/console/logout", m.logout)
 	mux.HandleFunc("GET /api/v1/console/session", m.sessionStatus)
