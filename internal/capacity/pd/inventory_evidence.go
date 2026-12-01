@@ -13,6 +13,7 @@ type VerifiedInventory struct {
 	source     SourceMeta
 	devices    []PhysicalGPU
 	digest     string
+	signerHash string
 	validUntil time.Time
 	topology   Topology
 }
@@ -95,5 +96,5 @@ func VerifyInventory(now time.Time, i InventoryClaim, signature []byte, policy S
 		t.Islands = append(t.Islands, Island{ID: id, FreeGPUs: islands[id]})
 		t.MaxGPUsPerReplica = max(t.MaxGPUsPerReplica, islands[id])
 	}
-	return VerifiedInventory{source: i.Source, devices: i.Devices, digest: hashBytes(payload), validUntil: expires, topology: t}, nil
+	return VerifiedInventory{source: i.Source, devices: i.Devices, digest: hashBytes(payload), signerHash: hashBytes(policy.PublicKey), validUntil: expires, topology: t}, nil
 }
