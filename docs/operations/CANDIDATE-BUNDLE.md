@@ -117,6 +117,33 @@ It is not cryptographic evidence that the local device belongs to this Node
 or cluster. Establish that independently; never use this mode remotely with
 another machine's Node identity. No database or HTTP listener is started.
 
+### Collect native GPU readings and scoped kubelet references together (Linux)
+
+Use a locally trusted Node-bound deployment with the native and pinned API
+configuration above. For this mode the dedicated observer ServiceAccount
+additionally needs core/v1 `list` Pods in exactly one approved namespace.
+Use a protected local kubelet PodResources v1 Unix socket; the endpoint must
+be a filesystem socket with a root peer. Do not expose it over a network or
+allow tenants to choose the socket, namespace, API endpoint, or executables.
+
+```bash
+export CCP_GPU_NAMESPACE=approved-workloads
+export CCP_GPU_PODRESOURCES_SOCKET=/var/lib/kubelet/pod-resources/kubelet.sock
+umask 077
+bin/compute-control-panel --observe-node-gpu > scoped-node-gpu.json
+```
+
+The command reads the pinned Node and scoped Pods, collects both local NVIDIA
+readings, then reads kubelet List, and finally re-reads the Node and scoped
+Pods in one bounded identity bracket. Either the complete report succeeds or
+no observation is returned. It preserves plugin IDs and DRA claim names as
+opaque positive references, with no inferred UUID mapping, claim UID, release,
+FREE, health or capacity conclusion. Other namespaces are not returned.
+The raw report includes device and Pod identifiers: keep it private. It is
+unsigned and not a host attestation or capacity authority. The disposable
+Kind acceptance uses real API and kubelet, simulated DRA and CPU native
+fixtures; only actual hardware testing can establish physical GPU evidence.
+
 For database setup, use the matching numbered `migrations/` directory and
 the reviewed DBA procedure from that same source revision. PostgreSQL 16+
 and separate restricted roles are required. Neither extracting the archive
