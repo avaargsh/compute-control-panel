@@ -45,15 +45,15 @@ func TestControlPlaneWithoutVersionStillUsesListenAddr(t *testing.T) {
 	}
 }
 
-func runCLI(t *testing.T, args []string) (stdout, stderr string, code int) {
+func runCLI(t *testing.T, args []string, extra ...string) (stdout, stderr string, code int) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^TestVersionHelper$", "--"}, args...)...)
-	cmd.Env = helperEnv([]string{
+	cmd.Env = helperEnv(append([]string{
 		"LISTEN_ADDR=bad-address",
 		"MIGRATIONS_DIR=" + t.TempDir() + "/missing",
-	})
+	}, extra...))
 	var out, errb bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errb
@@ -79,6 +79,12 @@ func helperEnv(extra []string) []string {
 		"KUBERNETES_SERVICE_HOST":       {},
 		"KUBERNETES_SERVICE_PORT_HTTPS": {},
 		"CCP_VERSION_HELPER":            {},
+		"CCP_POOL_IDENTITY_DSN_FILE":    {},
+		"CCP_POOL_READER_DSN_FILE":      {},
+		"CCP_POOL_IDENTITY_LOGIN":       {},
+		"CCP_POOL_READER_LOGIN":         {},
+		"CCP_POOL_DATABASE":             {},
+		"CCP_POOL_HOST_ROUTES":          {},
 	}
 	env := []string{"CCP_VERSION_HELPER=1"}
 	for _, entry := range os.Environ() {
