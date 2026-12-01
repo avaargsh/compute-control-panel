@@ -12,6 +12,9 @@ on:
       - 'migrations/**'
       - 'scripts/build-date.sh'
       - 'scripts/cli-product-smoke.sh'
+      - 'scripts/package-candidate.sh'
+      - 'docs/operations/CANDIDATE-BUNDLE.md'
+      - '.gitignore'
       - '.github/workflows/cli-product.yml'
   pull_request:
     paths:
@@ -23,6 +26,9 @@ on:
       - 'migrations/**'
       - 'scripts/build-date.sh'
       - 'scripts/cli-product-smoke.sh'
+      - 'scripts/package-candidate.sh'
+      - 'docs/operations/CANDIDATE-BUNDLE.md'
+      - '.gitignore'
       - '.github/workflows/cli-product.yml'
 
 permissions:
@@ -51,6 +57,16 @@ jobs:
           test "$(git rev-parse --verify HEAD)" = "$EXPECTED_SOURCE_SHA"
           test "$(go env GOVERSION)" = go1.27.4
           bash scripts/cli-product-smoke.sh
+      - name: Store validated candidate bundle (not a release)
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 immutable commit
+        with:
+          name: ccp-candidate-${{ github.event.pull_request.head.sha || github.sha }}-linux
+          path: |
+            dist/ccp-candidate-*.tar.gz
+            dist/ccp-candidate-*.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
 
   reject-postgres-15:
     runs-on: ubuntu-latest
