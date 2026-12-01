@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/avaargsh/compute-control-panel/internal/capacity/pd"
+	"github.com/avaargsh/compute-control-panel/internal/hostidentity"
 	"github.com/avaargsh/compute-control-panel/internal/pdtest"
 )
 
@@ -32,11 +33,29 @@ func poolHTTPFixture(t *testing.T, now time.Time) (pd.InventoryPoolBinding, pd.I
 		ProviderID: "provider-a", ClusterUID: "cluster-uid-a",
 	}
 	authority, evidence := pdtest.SignedPool(t, now, binding, "node-a")
-	authority.Hosts = []pd.HostCoverage{{
-		Tenant: binding.Scope.Tenant, Project: binding.Scope.Project, ProviderID: binding.ProviderID, ClusterUID: binding.ClusterUID,
-		NodeUID: "node-a", ObservedAt: now.Add(-time.Second), ExpiresAt: now.Add(10 * time.Second),
-	}}
 	return binding, authority, evidence
+}
+
+// Exercise the actual observer and receipt constructor rather than inventing
+// a corroborated HostCoverage. The real PG/Kind source path is tested separately.
+func poolHTTPHost(t *testing.T, binding pd.InventoryPoolBinding, base, observed time.Time, sequence int64) pd.PoolHostObservation {
+	t.Helper()
+	scope := hostidentity.ObservationScope{TenantID: binding.Scope.Tenant, HostID: "host-a", ProviderID: binding.ProviderID, ClusterScope: "cluster-route-a", NodeUID: "node-a"}
+	h := hostidentity.HeartbeatObservation{Scope: scope, Epoch: 1, Sequence: sequence, ObservedAt: observed.Add(-2 * time.Millisecond), LastRecordedAt: base.Add(-time.Second), Freshness: hostidentity.HeartbeatFreshness{State: hostidentity.HeartbeatFresh, ExpiresAt: base.Add(10 * time.Second)}}
+	l := hostidentity.NodeLeaseEvidence{Scope: scope, ObservedAt: observed.Add(-time.Millisecond), ExpiresAt: base.Add(10 * time.Second), NodeResourceVersion: "1", LeaseUID: "lease-a", LeaseResourceVersion: "2", Fresh: true}
+	reads := 0
+	got, err := hostidentity.ObserveHostLiveness(context.Background(), scope, func(context.Context) (hostidentity.HeartbeatObservation, error) {
+		reads++
+		if reads == 2 {
+			h.ObservedAt = observed
+		}
+		return h, nil
+	}, func(context.Context) (hostidentity.NodeLeaseEvidence, error) { return l, nil }, 10*time.Second)
+	receipt, ok := got.Receipt()
+	if err != nil || !ok {
+		t.Fatalf("host receipt missing: %+v err=%v", got, err)
+	}
+	return pd.PoolHostObservation{Route: pd.PoolHostRoute{Pool: binding, Host: scope}, Receipt: receipt}
 }
 
 func TestComputePoolReadBoundary(t *testing.T) {
@@ -47,6 +66,11 @@ func TestComputePoolReadBoundary(t *testing.T) {
 		want, reads        int
 	}{
 		{"verified", "GET", computePoolReadPath, 200, 1},
+		{"uncovered", "GET", computePoolReadPath, 200, 1},
+		{"changed host receipt", "GET", computePoolReadPath, 502, 1},
+		{"host removed", "GET", computePoolReadPath, 502, 1},
+		{"foreign host route", "GET", computePoolReadPath, 502, 1},
+		{"raw coverage injection", "GET", computePoolReadPath, 502, 1},
 		{"anonymous", "GET", computePoolReadPath, 401, 0},
 		{"wrong project", "GET", computePoolReadPath, 403, 0},
 		{"pool grant denied", "GET", computePoolReadPath, 403, 0},
@@ -75,16 +99,39 @@ func TestComputePoolReadBoundary(t *testing.T) {
 			resolves, reads := 0, 0
 			h, err := NewComputePoolReadHandler(ComputePoolReadDependencies{
 				Authenticator: auth, Authorizer: auth, Binding: binding, MaxWindow: 30 * time.Second,
-				Resolve: func(_ context.Context, b pd.InventoryPoolBinding) (pd.InventoryPoolAuthority, error) {
+				Resolve: func(_ context.Context, b pd.InventoryPoolBinding) (pd.InventoryPoolHostAuthority, error) {
 					if b != binding {
 						t.Fatal("unexpected binding")
 					}
 					resolves++
 					a := authority
-					if tc.name == "authority revoked" && resolves == 2 {
-						a.Registered = false
+					if resolves == 2 {
+						a.ObservedAt = now.Add(time.Millisecond)
 					}
-					return a, nil
+					sequence := int64(1)
+					if resolves == 2 && tc.name == "changed host receipt" {
+						sequence++
+					}
+					snapshot := pd.InventoryPoolHostAuthority{
+						Authority: a,
+						Hosts:     []pd.PoolHostObservation{poolHTTPHost(t, binding, now, a.ObservedAt, sequence)},
+					}
+					if tc.name == "uncovered" {
+						snapshot.Hosts = nil
+					}
+					if resolves == 2 {
+						switch tc.name {
+						case "authority revoked":
+							snapshot.Authority.Registered = false
+						case "host removed":
+							snapshot.Hosts = nil
+						case "foreign host route":
+							snapshot.Hosts[0].Route.Pool.Scope.Project = "foreign"
+						case "raw coverage injection":
+							snapshot.Authority.Hosts = []pd.HostCoverage{{NodeUID: "node-a"}}
+						}
+					}
+					return snapshot, nil
 				},
 				ReadEvidence: func(_ context.Context, f pd.InventoryRevisionFence) (pd.InventoryPoolEvidence, error) {
 					if f != authority.Fence {
@@ -101,7 +148,7 @@ func TestComputePoolReadBoundary(t *testing.T) {
 					if tc.name == "expired before response" {
 						return now.Add(10 * time.Second)
 					}
-					return now
+					return now.Add(time.Millisecond)
 				},
 			})
 			if err != nil {
@@ -122,7 +169,11 @@ func TestComputePoolReadBoundary(t *testing.T) {
 				}
 			}
 			if tc.want == http.StatusOK {
-				for _, expected := range []string{`"kind":"SIGNED_INVENTORY_DECLARATION_COVERAGE"`, `"declared_devices":1`, `"declared_free_on_covered_hosts":1`, `"physical_capacity_verified":false`} {
+				covered, uncovered := `"declared_free_on_covered_hosts":1`, `"declared_free_without_coverage":0`
+				if tc.name == "uncovered" {
+					covered, uncovered = `"declared_free_on_covered_hosts":0`, `"declared_free_without_coverage":1`
+				}
+				for _, expected := range []string{`"kind":"SIGNED_INVENTORY_DECLARATION_COVERAGE"`, `"declared_devices":1`, covered, uncovered, `"physical_capacity_verified":false`} {
 					if !strings.Contains(body, expected) {
 						t.Fatalf("missing advisory view: %s", body)
 					}

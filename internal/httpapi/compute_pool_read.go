@@ -23,7 +23,7 @@ type ComputePoolReadDependencies struct {
 	Authenticator WorkloadAuthenticator
 	Authorizer    ComputePoolReadAuthorizer
 	Binding       pd.InventoryPoolBinding
-	Resolve       func(context.Context, pd.InventoryPoolBinding) (pd.InventoryPoolAuthority, error)
+	Resolve       func(context.Context, pd.InventoryPoolBinding) (pd.InventoryPoolHostAuthority, error)
 	ReadEvidence  func(context.Context, pd.InventoryRevisionFence) (pd.InventoryPoolEvidence, error)
 	Now           func() time.Time
 	MaxWindow     time.Duration
@@ -42,6 +42,7 @@ type computePoolView struct {
 // NewComputePoolReadHandler is intentionally unmounted. The trusted
 // deployment must supply independent pool-specific authorization, current
 // authority/evidence readers and a clock consistent with the authority clock.
+// The resolver supplies bracketed Host Liveness receipts, not raw coverage.
 // No caller-controlled scope, signer policy, or raw evidence is accepted.
 func NewComputePoolReadHandler(d ComputePoolReadDependencies) (http.Handler, error) {
 	if missingProviderManagementDependency(d.Authenticator) || missingProviderManagementDependency(d.Authorizer) ||
@@ -82,7 +83,7 @@ func NewComputePoolReadHandler(d ComputePoolReadDependencies) (http.Handler, err
 		if !ok {
 			return
 		}
-		view, err := pd.ReadInventoryPoolView(r.Context(), d.Binding, d.Resolve, d.ReadEvidence, d.MaxWindow)
+		view, err := pd.ReadInventoryPoolViewWithHosts(r.Context(), d.Binding, d.Resolve, d.ReadEvidence, d.MaxWindow)
 		after, ok := authorize()
 		if !ok {
 			return
