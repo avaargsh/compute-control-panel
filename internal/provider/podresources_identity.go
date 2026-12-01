@@ -27,3 +27,12 @@ func (r *KubernetesObservationReader) CollectNodeNVIDIAComparison(ctx context.Co
 	}
 	return gpuobservation.CollectNodeNVIDIAComparison(ctx, r.read, nodeName, nodeUID, probe, smi, expected)
 }
+
+// CollectScopedNodeGPUObservation uses the same origin-pinned GET client and
+// local PodResources reader for the scoped native and reference collection.
+func (r *KubernetesObservationReader) CollectScopedNodeGPUObservation(ctx context.Context, reader gpuobservation.PodResourcesReader, cfg gpuobservation.ScopedNodeGPUConfig) (gpuobservation.ScopedNodeGPUObservation, error) {
+	if r == nil {
+		return gpuobservation.ScopedNodeGPUObservation{}, ErrInvalidKueueObservation
+	}
+	return gpuobservation.CollectScopedNodeGPUObservation(ctx, r.read, reader, cfg)
+}
