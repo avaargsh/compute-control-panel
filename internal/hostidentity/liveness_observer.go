@@ -35,7 +35,7 @@ func ObserveHostLiveness(ctx context.Context, scope ObservationScope,
 	if err := ctx.Err(); err != nil {
 		return unknown("HOST_OBSERVATION_CANCELLED"), err
 	}
-	if before.Scope != scope || before.Epoch <= 0 || before.ObservedAt.IsZero() ||
+	if before.Scope != scope || before.Epoch <= 0 || before.Sequence <= 0 || before.ObservedAt.IsZero() ||
 		before.Freshness.State != HeartbeatFresh || before.LastRecordedAt.IsZero() ||
 		before.LastRecordedAt.After(before.ObservedAt) || !before.ObservedAt.Before(before.Freshness.ExpiresAt) {
 		return unknown("HOST_HEARTBEAT_NOT_FRESH"), nil
@@ -54,7 +54,7 @@ func ObserveHostLiveness(ctx context.Context, scope ObservationScope,
 	if err := ctx.Err(); err != nil {
 		return unknown("HOST_OBSERVATION_CANCELLED"), err
 	}
-	if after.Scope != scope || after.Epoch != before.Epoch ||
+	if after.Scope != scope || after.Epoch != before.Epoch || after.Sequence != before.Sequence ||
 		!after.LastRecordedAt.Equal(before.LastRecordedAt) ||
 		!after.Freshness.ExpiresAt.Equal(before.Freshness.ExpiresAt) {
 		return unknown("HOST_SESSION_CHANGED_DURING_READ"), nil
