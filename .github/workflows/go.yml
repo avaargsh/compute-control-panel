@@ -155,6 +155,17 @@ jobs:
           trap 'rm -f "$log"' EXIT
           bash scripts/pool_role_split_ci.sh | tee "$log"
           grep -Fx 'pool_role_split=PASS postgres=real databases=2 missing=denied drift=denied rollback=verified roles=shared' "$log"
+      - name: Require checksummed atomic Pool migration upgrade rehearsal
+        shell: bash
+        env:
+          PGPASSWORD: compute-ci
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          bash -n scripts/pool_migration_rehearsal_ci.sh
+          bash scripts/pool_migration_rehearsal_ci.sh | tee "$log"
+          grep -Fx 'pool_migration_rehearsal=PASS postgres=real runner=existing rollback=verified history=preserved replay=noop checksum_drift=denied host_routes=installed production=false' "$log"
       - name: Require real mTLS Pool HTTP and independent PostgreSQL logins
         shell: bash
         env:
