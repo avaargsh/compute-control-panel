@@ -8,6 +8,7 @@ fixture=ccp-identity-smoke
 scope=kube-system
 test_name=TestKindScopedPodResourcesIdentity
 test_pattern="$test_name"
+artifacts=(probe token ca.pem)
 pod_uid="${3:-}"
 container="${4:-}"
 claim="${5:-}"
@@ -16,7 +17,7 @@ if [[ $# == 5 ]]; then
   fixture=ccp-identity-dra-smoke
   scope=ccp-kueue-smoke
   test_name=TestKindScopedPodResourcesDRAIdentity
-  test_pattern='(TestKindScopedPodResourcesDRAIdentity|TestKindConsoleGPUReferenceTLS)'
+  test_pattern='(TestKindScopedPodResourcesDRAIdentity|TestKindConsoleGPUReferenceTLS|TestKindInstalledConsoleGPUReferences)'
 fi
 [[ "$node" == ccp-kueue-smoke-control-plane && "$(kubectl config current-context)" == kind-ccp-kueue-smoke && -n "$pod" ]] || exit 2
 [[ "$(kind get nodes --name ccp-kueue-smoke)" == "$node" ]] || exit 2
@@ -83,9 +84,40 @@ kubectl -n "$fixture" create token observer --duration=10m > "$dir/token"
 kubectl config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 --decode > "$dir/ca.pem"
 [[ -s "$dir/token" && -s "$dir/ca.pem" ]]
 CGO_ENABLED=0 GOOS=linux go test -c -o "$dir/probe" ./internal/provider
-# Stream only the probe and short-lived, scoped credential into the running
+if [[ $# == 5 ]]; then
+  # Separate list-only identity for the installed Console's inventory reader.
+  kubectl apply -f - <<YAML
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: inventory, namespace: $fixture}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: $fixture-inventory}
+rules:
+- apiGroups: [""]
+  resources: [nodes]
+  verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: $fixture-inventory}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: $fixture-inventory}
+subjects:
+- {kind: ServiceAccount, name: inventory, namespace: $fixture}
+YAML
+  inventory_sa="system:serviceaccount:$fixture:inventory"
+  [[ "$(kubectl auth can-i list nodes --as="$inventory_sa")" == yes ]]
+  [[ "$(kubectl auth can-i get "nodes/$node" --as="$inventory_sa")" == no ]]
+  [[ "$(kubectl auth can-i list pods -n "$scope" --as="$inventory_sa")" == no ]]
+  kubectl -n "$fixture" create token inventory --duration=10m > "$dir/inventory.token"
+  [[ -s "$dir/inventory.token" ]]
+  CGO_ENABLED=0 GOOS=linux go build -o "$dir/ccp-console" ./cmd/ccp-console
+  artifacts+=(ccp-console inventory.token)
+fi
+# Stream only the probe, optional executable and short-lived scoped credentials into the running
 # disposable node. Never log the credential or use the administrator kubeconfig.
-tar -C "$dir" -cf - probe token ca.pem | docker exec -i \
+tar -C "$dir" -cf - "${artifacts[@]}" | docker exec -i \
   --env CCP_TEST_DISPOSABLE_IDENTITY=1 --env "CCP_IDENTITY_API=https://$ip:6443" \
   --env "CCP_IDENTITY_NODE=$node" --env "CCP_IDENTITY_NODE_UID=$uid" \
   --env "CCP_IDENTITY_POD=$pod" --env "CCP_IDENTITY_NAMESPACE=$scope" \
@@ -97,11 +129,17 @@ tar -C "$dir" -cf - probe token ca.pem | docker exec -i \
     tar -xf - -C "$stage"
     chmod 0700 "$stage/probe"
     export CCP_IDENTITY_CA="$stage/ca.pem" CCP_IDENTITY_TOKEN="$stage/token"
-    "$stage/probe" -test.v -test.timeout=45s -test.run "^$1$"
+    if [ -f "$stage/ccp-console" ]; then
+      chmod 0700 "$stage/ccp-console"
+      export CCP_IDENTITY_CONSOLE="$stage/ccp-console" CCP_IDENTITY_INVENTORY_TOKEN="$stage/inventory.token"
+    fi
+    "$stage/probe" -test.v -test.timeout=90s -test.run "^$1$"
   ' ccp-identity "$test_pattern" | tee "$dir/probe.log"
 grep -Eq "^--- PASS: $test_name " "$dir/probe.log"
 if [[ $# == 5 ]]; then
   grep -Fq 'PASS: TestKindScopedPodResourcesDRAIdentity/ScopedNodeReferenceReader ' "$dir/probe.log"
   grep -Eq '^--- PASS: TestKindConsoleGPUReferenceTLS ' "$dir/probe.log"
+  grep -Eq '^--- PASS: TestKindInstalledConsoleGPUReferences ' "$dir/probe.log"
+  grep -Fq 'installed_console_gpu_references=PASS podresources=real-kubelet dra=simulated no_capacity_authority=true' "$dir/probe.log"
   grep -Fq 'console_gpu_reference_tls=PASS podresources=real-kubelet dra=simulated no_capacity_authority=true' "$dir/probe.log"
 fi
