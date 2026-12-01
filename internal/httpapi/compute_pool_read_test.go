@@ -32,7 +32,7 @@ func (a *poolTestAuth) AuthorizeComputePoolRead(_ context.Context, _ WorkloadPri
 func poolHTTPFixture(t *testing.T, now time.Time) (pd.InventoryPoolBinding, pd.InventoryPoolAuthority, pd.InventoryPoolEvidence) {
 	t.Helper()
 	binding := pd.InventoryPoolBinding{
-		Scope: pd.Scope{Tenant: "tenant-a", Project: "project-a", Pool: "pool-a", Model: "model-a", GPU: "gpu-a", Shape: "shape-a", Fabric: "fabric-a"},
+		Scope:      pd.Scope{Tenant: "tenant-a", Project: "project-a", Pool: "pool-a", Model: "model-a", GPU: "gpu-a", Shape: "shape-a", Fabric: "fabric-a"},
 		ProviderID: "provider-a", ClusterUID: "cluster-uid-a",
 	}
 	makeSource := func(name string) (pd.SourceMeta, pd.SourcePolicy, ed25519.PrivateKey) {
@@ -93,7 +93,7 @@ func poolHTTPFixture(t *testing.T, now time.Time) (pd.InventoryPoolBinding, pd.I
 		t.Fatal(err)
 	}
 	authority := pd.InventoryPoolAuthority{
-		Fence: pd.InventoryRevisionFence{Scope: binding.Scope, ProviderID: binding.ProviderID, ClusterUID: binding.ClusterUID, PoolRevision: 1, TopologyRevision: 1},
+		Fence:    pd.InventoryRevisionFence{Scope: binding.Scope, ProviderID: binding.ProviderID, ClusterUID: binding.ClusterUID, PoolRevision: 1, TopologyRevision: 1},
 		Policies: pd.InventoryPoolPolicies{Inventory: ip, Aliases: ap, Health: hp, Occupancy: op},
 		Hosts: []pd.HostCoverage{{
 			Tenant: binding.Scope.Tenant, Project: binding.Scope.Project, ProviderID: binding.ProviderID, ClusterUID: binding.ClusterUID,
