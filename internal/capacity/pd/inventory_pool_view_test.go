@@ -240,7 +240,7 @@ func TestProjectInventoryPoolView(t *testing.T) {
 			h := hostidentity.HeartbeatObservation{
 				Scope: scope, Epoch: 1, Sequence: seq, ObservedAt: at.Add(-2 * time.Millisecond),
 				LastRecordedAt: now.Add(-time.Second),
-				Freshness: hostidentity.HeartbeatFreshness{State: hostidentity.HeartbeatFresh, ExpiresAt: now.Add(5 * time.Second)},
+				Freshness:      hostidentity.HeartbeatFreshness{State: hostidentity.HeartbeatFresh, ExpiresAt: now.Add(5 * time.Second)},
 			}
 			lease := hostidentity.NodeLeaseEvidence{
 				Scope: scope, ObservedAt: at.Add(-time.Millisecond), ExpiresAt: now.Add(5 * time.Second),
@@ -285,7 +285,7 @@ func TestProjectInventoryPoolView(t *testing.T) {
 						calls++
 						a := InventoryPoolHostAuthority{
 							Authority: InventoryPoolAuthority{Fence: fence, Policies: policies, Revision: "grant-1", ProviderVersion: 1, Registered: true, ObservedAt: now},
-							Hosts: []PoolHostObservation{first},
+							Hosts:     []PoolHostObservation{first},
 						}
 						if calls == 2 {
 							a.Authority.ObservedAt = now.Add(time.Millisecond)
