@@ -23,7 +23,7 @@ func printUsage(w io.Writer) {
        migrate --help
        migrate --version
 
-Applies forward-only SQL migrations.
+Applies forward-only SQL migrations on PostgreSQL 16 or newer.
 Set DATABASE_URL to the PostgreSQL connection string.
 MIGRATIONS_DIR defaults to ./migrations.`)
 }

@@ -42,7 +42,7 @@ To run that PostgreSQL portion locally, follow [Local PostgreSQL validation](doc
 
 ### Apply the database migrations
 
-The installed `migrate` binary does not include the SQL files. Use the `migrations/` directory from the **same checkout** used to build the binary.
+The installed `migrate` binary requires **PostgreSQL 16 or newer** and rejects older servers before applying any migration. It does not include the SQL files. Use the `migrations/` directory from the **same checkout** used to build the binary.
 
 For a first run on a **fresh, disposable PostgreSQL instance**, provision the six restricted roles separately as a database administrator. PostgreSQL roles are cluster-wide; do not run these statements against a shared instance. These examples set no passwords or memberships and do not configure runtime service authentication. For an existing instance, ask its DBA to check any existing roles against the migration requirements rather than recreating or changing them.
 
