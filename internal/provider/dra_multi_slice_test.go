@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/avaargsh/compute-control-panel/internal/gpuobservation"
 )
 
 func TestObserveDRAMultiDeviceResourceSlicesAndNodeUID(t *testing.T) {
@@ -60,6 +62,12 @@ func TestObserveDRAMultiDeviceResourceSlicesAndNodeUID(t *testing.T) {
 				switch r.URL.Path {
 				case "/api/v1/namespaces/tenant-a/pods/gpu-pod-a":
 					_, _ = w.Write([]byte(pod))
+				case "/api/v1/namespaces/tenant-a/pods":
+					if r.URL.Query().Get("fieldSelector") != "spec.nodeName=node-a" {
+						http.Error(w, "missing Node filter", 400)
+						return
+					}
+					_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"PodList","metadata":{"resourceVersion":"pods-rv"},"items":[` + pod + `]}`))
 				case "/apis/resource.k8s.io/v1/namespaces/tenant-a/resourceclaims/gpu-claim-a":
 					claimReads.Add(1)
 					_, _ = w.Write([]byte(claim))
@@ -92,6 +100,19 @@ func TestObserveDRAMultiDeviceResourceSlicesAndNodeUID(t *testing.T) {
 					got.Devices[0].SliceUID != "slice-uid-a" || got.Devices[1].SliceUID != "slice-uid-b" ||
 					got.NodeUID != "node-uid-a" || got.PhysicalPrepared || nodeReads.Load() != 2 || sliceReads.Load() != 2 || claimReads.Load() != 4 {
 					t.Fatalf("unexpected verified structural evidence %+v %v counts node=%d slices=%d claim=%d", got, err, nodeReads.Load(), sliceReads.Load(), claimReads.Load())
+				}
+				// Reuse the real TLS reader and the existing multi-slice fixture.
+				// Only the kubelet transport is synthetic in this test.
+				kubelet := scopedIdentityListFunc(func(context.Context) (*gpuobservation.PodResourcesResponse, error) {
+					return &gpuobservation.PodResourcesResponse{Pods: []gpuobservation.PodResources{{Namespace: "tenant-a", Name: "gpu-pod-a", Containers: []gpuobservation.ContainerResources{{Name: "model", Devices: []gpuobservation.PluginDeviceGroup{{ResourceName: "gpu.example.com/gpu", DeviceIDs: []string{"opaque-plugin-id"}}}}}}}}, nil
+				})
+				inputs, err := reader.CollectScheduledPluginInputs(context.Background(), query, kubelet, 10*time.Second)
+				if err != nil || len(inputs.Scheduled) != 2 || inputs.Scheduled[0].PodUID != got.PodClaim.Pod.UID ||
+					inputs.Scheduled[0].ClaimUID != got.PodClaim.Claim.UID || inputs.Scheduled[1].SliceUID != "slice-uid-b" ||
+					len(inputs.Observed.Snapshot.PluginAssignments) != 1 || len(inputs.Observed.Pods) != 1 ||
+					inputs.Observed.Pods[0].UID != got.PodClaim.Pod.UID || inputs.ScheduledObservedAt.IsZero() ||
+					nodeReads.Load() != 8 || sliceReads.Load() != 6 || claimReads.Load() != 12 {
+					t.Fatalf("unexpected combined input %+v %v counts node=%d slices=%d claim=%d", inputs, err, nodeReads.Load(), sliceReads.Load(), claimReads.Load())
 				}
 			} else if err == nil || len(got.Devices) != 0 || got.NodeUID != "" {
 				t.Fatalf("unproven source accepted %+v %v", got, err)
