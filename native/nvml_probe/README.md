@@ -22,3 +22,56 @@ for physical observations. Before hardware acceptance, compile against the
 official header/library and compare UUID and memory with the existing SMI
 adapter on the same device, recording driver version and visibility. See
 https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceQueries.html.
+
+## Physical NVIDIA host acceptance (operator-run, opt-in)
+
+Run only on a separately authorized GPU host with a trusted driver and
+official NVML development files. This is read-only and does not install a
+driver, change GPU settings, allocate a device or submit a workload.
+
+Before running:
+
+- Check out the exact reviewed candidate and record its full Git SHA and
+  whether the working tree is clean. Record the installed Go SDK, driver
+  version, official header/library provenance, executable hashes, and GPU
+  visibility (including MIG configuration). Record the independently
+  verified Kubernetes Node UID if this host belongs to a cluster.
+- Build the helper as shown above, using the official header and driver-
+  compatible library, never the CPU fixture header or fake NVML implementation.
+- Establish the expected physical GPU UUID set from an independently
+  maintained host inventory. Do not derive it from either collector being
+  compared. Restricted visibility or an incomplete inventory is not a PASS.
+
+From the exact checkout root, with the installed SDK matching go.mod:
+
+```bash
+set -euo pipefail
+export GOTOOLCHAIN=local
+export CCP_NVML_HARDWARE=1
+export CCP_NVML_PROBE=/trusted/bin/ccp-nvml-probe
+export CCP_NVIDIA_SMI=/usr/bin/nvidia-smi
+# Set CCP_EXPECTED_GPU_UUIDS to the independently recorded, space-separated UUIDs.
+: "${CCP_EXPECTED_GPU_UUIDS:?set the independent physical GPU inventory}"
+export CCP_EXPECTED_GPU_UUIDS
+umask 077
+log="$(mktemp)"
+go test -race -count=1 -v -run '^TestNVMLHardwareComparison$' \
+  ./internal/gpuobservation | tee "$log"
+grep -Eq '^--- PASS: TestNVMLHardwareComparison ' "$log"
+if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
+printf 'Physical comparison log: %s\n' "$log"
+```
+
+Replace executable paths only with independently verified, trusted absolute
+paths. Record the test exit status, exact source SHA, environment metadata
+and private raw log together. Do not publish host identifiers or sensitive
+inventory data without authorization. A missing prerequisite, empty or
+duplicate device set, mismatched UUID or total memory, skipped test, or
+collector error leaves acceptance unproven. The comparison allows one MiB
+of total-memory rounding; usage can change between the two readings.
+
+A successful comparison establishes matching observed physical UUIDs and
+total memory under the recorded visibility. It is not a signed inventory,
+a device health or FREE classification, a complete MIG inventory, a
+Pod/Workload assignment, a release proof, or a production-readiness verdict.
+Keep those as independent acceptance gates.
