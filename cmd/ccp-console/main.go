@@ -27,18 +27,29 @@ import (
 type liveConfig struct {
 	Auth      consoleauth.Config
 	Inventory kubeinventory.Config
+	Reference referenceConfig
 }
 
 func newLiveHandler(cfg liveConfig) (http.Handler, error) {
 	if cfg.Auth.TenantID != cfg.Inventory.TenantID || cfg.Auth.ProjectID != cfg.Inventory.ProjectID {
 		return nil, errors.New("console session and inventory scope must match")
 	}
+	if err := cfg.Reference.validate(cfg.Inventory.TokenFile, cfg.Inventory.ResourceNames); err != nil {
+		return nil, err
+	}
 	cfg.Inventory.Now = cfg.Auth.Now
 	reader, err := kubeinventory.NewReader(cfg.Inventory)
 	if err != nil {
 		return nil, err
 	}
-	return consoleauth.NewHandler(cfg.Auth, reader)
+	if !cfg.Reference.Enabled {
+		return consoleauth.NewHandler(cfg.Auth, reader)
+	}
+	references, err := newReferenceReader(cfg.Inventory, cfg.Reference)
+	if err != nil {
+		return nil, err
+	}
+	return consoleauth.NewHandlerWithGPUReferences(cfg.Auth, reader, references, cfg.Reference.Resource)
 }
 
 const consoleHost = "127.0.0.1"
@@ -192,6 +203,7 @@ func main() {
 	token := flag.String("kube-token-file", "", "rotatable read-only ServiceAccount token file")
 	resources := flag.String("gpu-resources", "", "comma-separated explicit extended resource names")
 	checkConfig := flag.Bool("check-config", false, "validate local configuration without listening or contacting Kubernetes")
+	reference := registerReferenceFlags(flag.CommandLine)
 	flag.Parse()
 	if flag.NArg() != 0 {
 		slog.Error("console does not accept positional arguments")
@@ -210,6 +222,7 @@ func main() {
 			TenantID: *tenant, ProjectID: *project, Origin: "https://" + *addr,
 			SessionTTL: time.Hour, Now: time.Now,
 		},
+		Reference: *reference,
 		Inventory: kubeinventory.Config{
 			APIServer: *api, CAFile: *ca, TokenFile: *token, ClusterID: *cluster,
 			TenantID: *tenant, ProjectID: *project, ResourceNames: strings.Split(*resources, ","),
