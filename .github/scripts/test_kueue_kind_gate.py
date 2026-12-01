@@ -60,7 +60,7 @@ class WorkflowTriggerTest(unittest.TestCase):
         pr = source.split("  pull_request:\n", 1)[1].split("  push:\n", 1)[0]
         push = source.split("  push:\n", 1)[1].split("  workflow_dispatch:", 1)[0]
         self.assertIn(
-            '    branches: [main, "feat/native-gpu-observation-20261201"]\n', pr
+            '    branches: [main, "feat/native-gpu-observation-20261201", "integration/product-stack-20261201"]\n', pr
         )
         self.assertIn("    branches: [main]\n", push)
 

@@ -7,6 +7,7 @@ pod="$2"
 fixture=ccp-identity-smoke
 scope=kube-system
 test_name=TestKindScopedPodResourcesIdentity
+test_pattern="$test_name"
 pod_uid="${3:-}"
 container="${4:-}"
 claim="${5:-}"
@@ -15,6 +16,7 @@ if [[ $# == 5 ]]; then
   fixture=ccp-identity-dra-smoke
   scope=ccp-kueue-smoke
   test_name=TestKindScopedPodResourcesDRAIdentity
+  test_pattern='(TestKindScopedPodResourcesDRAIdentity|TestKindConsoleGPUReferenceTLS)'
 fi
 [[ "$node" == ccp-kueue-smoke-control-plane && "$(kubectl config current-context)" == kind-ccp-kueue-smoke && -n "$pod" ]] || exit 2
 [[ "$(kind get nodes --name ccp-kueue-smoke)" == "$node" ]] || exit 2
@@ -96,8 +98,10 @@ tar -C "$dir" -cf - probe token ca.pem | docker exec -i \
     chmod 0700 "$stage/probe"
     export CCP_IDENTITY_CA="$stage/ca.pem" CCP_IDENTITY_TOKEN="$stage/token"
     "$stage/probe" -test.v -test.timeout=45s -test.run "^$1$"
-  ' ccp-identity "$test_name" | tee "$dir/probe.log"
+  ' ccp-identity "$test_pattern" | tee "$dir/probe.log"
 grep -Eq "^--- PASS: $test_name " "$dir/probe.log"
 if [[ $# == 5 ]]; then
   grep -Fq 'PASS: TestKindScopedPodResourcesDRAIdentity/ScopedNodeReferenceReader ' "$dir/probe.log"
+  grep -Eq '^--- PASS: TestKindConsoleGPUReferenceTLS ' "$dir/probe.log"
+  grep -Fq 'console_gpu_reference_tls=PASS podresources=real-kubelet dra=simulated no_capacity_authority=true' "$dir/probe.log"
 fi
