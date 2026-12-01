@@ -10,7 +10,7 @@
 # Go 1.27.0 or newer. Local targets use the SDK already selected on PATH.
 override export GOTOOLCHAIN := local
 
-.PHONY: help build lint test demo clean
+.PHONY: help build package lint test demo clean
 
 # Keep build and clean inside the documented repository-local output directory.
 override BIN_DIR := bin
@@ -28,6 +28,7 @@ help:
 	@echo "  make build  - compile ccp-demo, ccp-console, compute-control-panel, migrate, and kueue-observe into $(BIN_DIR)/"
 	@echo "               VERSION defaults to git describe --tags --always --dirty, or dev when git is unavailable."
 	@echo "               Override with: make build VERSION=<version>"
+	@echo "  make package - build an unsigned native Linux candidate bundle in dist/ (clean source, no bin/)"
 	@echo "  make lint   - gofmt -l ., go vet ./..., and go mod verify (no database, no cluster)"
 	@echo "  make test   - go test -race -count=1 ./... (PostgreSQL tests skip without DATABASE_URL)"
 	@echo "  make demo   - synthetic Demo Console on 127.0.0.1:8081 (loopback only, not authenticated)"
@@ -41,6 +42,9 @@ build:
 	  for binary in ccp-demo ccp-console compute-control-panel migrate kueue-observe; do \
 	    go build -ldflags "$$flags" -o "$(BIN_DIR)/$$binary" "./cmd/$$binary"; \
 	  done
+
+package:
+	@bash scripts/package-candidate.sh
 
 lint:
 	unformatted=$$(gofmt -l .) || exit $$?; \
