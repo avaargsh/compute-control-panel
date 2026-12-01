@@ -11,7 +11,7 @@ import (
 
 func TestHostObserverCandidateRestrictedRead(t *testing.T) {
 	admin := openIntegrationDB(t)
-	repo, binding := hostSessionFixture(t, admin)
+	_, binding := hostSessionFixture(t, admin)
 	tenant := "tenant-observer-" + randomSuffix(t)
 	provisionHostSessionSubjectGrant(t, admin, binding, tenant)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -101,5 +101,4 @@ func TestHostObserverCandidateRestrictedRead(t *testing.T) {
 	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM public.compute_host_observer_snapshot($1,$2,$3,$4,$5,$6)", tenant, binding.Subject, binding.HostID, binding.ProviderID, binding.ClusterScope, binding.NodeUID).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("revoked grant returned rows=%d err=%v", count, err)
 	}
-	_ = repo // fixture uses the authoritative repository for registration
 }
