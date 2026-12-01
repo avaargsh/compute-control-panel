@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"strings"
@@ -13,8 +14,8 @@ import (
 )
 
 // TestKindHostLivenessPostgres is disposable L2 acceptance, not GPU evidence.
-// Only the test fixture uses administrative database credentials; the host
-// writes use the existing restricted writer and Lease reads use real RBAC.
+// Only setup and revocation use administrative database credentials. The
+// host writes, Observer reads and Kubernetes Lease reads use separate identities.
 func TestKindHostLivenessPostgres(t *testing.T) {
 	if os.Getenv("CCP_KIND_HOST_LIVENESS_SMOKE") != "1" {
 		t.Skip("requires the disposable joint PostgreSQL/kind workflow")
@@ -87,8 +88,34 @@ func TestKindHostLivenessPostgres(t *testing.T) {
 		return r
 	}
 	reader := makeReader(required("CCP_KIND_LEASE_TOKEN_FILE"))
+	openObserver := func() *sql.DB {
+		t.Helper()
+		db, err := sql.Open("pgx", required("CCP_KIND_OBSERVER_DSN"))
+		if err != nil {
+			t.Fatal("open disposable Observer login failed")
+		}
+		t.Cleanup(func() { _ = db.Close() })
+		var sessionUser, currentUser string
+		if err := db.QueryRowContext(ctx, "SELECT session_user, current_user").Scan(&sessionUser, &currentUser); err != nil ||
+			sessionUser != "ccp_host_observer" || currentUser != sessionUser {
+			t.Fatal("expected independent Observer database login")
+		}
+		for _, statement := range []string{
+			"SELECT session_id FROM public.compute_host_sessions",
+			"SELECT digest FROM public.compute_host_session_heartbeats",
+			"SELECT subject FROM public.compute_host_identity_subject_grants",
+			"DELETE FROM public.compute_host_session_heartbeats WHERE false",
+			"SELECT * FROM public.compute_host_session_start_authenticated('forbidden',0,'forbidden',30)",
+		} {
+			if _, err := db.ExecContext(ctx, statement); hostSessionSQLState(err) != "42501" {
+				t.Fatalf("Observer login unexpectedly permitted %q: %v", statement, err)
+			}
+		}
+		return db
+	}
+	observer := openObserver()
 	observe := func(reader boundNodeLeaseReader) (hostidentity.HostLiveness, error) {
-		return repo.observeHostLiveness(ctx, tenant, binding, "project-kind", nodeName, reader, time.Minute, time.Minute, 10*time.Second)
+		return observeRestrictedHostLiveness(ctx, observer, tenant, binding, "project-kind", nodeName, reader, time.Minute, time.Minute, 10*time.Second)
 	}
 	// The real kubelet renews its Lease; a concurrent renewal can legitimately
 	// invalidate one double-read. Retry only uncorroborated snapshots, bounded.
@@ -109,6 +136,17 @@ func TestKindHostLivenessPostgres(t *testing.T) {
 	}
 	if !live.Corroborated || live.ExpiresAt.IsZero() {
 		t.Fatalf("real joint L2 evidence not corroborated: %+v", live)
+	}
+	if err := observer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	observer = openObserver()
+	reloaded, err := readRestrictedHostHeartbeat(ctx, observer, tenant, binding, time.Minute)
+	if err != nil || reloaded.Epoch != session.Epoch || reloaded.Sequence != 1 || reloaded.Freshness.State != hostidentity.HeartbeatFresh {
+		t.Fatalf("independent Observer reconnect lost durable receipt: %+v err=%v", reloaded, err)
+	}
+	if got, err := readRestrictedHostHeartbeat(ctx, observer, tenant+"-foreign", binding, time.Minute); !errors.Is(err, ErrHostSessionUnauthorized) || got != (hostHeartbeatObservation{}) {
+		t.Fatalf("foreign tenant read: %+v err=%v", got, err)
 	}
 	denied := makeReader(required("CCP_KIND_DENIED_TOKEN_FILE"))
 	if got, err := observe(denied); !errors.Is(err, kubeinventory.ErrForbidden) || got.Corroborated || !got.ExpiresAt.IsZero() {
@@ -135,5 +173,12 @@ func TestKindHostLivenessPostgres(t *testing.T) {
 	if got, err := observe(revoking); !revoked || !errors.Is(err, ErrHostSessionUnauthorized) || got.Corroborated || !got.ExpiresAt.IsZero() {
 		t.Fatalf("revocation did not fence joint evidence: revoked=%t result=%+v err=%v", revoked, got, err)
 	}
-	t.Log("verified real PostgreSQL + UID-bound Kubernetes Lease L2; no physical GPU evidence")
+		if err := observer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	observer = openObserver()
+	if got, err := readRestrictedHostHeartbeat(ctx, observer, tenant, binding, time.Minute); !errors.Is(err, ErrHostSessionUnauthorized) || got != (hostHeartbeatObservation{}) {
+		t.Fatalf("reconnect accepted revoked subject: %+v err=%v", got, err)
+	}
+	t.Log("verified independent execute-only PostgreSQL Observer login + UID-bound Kubernetes Lease L2; no physical GPU evidence")
 }
