@@ -95,6 +95,25 @@ printf 'source_sha=%s\n' "$(git rev-parse HEAD)"
 kubectl version --client
 kubectl get nodes -o wide
 
+# Test the real kubelet before installing workload controllers. The static
+# binary runs inside the newly created node, not on the runner host socket.
+podresources_node="$(kind get nodes --name "$name")"
+[[ "$podresources_node" == "$name-control-plane" ]] || {
+  echo "expected one disposable Kind control-plane node for PodResources" >&2; exit 1
+}
+kubectl --request-timeout=130s -n kube-system wait pod -l k8s-app=kube-proxy \
+  --for=condition=Ready --timeout=120s
+podresources_pod="$(kubectl --request-timeout=15s -n kube-system get pod -l k8s-app=kube-proxy \
+  -o jsonpath='{.items[0].metadata.name}')"
+[[ -n "$podresources_pod" ]] || { echo "missing known kube-proxy Pod" >&2; exit 1; }
+CGO_ENABLED=0 GOOS=linux go test -c -o "$dir/podresources.test" ./internal/gpuobservation
+docker cp "$dir/podresources.test" "$podresources_node:/tmp/ccp-podresources.test"
+docker exec --env CCP_TEST_DISPOSABLE_KUBELET_PODRESOURCES=1 \
+  --env "CCP_TEST_PODRESOURCES_EXPECT_POD=$podresources_pod" "$podresources_node" \
+  /tmp/ccp-podresources.test -test.v -test.timeout=20s -test.run '^TestLiveKubeletPodResourcesV1$' \
+  | tee "$dir/podresources.log"
+grep -Eq '^--- PASS: TestLiveKubeletPodResourcesV1 ' "$dir/podresources.log"
+
 kueue_release="v0.19.6"
 curl -fLSs --retry 3 --retry-delay 2 -o "$dir/kueue.yaml" \
   "https://github.com/kubernetes-sigs/kueue/releases/download/$kueue_release/manifests.yaml"

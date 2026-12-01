@@ -24,6 +24,7 @@ on:
       - 'internal/provider/dra_*.go'
       - 'internal/provider/pd_*.go'
       - 'internal/pdstaging/**'
+      - 'internal/gpuobservation/**'
       - 'internal/store/postgres/pd_*.go'
       - 'cmd/pd-jobset-provider-smoke/**'
   workflow_dispatch:

@@ -218,3 +218,24 @@ func TestPodResourcesGRPCPreCanceled(t *testing.T) {
 		t.Fatalf("response=%+v err=%v", got, err)
 	}
 }
+
+func TestPodResourcesListErrorPreservesStatusBeforeContextTimer(t *testing.T) {
+	ctx := context.Background() // The gRPC status can arrive before ctx.Err() changes.
+	for _, tt := range []struct {
+		code  codes.Code
+		cause error
+	}{
+		{codes.DeadlineExceeded, context.DeadlineExceeded},
+		{codes.Canceled, context.Canceled},
+		{codes.Unavailable, nil},
+		{codes.ResourceExhausted, nil},
+	} {
+		err := podResourcesListError(ctx, status.Error(tt.code, "gRPC transport result"))
+		if status.Code(err) != tt.code {
+			t.Fatalf("status %v converted to %v", tt.code, err)
+		}
+		if tt.cause != nil && !errors.Is(err, tt.cause) {
+			t.Fatalf("status %v does not preserve %v: %v", tt.code, tt.cause, err)
+		}
+	}
+}

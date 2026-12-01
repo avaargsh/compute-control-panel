@@ -61,19 +61,32 @@ func (r *PodResourcesGRPCReader) List(ctx context.Context) (*PodResourcesRespons
 	defer conn.Close()
 
 	wire, err := podresourcesv1.NewPodResourcesListerClient(conn).List(ctx, &podresourcesv1.ListPodResourcesRequest{})
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	if err != nil {
-		// Preserve gRPC codes (including Unavailable and ResourceExhausted) so
-		// callers can distinguish transport failures from invalid observations.
-		return nil, fmt.Errorf("PodResources v1 List: %w", err)
+	if err := podResourcesListError(ctx, err); err != nil {
+		return nil, err
 	}
 	out, err := projectPodResourcesV1(wire)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	return out, err
+}
+
+func podResourcesListError(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err == nil {
+		return nil
+	}
+	// The server/transport can report cancellation before the local timer
+	// updates ctx.Err(). Retain both the gRPC status and the Go context cause.
+	switch status.Code(err) {
+	case codes.DeadlineExceeded:
+		err = errors.Join(err, context.DeadlineExceeded)
+	case codes.Canceled:
+		err = errors.Join(err, context.Canceled)
+	}
+	return fmt.Errorf("PodResources v1 List: %w", err)
 }
 
 func projectPodResourcesV1(wire *podresourcesv1.ListPodResourcesResponse) (*PodResourcesResponse, error) {

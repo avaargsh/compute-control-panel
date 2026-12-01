@@ -55,3 +55,10 @@ than a single mounted socket inode so that restarts remain observable. The
 dialer also requires a positive peer PID; if Linux hides the kubelet PID from
 the caller's nested PID namespace, the connection is rejected. No production
 process, privileged mount, or namespace change is introduced here.
+
+The existing disposable Kubernetes 1.34 Kind smoke runs
+`TestLiveKubeletPodResourcesV1` inside the newly created node, reading the actual
+kubelet socket. It checks that the response contains the known Ready
+`kube-system` kube-proxy Pod and its container; it fails if the test is skipped.
+No GPU, device-plugin assignment, DRA allocation, or Node UID binding is
+established by that CPU-only kubelet check.
