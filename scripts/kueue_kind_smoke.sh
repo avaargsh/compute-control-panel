@@ -107,11 +107,17 @@ podresources_pod="$(kubectl --request-timeout=15s -n kube-system get pod -l k8s-
   -o jsonpath='{.items[0].metadata.name}')"
 [[ -n "$podresources_pod" ]] || { echo "missing known kube-proxy Pod" >&2; exit 1; }
 CGO_ENABLED=0 GOOS=linux go test -c -o "$dir/podresources.test" ./internal/gpuobservation
-docker cp "$dir/podresources.test" "$podresources_node:/tmp/ccp-podresources.test"
-docker exec --env CCP_TEST_DISPOSABLE_KUBELET_PODRESOURCES=1 \
+# Stage through exec so daemon-side archive copying cannot land underneath
+# the running node's tmpfs mount. Use a private file on an executable path.
+docker exec -i --env CCP_TEST_DISPOSABLE_KUBELET_PODRESOURCES=1 \
   --env "CCP_TEST_PODRESOURCES_EXPECT_POD=$podresources_pod" "$podresources_node" \
-  /tmp/ccp-podresources.test -test.v -test.timeout=20s -test.run '^TestLiveKubeletPodResourcesV1$' \
-  | tee "$dir/podresources.log"
+  /bin/sh -eu -c '
+    probe="$(mktemp /usr/local/bin/ccp-podresources.XXXXXX)"
+    trap '\''rm -f "$probe"'\'' EXIT
+    cat >"$probe"
+    chmod 0700 "$probe"
+    "$probe" -test.v -test.timeout=20s -test.run "^TestLiveKubeletPodResourcesV1$"
+  ' <"$dir/podresources.test" | tee "$dir/podresources.log"
 grep -Eq '^--- PASS: TestLiveKubeletPodResourcesV1 ' "$dir/podresources.log"
 
 kueue_release="v0.19.6"
