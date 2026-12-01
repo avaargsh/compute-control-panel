@@ -18,3 +18,10 @@ ProposeFromSources accepts no caller-set Attested input: VerifyTopology derives 
 - Implement/authenticate native physical GPU/driver/Kubelet inventory + complete claim and reservation collection, independent probe/measurement and immutable artifact retrieval, ensure source revisions are authoritative and never recycled.
 - Treat device availability as advisory until Kueue admission and exact K8s/DRA/Provider placement/prepare/release evidence; actual link saturation and physical GPU acceptance need an authorized hardware environment.
 - No workload autoacceptance, scaling actuator, custom scheduler or finance posting in this candidate.
+
+
+## Reusable signed inventory verification
+
+`pd.VerifyInventory` verifies the same v1 signed InventoryClaim independently of fabric measurements, preserving the signing domain, canonical payload, source policy, completeness, sorted physical UID uniqueness, DRA tuple uniqueness, whole-device and artifact-digest checks. Its VerifiedInventory receipt has private fields, a defensive copy of device identities, exact source metadata, original inventory content digest, and an exclusive earliest evidence deadline. It is not a new device registry or a physical-health attestation. The PD verifier consumes the same validated inventory and still independently verifies the fabric signature, exact inventory digest and revisions, island coverage, measured-window budget and original topology provenance. No independent fabric policy is waived for PD.
+
+Future generic GPU capacity views must join this declaration with independently authorized host-liveness evidence and trusted current Provider/pool revisions. Source policy, raw artifact retrieval, alias reconciliation across device-plugin/DRA, source registration and real GPU acceptance are separate requirements. This candidate does not mount a collector, reserve capacity, release devices, or finalize costs.
