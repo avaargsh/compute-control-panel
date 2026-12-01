@@ -30,8 +30,21 @@ The second command prints the source revision supplied at build time. This
 label is useful for troubleshooting, but does not identify a running container
 or independently verify where the image came from. For a source archive, or a checkout with local
 changes, omit the build argument; the label then reports `unknown`.
-`make build` sets CLI build fields separately. This image label does not set
-those fields.
+The same build argument sets the embedded commit of all four user-facing CLI
+binaries (`ccp-demo`, `compute-control-panel`, `migrate`, `kueue-observe`).
+It must be `unknown` or a 40-character lowercase hexadecimal commit SHA.
+The container version is the supplied revision (or `dev` when unknown); the
+build date is UTC and honors `SOURCE_DATE_EPOCH`, using the same date helper as
+`make build`. This does not establish a signed provenance claim. Verify the
+running image's CLI identity without network access:
+
+```bash
+docker run --rm --network none ccp-demo:local --version
+```
+
+CI uses `SOURCE_DATE_EPOCH=0` to assert exact metadata on each executable.
+The label and embedded revision agree, but a caller can still supply a revision
+that does not correspond to the build context; use a clean verified checkout.
 
 The builder is the official `golang:1.27.4-bookworm` image, the Go version pinned by GitHub Go validation, with `CGO_ENABLED=0` and `GOTOOLCHAIN=local`. `go.mod` requires Go 1.27.0 or newer. The runtime image is `gcr.io/distroless/static-debian12:nonroot` and runs as uid 65532. The build does not push an image to a registry.
 
