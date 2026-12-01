@@ -145,6 +145,33 @@ jobs:
           grep -F 'pool_grant_go_reader=PASS postgres=real schema=rolled_back production_grant=false' "$log"
           grep -Eq '^--- PASS: TestPoolGrantCandidateReaderPostgres ' "$log"
           if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
+      - name: Require real mTLS Pool HTTP and independent PostgreSQL logins
+        shell: bash
+        env:
+          PGPASSWORD: compute-ci
+          CCP_POOL_HTTP_CI_DSN: postgres://postgres:compute-ci@127.0.0.1:5432/ccp_pool_http_ci?sslmode=disable
+        run: |
+          set -euo pipefail
+          createdb --host=127.0.0.1 --username=postgres ccp_pool_http_ci
+          log="$(mktemp)"
+          cleanup() {
+            rm -f "$log"
+            dropdb --host=127.0.0.1 --username=postgres --force ccp_pool_http_ci
+            psql --host=127.0.0.1 --username=postgres --dbname=postgres --set=ON_ERROR_STOP=1 --command="DROP ROLE IF EXISTS ccp_pool_http_identity_ci, ccp_pool_http_reader_ci, ccp_pool_grant_reader, ccp_pool_grant_owner"
+          }
+          trap cleanup EXIT
+          psql --host=127.0.0.1 --username=postgres --dbname=ccp_pool_http_ci --set=ON_ERROR_STOP=1 --single-transaction \
+            --file=migrations/0004_workload_service_identity_directory.sql --file=migrations/0005_provider_registry_drain.sql \
+            --file=migrations/candidates/versioned_compute_resources.sql --file=migrations/candidates/compute_pool_read_grants.sql \
+            --file=migrations/tests/fixtures/versioned_pool_grant_seed.sql \
+            --command="CREATE ROLE ccp_pool_http_identity_ci LOGIN PASSWORD 'pool-http-ci-only' NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS" \
+            --command="CREATE ROLE ccp_pool_http_reader_ci LOGIN PASSWORD 'pool-http-ci-only' NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS" \
+            --command="GRANT USAGE ON SCHEMA public TO ccp_pool_http_identity_ci; GRANT SELECT ON public.compute_service_identities,public.compute_service_project_grants TO ccp_pool_http_identity_ci" \
+            --command="GRANT ccp_pool_grant_reader TO ccp_pool_http_reader_ci WITH INHERIT TRUE, SET FALSE"
+          go test -race -count=1 -v -run '^TestComputePoolRestrictedLoginPostgres$' ./internal/httpapi | tee "$log"
+          grep -F 'pool_http_restricted_login=PASS mtls=real postgres=real gpu_inventory=fixture host_coverage=none physical_capacity=false' "$log"
+          grep -Eq '^--- PASS: TestComputePoolRestrictedLoginPostgres ' "$log"
+          if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
       - name: Static analysis
         run: go vet ./...
       - name: Race-enabled tests

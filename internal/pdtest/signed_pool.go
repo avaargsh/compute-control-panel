@@ -16,7 +16,14 @@ import (
 // It does not grant access to a real provider or attest physical GPUs.
 func SignedPool(t testing.TB, now time.Time, binding pd.InventoryPoolBinding, nodeUID string) (pd.InventoryPoolAuthority, pd.InventoryPoolEvidence) {
 	t.Helper()
-	if !binding.Valid() || nodeUID == "" {
+	return SignedPoolAtRevision(t, now, pd.InventoryRevisionFence{Scope: binding.Scope, ProviderID: binding.ProviderID, ClusterUID: binding.ClusterUID, PoolRevision: 1, TopologyRevision: 1}, nodeUID)
+}
+
+// SignedPoolAtRevision signs the same synthetic fixture at an explicit revision.
+func SignedPoolAtRevision(t testing.TB, now time.Time, fence pd.InventoryRevisionFence, nodeUID string) (pd.InventoryPoolAuthority, pd.InventoryPoolEvidence) {
+	t.Helper()
+	binding := pd.InventoryPoolBinding{Scope: fence.Scope, ProviderID: fence.ProviderID, ClusterUID: fence.ClusterUID}
+	if !binding.Valid() || nodeUID == "" || fence.PoolRevision == 0 || fence.TopologyRevision == 0 {
 		t.Fatal("invalid signed pool fixture binding")
 	}
 	makeSource := func(name string) (pd.SourceMeta, pd.SourcePolicy, ed25519.PrivateKey) {
@@ -26,7 +33,7 @@ func SignedPool(t testing.TB, now time.Time, binding pd.InventoryPoolBinding, no
 		}
 		meta := pd.SourceMeta{
 			Scope: binding.Scope, ProviderID: binding.ProviderID, ClusterUID: binding.ClusterUID,
-			KeyID: name + "-key", AdapterID: name + "-adapter", PoolRevision: 1, TopologyRevision: 1,
+			KeyID: name + "-key", AdapterID: name + "-adapter", PoolRevision: fence.PoolRevision, TopologyRevision: fence.TopologyRevision,
 			ObservedAtMillis: now.UnixMilli(),
 		}
 		policy := pd.SourcePolicy{
@@ -77,7 +84,7 @@ func SignedPool(t testing.TB, now time.Time, binding pd.InventoryPoolBinding, no
 		t.Fatal(err)
 	}
 	authority := pd.InventoryPoolAuthority{
-		Fence:    pd.InventoryRevisionFence{Scope: binding.Scope, ProviderID: binding.ProviderID, ClusterUID: binding.ClusterUID, PoolRevision: 1, TopologyRevision: 1},
+		Fence:    fence,
 		Policies: pd.InventoryPoolPolicies{Inventory: ip, Aliases: ap, Health: hp, Occupancy: op},
 		Revision: "grant-a", ProviderVersion: 1, Registered: true, ObservedAt: now,
 	}
