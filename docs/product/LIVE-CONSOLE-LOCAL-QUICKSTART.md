@@ -148,7 +148,54 @@ expect_status 401 -b "$work/cookies" "$origin/api/v1/observations"
 
 Do not log or share the session JSON, logout header file, login JSON, cookie jar or any private key.
 
-## 5. Repeatable test checks and cleanup
+## 5. Optional: check GPU references on the same Linux node
+
+The route is absent by default. Enable it only on the node being observed, with
+an administrator-approved local kubelet PodResources socket and protected parent
+directories. The current preview expects a root-owned kubelet socket peer. Do
+not expose the socket over the network or loosen its permissions to make a check
+pass.
+
+Provision a **separate** short-lived read-only ServiceAccount credential. Give
+it `get` on exactly the pinned Node (a ClusterRole using `resourceNames`), and
+`list` on Pods only in the one bound namespace (a Role there). Do not reuse the
+inventory token or copy it into a second file. Do not grant write, cluster-wide
+Pod listing, or node access beyond the pinned Node. Obtain the Node UID from the
+administrator-approved cluster context before startup, and recheck it after node
+replacement.
+
+Append these arguments to the launch command in section 3. Set the variables
+from the intended deployment; `GPU_REFERENCE_RESOURCE` must also be in
+`-gpu-resources`.
+
+```bash
+-gpu-reference-enable \
+-gpu-reference-node "$GPU_REFERENCE_NODE" \
+-gpu-reference-node-uid "$GPU_REFERENCE_NODE_UID" \
+-gpu-reference-namespace "$GPU_REFERENCE_NAMESPACE" \
+-gpu-reference-resource "$GPU_REFERENCE_RESOURCE" \
+-gpu-reference-token-file "$GPU_REFERENCE_TOKEN_FILE" \
+-gpu-reference-socket /var/lib/kubelet/pod-resources/kubelet.sock
+```
+
+With references disabled, expect HTTP 404 at `/api/v1/gpu-references`. With
+references enabled, use the same verified Console TLS origin and session from
+section 4: expect 401 before sign-in, then request the route using the session's
+cookie jar before logging out.
+
+```bash
+curl -fsS --cacert "$work/console.crt" -b "$work/cookies" \
+  "$origin/api/v1/gpu-references"
+```
+
+A successful response reports a state and only includes reference counts when
+the evidence matches. An unreachable or denied source fails closed (502); an
+empty or uncertain result does not prove a device free. After logout, replaying
+the old cookie must return 401 while the route is enabled. This is a read-only
+reference view: it cannot grant capacity, schedule workloads or prove physical
+GPU readiness.
+
+## 6. Repeatable test checks and cleanup
 
 ```bash
 go test -count=1 ./cmd/ccp-console ./internal/consoleauth ./internal/kubeinventory
