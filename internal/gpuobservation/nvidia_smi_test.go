@@ -22,18 +22,18 @@ func TestParseNvidiaSMI(t *testing.T) {
 
 func TestParseNvidiaSMIRejectsUnprovenInput(t *testing.T) {
 	for name, raw := range map[string]string{
-		"empty": "",
-		"no devices": "No devices were found",
-		"duplicate": gpuA + ", 81920, 0\n" + gpuA + ", 81920, 1",
+		"empty":          "",
+		"no devices":     "No devices were found",
+		"duplicate":      gpuA + ", 81920, 0\n" + gpuA + ", 81920, 1",
 		"case duplicate": gpuA + ", 81920, 0\nGPU-" + strings.ToUpper(gpuA[4:]) + ", 81920, 1",
-		"MIG identity": "MIG-12345678-1234-1234-1234-123456789abc, 81920, 0",
-		"unsupported": gpuA + ", [N/A], 0",
-		"zero total": gpuA + ", 0, 0",
-		"negative": gpuA + ", 81920, -1",
-		"excess used": gpuA + ", 10, 11",
+		"MIG identity":   "MIG-12345678-1234-1234-1234-123456789abc, 81920, 0",
+		"unsupported":    gpuA + ", [N/A], 0",
+		"zero total":     gpuA + ", 0, 0",
+		"negative":       gpuA + ", 81920, -1",
+		"excess used":    gpuA + ", 10, 11",
 		"partial result": gpuA + ", 81920, 0\ninvalid",
-		"extra field": gpuA + ", 81920, 0, 1",
-		"oversized": strings.Repeat("x", maxOutputBytes+1),
+		"extra field":    gpuA + ", 81920, 0, 1",
+		"oversized":      strings.Repeat("x", maxOutputBytes+1),
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, err := parseNvidiaSMI([]byte(raw))
