@@ -163,6 +163,7 @@ jobs:
           psql --host=127.0.0.1 --username=postgres --dbname=ccp_pool_http_ci --set=ON_ERROR_STOP=1 --single-transaction \
             --file=migrations/0004_workload_service_identity_directory.sql --file=migrations/0005_provider_registry_drain.sql \
             --file=migrations/candidates/versioned_compute_resources.sql --file=migrations/candidates/compute_pool_read_grants.sql \
+            --file=migrations/candidates/compute_pool_source_policies.sql \
             --file=migrations/tests/fixtures/versioned_pool_grant_seed.sql \
             --command="CREATE ROLE ccp_pool_http_identity_ci LOGIN PASSWORD 'pool-http-ci-only' NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS" \
             --command="CREATE ROLE ccp_pool_http_reader_ci LOGIN PASSWORD 'pool-http-ci-only' NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS" \
@@ -170,6 +171,7 @@ jobs:
             --command="GRANT ccp_pool_grant_reader TO ccp_pool_http_reader_ci WITH INHERIT TRUE, SET FALSE"
           go test -race -count=1 -v -run '^TestComputePoolRestrictedLoginPostgres$' ./internal/httpapi | tee "$log"
           grep -F 'pool_http_restricted_login=PASS mtls=real postgres=real gpu_inventory=fixture host_coverage=none physical_capacity=false' "$log"
+          grep -F 'pool_source_authority=PASS postgres=real missing=denied overlap=denied revocation=denied gpu_inventory=fixture' "$log"
           grep -Eq '^--- PASS: TestComputePoolRestrictedLoginPostgres ' "$log"
           if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
       - name: Static analysis

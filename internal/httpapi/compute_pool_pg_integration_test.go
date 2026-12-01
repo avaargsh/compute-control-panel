@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"crypto/ed25519"
 	"database/sql"
 	"io"
 	"net/http"
@@ -19,7 +20,7 @@ import (
 
 // TestComputePoolRestrictedLoginPostgres uses real mTLS, the existing identity
 // directory, independent restricted database logins and the real HTTP handler.
-// The signed GPU evidence and source policy are synthetic; no host coverage
+// Signed GPU evidence is synthetic, while signer policy is read from PostgreSQL; no host coverage
 // or physical capacity is asserted. The candidate is not deployed.
 func TestComputePoolRestrictedLoginPostgres(t *testing.T) {
 	dsn := os.Getenv("CCP_POOL_HTTP_CI_DSN")
@@ -65,6 +66,8 @@ func TestComputePoolRestrictedLoginPostgres(t *testing.T) {
 	for _, statement := range []string{
 		"SELECT * FROM public.compute_pool_read_grants",
 		"SELECT * FROM public.compute_service_identities",
+		"SELECT * FROM public.compute_pool_source_keys",
+		"INSERT INTO public.compute_pool_source_revocations DEFAULT VALUES",
 		"UPDATE public.compute_pool_read_grants SET revoked_at=clock_timestamp() WHERE false",
 		"TRUNCATE public.compute_pool_provider_revision_routes",
 		"SET ROLE ccp_pool_grant_owner",
@@ -93,17 +96,12 @@ func TestComputePoolRestrictedLoginPostgres(t *testing.T) {
 	authority, evidence := pdtest.SignedPoolAtRevision(t, time.Now().Add(-time.Second), fence, "node-a")
 	var reads atomic.Int32
 	var revoke atomic.Bool
+	var revokeSigner atomic.Bool
 	h, err := NewComputePoolReadHandler(ComputePoolReadDependencies{
 		Authenticator: auth, Authorizer: reader, Binding: binding, MaxWindow: 10 * time.Second,
 		Resolve: func(ctx context.Context, grant pd.PoolGrantSnapshot) (pd.InventoryPoolHostAuthority, error) {
-			if grant.Fence != fence || grant.GrantID != "grant-http" || grant.Subject != "spiffe://fixture/pool-reader" {
-				return pd.InventoryPoolHostAuthority{}, pd.ErrUnproven
-			}
-			a := authority
-			a.Revision = grant.GrantID
-			a.ProviderVersion = grant.ProviderVersion
-			a.ObservedAt = time.Now().UTC()
-			return pd.InventoryPoolHostAuthority{Authority: a}, nil
+			a, err := reader.ReadPoolSourceAuthority(ctx, grant)
+			return pd.InventoryPoolHostAuthority{Authority: a}, err
 		},
 		ReadEvidence: func(ctx context.Context, f pd.InventoryRevisionFence) (pd.InventoryPoolEvidence, error) {
 			if f != fence {
@@ -112,6 +110,11 @@ func TestComputePoolRestrictedLoginPostgres(t *testing.T) {
 			reads.Add(1)
 			if revoke.Load() {
 				if _, err := admin.ExecContext(ctx, "UPDATE public.compute_pool_read_grants SET revoked_at=clock_timestamp() WHERE grant_id='grant-http'"); err != nil {
+					return pd.InventoryPoolEvidence{}, err
+				}
+			}
+			if revokeSigner.Load() {
+				if _, err := admin.ExecContext(ctx, "INSERT INTO public.compute_pool_source_revocations(signer_id,reason) SELECT signer_id,'fixture-revoke' FROM public.compute_pool_source_keys WHERE source_role='HEALTH' AND key_id<>'overlap-key'"); err != nil {
 					return pd.InventoryPoolEvidence{}, err
 				}
 			}
@@ -151,6 +154,42 @@ func TestComputePoolRestrictedLoginPostgres(t *testing.T) {
 		VALUES('grant-http','spiffe://fixture/pool-reader','tenant-a','project-a',2,'pool-a',2,'pool-grant-fixture','model-a','gpu-a','shape-a','fabric-a',clock_timestamp()-interval '1 minute',clock_timestamp()+interval '1 minute')`); err != nil {
 		t.Fatal(err)
 	}
+	// Active pool grant alone must not authorize keys from the evidence.
+	request(502)
+	if reads.Load() != 0 {
+		t.Fatal("missing signer policy reached evidence source")
+	}
+	for role, policy := range map[string]pd.SourcePolicy{
+		"INVENTORY": authority.Policies.Inventory,
+		"ALIASES":   authority.Policies.Aliases,
+		"HEALTH":    authority.Policies.Health,
+		"OCCUPANCY": authority.Policies.Occupancy,
+	} {
+		if _, err := admin.ExecContext(ctx, `INSERT INTO public.compute_pool_source_keys
+			(tenant_id,project_id,pool_id,provider_id,cluster_uid,pool_revision,topology_revision,model_id,gpu_id,shape_id,fabric_id,source_role,key_id,adapter_id,public_key,valid_from,valid_until,maximum_age_seconds)
+			VALUES('tenant-a','project-a','pool-a','pool-grant-fixture','uid-a',2,1,'model-a','gpu-a','shape-a','fabric-a',$1,$2,$3,$4,$5,$6,60)`,
+			role, policy.KeyID, policy.AdapterID, []byte(policy.PublicKey), policy.ValidFrom, policy.ValidUntil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A second concurrently valid key for a role is ambiguous, not a
+	// fallback or permission to select whichever key the evidence names.
+	pub, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.ExecContext(ctx, `INSERT INTO public.compute_pool_source_keys
+		(tenant_id,project_id,pool_id,provider_id,cluster_uid,pool_revision,topology_revision,model_id,gpu_id,shape_id,fabric_id,source_role,key_id,adapter_id,public_key,valid_from,valid_until,maximum_age_seconds)
+		SELECT tenant_id,project_id,pool_id,provider_id,cluster_uid,pool_revision,topology_revision,model_id,gpu_id,shape_id,fabric_id,source_role,'overlap-key','overlap-adapter',$1,valid_from,valid_until,maximum_age_seconds FROM public.compute_pool_source_keys WHERE source_role='HEALTH'`, []byte(pub)); err != nil {
+		t.Fatal(err)
+	}
+	request(502)
+	if reads.Load() != 0 {
+		t.Fatal("ambiguous signer policy reached evidence source")
+	}
+	if _, err := admin.ExecContext(ctx, "INSERT INTO public.compute_pool_source_revocations(signer_id,reason) SELECT signer_id,'fixture-overlap' FROM public.compute_pool_source_keys WHERE key_id='overlap-key'"); err != nil {
+		t.Fatal(err)
+	}
 	body := request(200)
 	if reads.Load() != 1 || !strings.Contains(body, `"declared_free_without_coverage":1`) || !strings.Contains(body, `"physical_capacity_verified":false`) {
 		t.Fatalf("unexpected advisory result: %s", body)
@@ -164,5 +203,20 @@ func TestComputePoolRestrictedLoginPostgres(t *testing.T) {
 	if reads.Load() != 2 {
 		t.Fatal("revoked grant reached evidence source")
 	}
+	revoke.Store(false)
+	if _, err := admin.ExecContext(ctx, `INSERT INTO public.compute_pool_read_grants(grant_id,subject,tenant_id,project_id,project_revision,pool_id,pool_revision,provider_id,model_id,gpu_id,shape_id,fabric_id,not_before,expires_at)
+		VALUES('grant-http-next','spiffe://fixture/pool-reader','tenant-a','project-a',2,'pool-a',2,'pool-grant-fixture','model-a','gpu-a','shape-a','fabric-a',clock_timestamp()-interval '1 minute',clock_timestamp()+interval '1 minute')`); err != nil {
+		t.Fatal(err)
+	}
+	revokeSigner.Store(true)
+	request(502)
+	if reads.Load() != 3 {
+		t.Fatal("expected signer revocation during evidence read")
+	}
+	request(502)
+	if reads.Load() != 3 {
+		t.Fatal("revoked signer reached evidence source")
+	}
+	t.Log("pool_source_authority=PASS postgres=real missing=denied overlap=denied revocation=denied gpu_inventory=fixture")
 	t.Log("pool_http_restricted_login=PASS mtls=real postgres=real gpu_inventory=fixture host_coverage=none physical_capacity=false")
 }
