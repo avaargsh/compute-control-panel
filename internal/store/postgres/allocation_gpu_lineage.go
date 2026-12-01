@@ -34,7 +34,7 @@ type AllocationGPUCreateLineage struct {
 // AllocationGPUCreatePinReader is the read-only portion of the existing
 // durable Kueue binding store. Production requires its restricted SQL role.
 type AllocationGPUCreatePinReader interface {
-	GetCreatePin(string, provider.Request) (provider.KueueCreatePin, bool, error)
+	GetCreatePinContext(context.Context, string, provider.Request) (provider.KueueCreatePin, bool, error)
 }
 
 func resolveAllocationGPUCreate(s AllocationGPUReadScope, d WorkloadDetails) (AllocationGPUCreateLineage, error) {
@@ -112,7 +112,7 @@ func (r *Repository) ReadAllocationGPUCreateLineage(ctx context.Context, s Alloc
 	if err != nil {
 		return AllocationGPUCreateLineage{}, err
 	}
-	p, ok, err := pins.GetCreatePin(s.Namespace, l.Request)
+	p, ok, err := pins.GetCreatePinContext(ctx, s.Namespace, l.Request)
 	if err != nil || !ok || ctx.Err() != nil || validateAllocationGPUCreatePin(s, l, p) != nil {
 		return AllocationGPUCreateLineage{}, ErrUnprovenAllocationGPU
 	}
@@ -129,8 +129,7 @@ type AllocationScheduledPluginInputs struct {
 // CollectAllocationScheduledPluginInputs reuses the durable lineage and the
 // existing DRA/kubelet collector. The independently authorized query and Node
 // remain operator inputs. No database transaction spans the external reads.
-// The legacy pin reader has its own timeout, so a pin read may outlive ctx;
-// cancellation is checked before returning any result.
+// The pin read inherits the same bounded collection context.
 func (r *Repository) CollectAllocationScheduledPluginInputs(ctx context.Context, s AllocationGPUReadScope, pins AllocationGPUCreatePinReader, reader *provider.KubernetesObservationReader, q provider.DRAMultiSliceQuery, kubelet gpuobservation.PodResourcesReader, maxWindow time.Duration) (AllocationScheduledPluginInputs, error) {
 	if r == nil || pins == nil || reader == nil || kubelet == nil {
 		return AllocationScheduledPluginInputs{}, ErrUnprovenAllocationGPU

@@ -107,14 +107,25 @@ func (s *PostgresKueueJobBindingStore) usable() error {
 // GetCreatePin returns the stored pin. A missing row is false with a nil
 // error. A database error is returned and is not reported as a missing row.
 func (s *PostgresKueueJobBindingStore) GetCreatePin(namespace string, req Request) (KueueCreatePin, bool, error) {
+	return s.GetCreatePinContext(context.Background(), namespace, req)
+}
+
+// GetCreatePinContext inherits the caller deadline and also caps each SQL read.
+func (s *PostgresKueueJobBindingStore) GetCreatePinContext(ctx context.Context, namespace string, req Request) (KueueCreatePin, bool, error) {
 	if err := s.usable(); err != nil || !validKubeName(namespace) {
 		return KueueCreatePin{}, false, ErrInvalidKueueObservation
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), kueueBindingQueryTimeout)
+	if err := ctx.Err(); err != nil {
+		return KueueCreatePin{}, false, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, kueueBindingQueryTimeout)
 	defer cancel()
 	pin, ok, err := queryKueueCreatePin(ctx, s.db, selectKueueCreatePinSQL, namespace, req.TenantID, req.OperationID)
 	if err != nil {
 		return KueueCreatePin{}, false, fmt.Errorf("read kueue create pin: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return KueueCreatePin{}, false, err
 	}
 	return pin, ok, nil
 }
