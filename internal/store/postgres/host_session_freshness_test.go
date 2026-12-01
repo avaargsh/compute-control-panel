@@ -102,11 +102,40 @@ func TestHostSessionFreshnessPostgres(t *testing.T) {
 	if !got.LastRecordedAt.IsZero() {
 		t.Fatal("new epoch borrowed old heartbeat")
 	}
+	h.Epoch, h.SessionID = second.Epoch, second.SessionID
+	if disposition, _, err := writerRepo.RecordAuthenticatedHostHeartbeat(ctx, h); err != nil || disposition != hostidentity.Accept {
+		t.Fatalf("successor heartbeat=%s err=%v", disposition, err)
+	}
+	leaseCalls := 0
+	leaseReader := testBoundLeaseReader(func(ctx context.Context, scope hostidentity.ObservationScope, projects []string, nodeName string, _ time.Duration) (hostidentity.NodeLeaseEvidence, error) {
+		leaseCalls++
+		if scope.TenantID != tenant || scope.HostID != binding.HostID || scope.ProviderID != binding.ProviderID ||
+			scope.ClusterScope != binding.ClusterScope || scope.NodeUID != binding.NodeUID ||
+			len(projects) != 1 || projects[0] != "project-a" || nodeName != "worker-a" {
+			t.Fatalf("unexpected route: %+v projects=%v node=%s", scope, projects, nodeName)
+		}
+		var observed time.Time
+		if err := admin.QueryRowContext(ctx, "SELECT pg_catalog.clock_timestamp()").Scan(&observed); err != nil {
+			return hostidentity.NodeLeaseEvidence{}, err
+		}
+		return hostidentity.NodeLeaseEvidence{
+			Scope: scope, ObservedAt: observed, ExpiresAt: observed.Add(5 * time.Second),
+			NodeResourceVersion: "100", LeaseUID: "test-lease", LeaseResourceVersion: "101", Fresh: true,
+		}, nil
+	})
+	live, err := repo.observeHostLiveness(ctx, tenant, binding, "project-a", "worker-a", leaseReader, time.Minute, time.Minute, 10*time.Second)
+	if err != nil || !live.Corroborated || leaseCalls != 1 {
+		t.Fatalf("joint observation=%+v err=%v lease calls=%d", live, err, leaseCalls)
+	}
 	if _, err := repo.BeginProviderDrain(ctx, binding.ProviderID, 1, "FRESHNESS_TEST"); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := repo.readHostHeartbeatFreshness(ctx, tenant, binding, time.Minute); !errors.Is(err, ErrHostSessionUnauthorized) || got != (hostHeartbeatObservation{}) {
 		t.Fatalf("draining provider returned data: %+v err=%v", got, err)
+	}
+
+	if live, err := repo.observeHostLiveness(ctx, tenant, binding, "project-a", "worker-a", leaseReader, time.Minute, time.Minute, 10*time.Second); !errors.Is(err, ErrHostSessionUnauthorized) || live.Corroborated || leaseCalls != 1 {
+		t.Fatalf("draining host reached lease reader: %+v err=%v calls=%d", live, err, leaseCalls)
 	}
 
 	_, other := hostSessionFixture(t, admin)
@@ -117,4 +146,10 @@ func TestHostSessionFreshnessPostgres(t *testing.T) {
 	if got, err := repo.readHostHeartbeatFreshness(ctx, tenant, other, time.Minute); !errors.Is(err, ErrHostSessionUnauthorized) || got != (hostHeartbeatObservation{}) {
 		t.Fatalf("revoked grant returned data: %+v err=%v", got, err)
 	}
+}
+
+type testBoundLeaseReader func(context.Context, hostidentity.ObservationScope, []string, string, time.Duration) (hostidentity.NodeLeaseEvidence, error)
+
+func (f testBoundLeaseReader) ObserveBoundNodeLease(ctx context.Context, scope hostidentity.ObservationScope, projects []string, nodeName string, age time.Duration) (hostidentity.NodeLeaseEvidence, error) {
+	return f(ctx, scope, projects, nodeName, age)
 }
