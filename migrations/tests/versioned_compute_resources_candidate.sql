@@ -3,6 +3,7 @@
 BEGIN;
 \ir ../candidates/versioned_compute_resources.sql
 
+\ir ../candidates/compute_pool_roles.sql
 \ir ../candidates/compute_pool_read_grants.sql
 \ir fixtures/versioned_pool_grant_seed.sql
 
