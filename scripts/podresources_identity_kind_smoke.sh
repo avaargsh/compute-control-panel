@@ -136,6 +136,10 @@ tar -C "$dir" -cf - "${artifacts[@]}" | docker exec -i \
     "$stage/probe" -test.v -test.timeout=90s -test.run "^$1$"
   ' ccp-identity "$test_pattern" | tee "$dir/probe.log"
 grep -Eq "^--- PASS: $test_name " "$dir/probe.log"
+if [[ $# == 2 ]]; then
+  grep -Fq 'PASS: TestKindScopedPodResourcesIdentity/PinnedNodeNVIDIA ' "$dir/probe.log"
+  grep -Fq 'node_nvidia_observation=PASS node_api=real-kind native_fixture=cpu host_attested=false capacity_authority=false' "$dir/probe.log"
+fi
 if [[ $# == 5 ]]; then
   grep -Fq 'PASS: TestKindScopedPodResourcesDRAIdentity/ScopedNodeReferenceReader ' "$dir/probe.log"
   grep -Eq '^--- PASS: TestKindConsoleGPUReferenceTLS ' "$dir/probe.log"
