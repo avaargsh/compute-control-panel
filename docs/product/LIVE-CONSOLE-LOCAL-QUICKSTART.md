@@ -71,11 +71,16 @@ Obtain a short-lived token using the cluster administrator's approved procedure 
 
 ## 3. Install and start the opt-in HTTPS Console
 
-From the checkout containing this preview, install the separate binary into the private directory from step 1. This does not enable the Console in the default CCP service.
+From the integrated candidate checkout, build the user-facing binaries with the existing Make target and copy only the Live Console binary into the private directory from step 1. This does not enable the Console in the default CCP service. Record the embedded version before starting it.
 
 ```bash
-GOBIN="$work/bin" GOTOOLCHAIN=local go install ./cmd/ccp-console
+make build
+mkdir -p "$work/bin"
+install -m 0700 bin/ccp-console "$work/bin/ccp-console"
+"$work/bin/ccp-console" --version
 ```
+
+Alternatively, install directly with `GOBIN="$work/bin" GOTOOLCHAIN=local go install ./cmd/ccp-console`; that uses Go build metadata without the Make linker overrides.
 
 Replace only the example cluster endpoint and scoped identifiers with actual administrator-approved values:
 
