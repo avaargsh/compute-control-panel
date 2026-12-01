@@ -95,10 +95,11 @@ func TestReadOnlyKubernetesNodesWithGPUResourceQuantities(t *testing.T) {
 		case "NodeGPUResource:worker-a/nvidia.com/gpu":
 			nvidiaGPU = record.Quantity != nil && record.Quantity.Capacity == "4" &&
 				record.Quantity.Allocatable == "3" && view.Status == observation.StatusUnknown &&
-				record.Resource.UID == "" && view.ReasonCode == "NODE_ALLOCATABLE_NOT_FREE_CAPACITY"
+				record.Resource.UID == "" && view.Resource.NodeUID == "node-uid-a" && view.ReasonCode == "NODE_ALLOCATABLE_NOT_FREE_CAPACITY"
 		case "NodeGPUResource:worker-b/huawei.com/Ascend910":
 			ascendGPU = record.Quantity != nil && record.Quantity.ResourceName == "huawei.com/Ascend910" &&
-				record.Quantity.Allocatable == "8" && view.Status == observation.StatusUnknown
+				record.Quantity.Allocatable == "8" && view.Status == observation.StatusUnknown &&
+				view.Resource.NodeUID == "node-uid-b" && view.Resource.UID == ""
 		}
 	}
 	if !(nodeHealthy && nodeFailed && nvidiaGPU && ascendGPU) {

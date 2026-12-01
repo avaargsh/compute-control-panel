@@ -188,6 +188,7 @@ func (r *Reader) ListObservations(ctx context.Context, tenantID string, projects
 				ClusterID: r.clusterID, Kind: "NodeGPUResource",
 				Name:            n.Metadata.Name + "/" + name,
 				ResourceVersion: n.Metadata.ResourceVersion,
+				NodeUID:         n.Metadata.UID,
 				// Node UID is deliberately not mislabeled as physical GPU UID.
 			}
 			gpu.Quantity = &observation.Quantity{ResourceName: name, Capacity: capacity, Allocatable: allocatable}

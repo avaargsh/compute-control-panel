@@ -134,7 +134,7 @@ curl -fsS --cacert "$work/console.crt" -b "$work/cookies" \
   "$origin/api/v1/observations"
 ```
 
-Expect HTTP 200 with `"data_mode":"live"` for an authorized session, and observations restricted to the configured project. Login sets a `__Host-ccp_session` Secure/HttpOnly cookie. An invalid or forbidden Node reader returns an error rather than falling back to synthetic data. Node allocatable is **not** unallocated/free GPU capacity, and there is no physical device UID proof.
+Expect HTTP 200 with `"data_mode":"live"` for an authorized session, and observations restricted to the configured project. Login sets a `__Host-ccp_session` Secure/HttpOnly cookie. An invalid or forbidden Node reader returns an error rather than falling back to synthetic data. For a `NodeGPUResource` observation, `resource.node_uid` identifies the owning Kubernetes Node. Compare the cluster ID and this UID across reads rather than assuming a replacement Node with the same name is the old one. `resource.uid` remains unset for the GPU count: Node allocatable is **not** unallocated/free GPU capacity, and there is no physical device UID proof. Current counts remain `UNKNOWN` for hardware availability; expired observations are `STALE`.
 
 To revoke the session without putting its CSRF token in terminal output or command arguments, pass curl a private header file. Deliberately replay the old cookie to check server-side revocation:
 
