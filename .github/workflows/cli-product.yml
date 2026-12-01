@@ -1,0 +1,51 @@
+name: CLI Product Smoke
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Makefile'
+      - 'cmd/**'
+      - 'internal/**'
+      - 'go.mod'
+      - 'go.sum'
+      - 'scripts/build-date.sh'
+      - 'scripts/cli-product-smoke.sh'
+      - '.github/workflows/cli-product.yml'
+  pull_request:
+    paths:
+      - 'Makefile'
+      - 'cmd/**'
+      - 'internal/**'
+      - 'go.mod'
+      - 'go.sum'
+      - 'scripts/build-date.sh'
+      - 'scripts/cli-product-smoke.sh'
+      - '.github/workflows/cli-product.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e26ba16 # v6
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Verify installed binaries from exact source
+        shell: bash
+        env:
+          EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          GOTOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse --verify HEAD)" = "$EXPECTED_SOURCE_SHA"
+          test "$(go env GOVERSION)" = go1.27.4
+          bash scripts/cli-product-smoke.sh
