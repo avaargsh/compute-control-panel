@@ -12,6 +12,10 @@ from pathlib import Path
 WORKFLOW = Path(__file__).resolve().parents[1] / "workflows" / "kueue-kind-smoke.yml"
 PD_SOURCE_PATHS = (
     "internal/pdstaging/stage.go",
+    "cmd/compute-control-panel/node_nvidia_observation.go",
+    "internal/gpuobservation/node_nvidia_comparison.go",
+    "internal/provider/podresources_identity.go",
+    "internal/provider/podresources_identity_kind_linux_test.go",
     "internal/kubeinventory/reference_reader.go",
     "internal/provider/podresources_identity_dra_kind_linux_test.go",
     "internal/provider/podresources_identity_console_kind_linux_test.go",
@@ -120,6 +124,21 @@ class PDKueueKindSourceCoverageTests(unittest.TestCase):
                 self.assertIn(required, source)
         self.assertLess(source.index('go build -o "$dir/ccp-console"'),
                         source.index('tar -C "$dir" -cf -'))
+
+    def test_installed_node_observer_is_built_invoked_and_required(self):
+        runner = WORKFLOW.parents[2] / "scripts" / "podresources_identity_kind_smoke.sh"
+        source = runner.read_text(encoding="utf-8")
+        for required in (
+            'go build -o "$dir/compute-control-panel" ./cmd/compute-control-panel',
+            "artifacts+=(compute-control-panel)",
+            'CCP_IDENTITY_CONTROL_PLANE="$stage/compute-control-panel"',
+            "PASS: TestKindScopedPodResourcesIdentity/PinnedNodeNVIDIA ",
+            "installed_node_nvidia_observation=PASS node_api=real-kind native_fixture=cpu host_attested=false capacity_authority=false",
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required, source)
+        test = WORKFLOW.parents[2] / "internal" / "provider" / "podresources_identity_kind_linux_test.go"
+        self.assertIn('exec.CommandContext(ctx, binary, "--observe-node-nvidia")', test.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
