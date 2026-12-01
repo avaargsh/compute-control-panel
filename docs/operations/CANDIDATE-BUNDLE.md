@@ -89,6 +89,34 @@ raw host inventory without authorization. This is not a signed Pool evidence
 publisher and cannot grant capacity. The packaged CLI smoke uses CPU-only
 fixtures, not a physical driver.
 
+### Bind the observation to a fixed Kubernetes Node
+
+This optional mode requires a locally trusted deployment on the same physical
+host and an independently recorded Node name and UID, plus a pinned HTTPS
+Kubernetes API origin and CA file. Provision a separate ServiceAccount with
+only core/v1 `get` for the specific Node (`resourceNames`); no list, Pod access
+or mutation is needed. Use trusted regular credential files.
+
+```bash
+export CCP_GPU_API_SERVER=https://kubernetes.example:6443
+export CCP_GPU_API_CA_FILE=/run/secrets/kube-ca.crt
+export CCP_GPU_API_TOKEN_FILE=/run/secrets/ccp-node-reader.token
+export CCP_GPU_NODE_NAME=worker-01
+: "${CCP_GPU_NODE_UID:?set independently verified Node UID}"
+export CCP_GPU_NODE_UID
+# Retain the native helper, SMI and expected UUID configuration above.
+umask 077
+bin/compute-control-panel --observe-node-nvidia > node-observation.json
+```
+
+The command brackets the native comparison with two Node GETs and rejects a
+changed UID, deletion, resourceVersion drift, API denial or collector failure.
+A report records the pinned API Node identity and bracket interval, but has
+`local_host_attested=false`, `signed=false` and `capacity_authority=false`.
+It is not cryptographic evidence that the local device belongs to this Node
+or cluster. Establish that independently; never use this mode remotely with
+another machine's Node identity. No database or HTTP listener is started.
+
 For database setup, use the matching numbered `migrations/` directory and
 the reviewed DBA procedure from that same source revision. PostgreSQL 16+
 and separate restricted roles are required. Neither extracting the archive
