@@ -70,6 +70,23 @@ duplicate device set, mismatched UUID or total memory, skipped test, or
 collector error leaves acceptance unproven. The comparison allows one MiB
 of total-memory rounding; usage can change between the two readings.
 
+For a built or unpacked candidate, the same comparison is also available
+without the Go SDK at runtime (the official native helper is still required).
+With the independently established environment above, run:
+
+```bash
+umask 077
+bin/compute-control-panel --observe-nvidia > observation.json
+```
+
+The command records build identity and both raw snapshots as
+`ccp.nvidia-observation.v1`, only after successful cross-check. It never
+listens, reads Kubernetes/DB credentials or signs the observation. A missing
+configuration or failed comparison exits nonzero with no JSON report.
+Inspect the exit status before using the file: shell redirection may create
+an empty file on failure. Keep it private. A report is not an attestation
+that the executables used the real driver.
+
 A successful comparison establishes matching observed physical UUIDs and
 total memory under the recorded visibility. It is not a signed inventory,
 a device health or FREE classification, a complete MIG inventory, a
