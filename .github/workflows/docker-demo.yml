@@ -26,10 +26,20 @@ jobs:
           set -euo pipefail
           revision="$(git rev-parse --verify HEAD)"
           test "$revision" = "$GITHUB_SHA"
-          docker build --tag ccp-demo:ci --build-arg "CCP_SOURCE_REVISION=$revision" .
+          docker build --tag ccp-demo:ci --build-arg "CCP_SOURCE_REVISION=$revision" --build-arg SOURCE_DATE_EPOCH=0 .
           actual="$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' ccp-demo:ci)"
           test "$actual" = "$revision"
           printf 'Verified image revision: %s\n' "$actual"
+      - name: Verify image and binary build identity agree
+        shell: bash
+        run: |
+          set -euo pipefail
+          revision="$(git rev-parse --verify HEAD)"
+          for binary in ccp-demo compute-control-panel migrate kueue-observe; do
+            actual="$(docker run --rm --network none --entrypoint "/usr/local/bin/$binary" ccp-demo:ci --version)"
+            test "$actual" = "$binary $revision (commit $revision, built 1970-01-01T00:00:00Z)"
+          done
+          printf 'verified_container_cli_revision=%s\n' "$revision"
       - name: Reject a non-loopback listen address
         shell: bash
         run: |
