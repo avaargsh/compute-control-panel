@@ -16,14 +16,14 @@ const computePoolReadPath = "/api/v1/compute-pool"
 // generic observation access. The authority resolver must additionally
 // verify the current Provider, pool grant, source policies and host coverage.
 type ComputePoolReadAuthorizer interface {
-	AuthorizeComputePoolRead(context.Context, WorkloadPrincipal, pd.InventoryPoolBinding) error
+	Read(context.Context, WorkloadPrincipal, pd.InventoryPoolBinding) (pd.PoolGrantSnapshot, error)
 }
 
 type ComputePoolReadDependencies struct {
 	Authenticator WorkloadAuthenticator
 	Authorizer    ComputePoolReadAuthorizer
 	Binding       pd.InventoryPoolBinding
-	Resolve       func(context.Context, pd.InventoryPoolBinding) (pd.InventoryPoolHostAuthority, error)
+	Resolve       func(context.Context, pd.PoolGrantSnapshot) (pd.InventoryPoolHostAuthority, error)
 	ReadEvidence  func(context.Context, pd.InventoryRevisionFence) (pd.InventoryPoolEvidence, error)
 	Now           func() time.Time
 	MaxWindow     time.Duration
@@ -66,34 +66,60 @@ func NewComputePoolReadHandler(d ComputePoolReadDependencies) (http.Handler, err
 			writeWorkloadAPIError(w, 400, "INVALID_QUERY", "Query parameters are not supported")
 			return
 		}
-		authorize := func() (WorkloadPrincipal, bool) {
+		authorize := func() (pd.PoolGrantSnapshot, bool) {
 			p, err := d.Authenticator.Authenticate(r.Context(), r)
 			if err != nil || !validWorkloadPrincipal(p) {
 				writeWorkloadAPIError(w, 401, "UNAUTHENTICATED", "A valid service identity is required")
-				return WorkloadPrincipal{}, false
+				return pd.PoolGrantSnapshot{}, false
 			}
-			if p.TenantID != d.Binding.Scope.Tenant || !projectAllowed(p, d.Binding.Scope.Project) ||
-				d.Authorizer.AuthorizeComputePoolRead(r.Context(), p, d.Binding) != nil {
+			if p.TenantID != d.Binding.Scope.Tenant || !projectAllowed(p, d.Binding.Scope.Project) {
 				writeWorkloadAPIError(w, 403, "COMPUTE_POOL_READ_DENIED", "Compute pool access is denied")
-				return WorkloadPrincipal{}, false
+				return pd.PoolGrantSnapshot{}, false
 			}
-			return p, true
+			grant, err := d.Authorizer.Read(r.Context(), p, d.Binding)
+			if err != nil || !grant.ValidFor(d.Binding) || grant.Subject != p.Subject || grant.Service != p.Service {
+				writeWorkloadAPIError(w, 403, "COMPUTE_POOL_READ_DENIED", "Compute pool access is denied")
+				return pd.PoolGrantSnapshot{}, false
+			}
+			return grant, true
 		}
 		before, ok := authorize()
 		if !ok {
 			return
 		}
-		view, err := pd.ReadInventoryPoolViewWithHosts(r.Context(), d.Binding, d.Resolve, d.ReadEvidence, d.MaxWindow)
+		lastObserved := before.ObservedAt
+		view, err := pd.ReadInventoryPoolViewWithHosts(r.Context(), d.Binding, func(ctx context.Context, binding pd.InventoryPoolBinding) (pd.InventoryPoolHostAuthority, error) {
+			snapshot, err := d.Resolve(ctx, before)
+			a := snapshot.Authority
+			if err != nil || binding != d.Binding || a.Fence != before.Fence ||
+				a.ProviderVersion != before.ProviderVersion || a.ObservedAt.Before(lastObserved) ||
+				!a.ObservedAt.Before(before.ExpiresAt) {
+				return pd.InventoryPoolHostAuthority{}, pd.ErrUnproven
+			}
+			for _, host := range snapshot.Hosts {
+				if host.Route.Host.ClusterScope != before.ClusterScope {
+					return pd.InventoryPoolHostAuthority{}, pd.ErrUnproven
+				}
+			}
+			lastObserved = a.ObservedAt
+			return snapshot, nil
+		}, d.ReadEvidence, d.MaxWindow)
 		after, ok := authorize()
 		if !ok {
 			return
 		}
-		if before.Subject != after.Subject || before.Service != after.Service {
+		if !before.SameGrant(after) || after.ObservedAt.Before(lastObserved) {
 			writeWorkloadAPIError(w, 403, "COMPUTE_POOL_READ_DENIED", "Compute pool access is denied")
 			return
 		}
-		body, valid := projectComputePoolResponse(view, d.Now())
-		if err != nil || r.Context().Err() != nil || !valid {
+		// The returned advisory view may never outlive the authorization used
+		// for its evidence reads, even if every signer/host receipt lasts longer.
+		if before.ExpiresAt.Before(view.Coverage.ExpiresAt) {
+			view.Coverage.ExpiresAt = before.ExpiresAt
+		}
+		now := d.Now()
+		body, valid := projectComputePoolResponse(view, now)
+		if err != nil || r.Context().Err() != nil || now.Before(after.ObservedAt) || !valid {
 			writeWorkloadAPIError(w, 502, "COMPUTE_POOL_SOURCE_FAILED", "The compute pool source cannot be verified")
 			return
 		}

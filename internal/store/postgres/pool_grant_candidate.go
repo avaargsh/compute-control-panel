@@ -12,14 +12,8 @@ import (
 	"github.com/avaargsh/compute-control-panel/internal/identity"
 )
 
-// PoolGrantSnapshot is only the independently authorized database portion of
-// a Pool authority. It cannot verify signed inventory or Host Liveness.
-type PoolGrantSnapshot struct {
-	GrantID, ClusterScope                        string
-	ProjectVersion, PoolVersion, ProviderVersion int64
-	Fence                                        pd.InventoryRevisionFence
-	ObservedAt, ExpiresAt                        time.Time
-}
+// PoolGrantSnapshot aliases the shared query contract.
+type PoolGrantSnapshot = pd.PoolGrantSnapshot
 
 var ErrPoolGrantDenied = errors.New("compute pool grant denied")
 
@@ -80,7 +74,11 @@ func (r *PoolGrantReader) Read(ctx context.Context, principal identity.WorkloadP
 	}
 	got.Fence = pd.InventoryRevisionFence{Scope: binding.Scope, ProviderID: binding.ProviderID, ClusterUID: binding.ClusterUID,
 		PoolRevision: uint64(poolRevision), TopologyRevision: uint64(topologyRevision)}
+	got.Subject, got.Service = principal.Subject, service
 	got.ObservedAt, got.ExpiresAt = got.ObservedAt.UTC(), got.ExpiresAt.UTC()
+	if !got.ValidFor(binding) {
+		return deny()
+	}
 	return got, nil
 }
 
