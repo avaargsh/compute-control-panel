@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'cmd/ccp-demo/**'
+      - 'internal/consoleui/**'
       - 'internal/demoinventory/**'
       - 'internal/observation/**'
       - '.github/workflows/demo-console.yml'
@@ -21,12 +22,12 @@ jobs:
       - name: Check browser JavaScript syntax without npm installs
         run: |
           node --version
-          node --check cmd/ccp-demo/assets/app.js
+          node --check internal/consoleui/assets/app.js
       - name: Run Demo rendering regressions without npm installs
         run: node --test cmd/ccp-demo/app_test.cjs
       - name: Verify permanent synthetic-only Demo banner
         run: |
-          grep -q '模拟数据 · 非真实 GPU 监控' cmd/ccp-demo/assets/index.html
-          grep -q 'payload.data_mode !== "demo"' cmd/ccp-demo/assets/app.js
+          grep -q '模拟数据 · 非真实 GPU 监控' internal/consoleui/assets/index.html
+          grep -Fq 'readObservationSnapshot("demo")' internal/consoleui/assets/app.js
           grep -q 'host != "127.0.0.1"' cmd/ccp-demo/main.go
           grep -q 'No production credentials' cmd/ccp-demo/main.go

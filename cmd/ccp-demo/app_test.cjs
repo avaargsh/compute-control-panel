@@ -4,7 +4,7 @@ const path = require("node:path");
 const { test } = require("node:test");
 const vm = require("node:vm");
 
-const app = fs.readFileSync(path.join(__dirname, "assets/app.js"), "utf8");
+const app = fs.readFileSync(path.join(__dirname, "../../internal/consoleui/assets/app.js"), "utf8");
 
 class Element {
   constructor() {
