@@ -17,3 +17,13 @@ func (r *KubernetesObservationReader) CollectScopedPodResources(ctx context.Cont
 	}
 	return gpuobservation.CollectScopedIdentity(ctx, r.read, reader, nodeName, expectedNodeUID, namespace, maxWindow)
 }
+
+// CollectNodeNVIDIAComparison reuses the same origin-pinned read-only API
+// reader and requires only GET on the named Node. It is not proof that the
+// local executables ran on that Node; establish that deployment binding first.
+func (r *KubernetesObservationReader) CollectNodeNVIDIAComparison(ctx context.Context, nodeName, nodeUID, probe, smi string, expected []string) (gpuobservation.NodeNVIDIAComparison, error) {
+	if r == nil {
+		return gpuobservation.NodeNVIDIAComparison{}, ErrInvalidKueueObservation
+	}
+	return gpuobservation.CollectNodeNVIDIAComparison(ctx, r.read, nodeName, nodeUID, probe, smi, expected)
+}
