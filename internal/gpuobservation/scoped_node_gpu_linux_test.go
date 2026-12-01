@@ -1,0 +1,103 @@
+package gpuobservation
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestCollectScopedNodeGPUObservation(t *testing.T) {
+	const uuid = "GPU-aaaaaaaa-0000-1111-2222-bbbbbbbbbbbb"
+	for _, tc := range []string{"stable", "native mismatch", "node revision drift", "pod replaced", "List failure", "foreign claim"} {
+		t.Run(tc, func(t *testing.T) {
+			dir := t.TempDir()
+			probe, smi := filepath.Join(dir, "nvml"), filepath.Join(dir, "smi")
+			if err := os.WriteFile(probe, []byte("#!/bin/sh\nprintf '"+uuid+",8589934592,1048576,42,0\\n'\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			total := "8192"
+			if tc == "native mismatch" {
+				total = "4096"
+			}
+			if err := os.WriteFile(smi, []byte("#!/bin/sh\nprintf '"+uuid+", "+total+", 17\\n'\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			nodeReads, podReads, lists := 0, 0, 0
+			read := func(_ context.Context, path string, out any) error {
+				var body string
+				switch {
+				case path == "/api/v1/nodes/node":
+					nodeReads++
+					rv := "n/1"
+					if tc == "node revision drift" && nodeReads == 2 {
+						rv = "n/2"
+					}
+					body = fmt.Sprintf("{\"apiVersion\":\"v1\",\"kind\":\"Node\",\"metadata\":{\"name\":\"node\",\"uid\":\"node-uid\",\"resourceVersion\":%q}}", rv)
+				case strings.HasPrefix(path, "/api/v1/namespaces/ns/pods?"):
+					podReads++
+					uid := "p-uid"
+					if tc == "pod replaced" && podReads == 2 {
+						uid = "new"
+					}
+					body = fmt.Sprintf("{\"apiVersion\":\"v1\",\"kind\":\"PodList\",\"metadata\":{\"resourceVersion\":\"l/1\"},\"items\":[{\"metadata\":{\"namespace\":\"ns\",\"name\":\"p\",\"uid\":%q,\"resourceVersion\":\"p/1\"},\"spec\":{\"nodeName\":\"node\"}}]}", uid)
+				default:
+					t.Fatalf("unexpected read %s", path)
+				}
+				return json.Unmarshal([]byte(body), out)
+			}
+			reader := listFunc(func(context.Context) (*PodResourcesResponse, error) {
+				lists++
+				if nodeReads != 1 || podReads != 1 {
+					t.Fatal("List outside identity bracket")
+				}
+				if tc == "List failure" {
+					return nil, errors.New("unavailable")
+				}
+				claimNS := "ns"
+				if tc == "foreign claim" {
+					claimNS = "foreign"
+				}
+				return &PodResourcesResponse{Pods: []PodResources{
+					{Namespace: "ns", Name: "p", Containers: []ContainerResources{{
+						Name: "worker", Devices: []PluginDeviceGroup{{ResourceName: "nvidia.com/gpu", DeviceIDs: []string{"opaque-device"}}},
+						Claims: []ClaimReference{{Namespace: claimNS, Name: "claim"}},
+					}}},
+					{Namespace: "foreign", Name: "private", Containers: []ContainerResources{{
+						Name: "worker", Devices: []PluginDeviceGroup{{ResourceName: "nvidia.com/gpu", DeviceIDs: []string{"private-device"}}},
+					}}},
+				}}, nil
+			})
+			got, err := CollectScopedNodeGPUObservation(context.Background(), read, reader, ScopedNodeGPUConfig{
+				NodeName: "node", NodeUID: "node-uid", Namespace: "ns",
+				Probe: probe, SMI: smi, ExpectedUUIDs: []string{uuid},
+			})
+			if tc != "stable" {
+				if err == nil || got.NodeName != "" || len(got.Native.NVML.Devices) != 0 || got.References.NodeUID != "" {
+					t.Fatalf("partial or invalid result: %+v %v", got, err)
+				}
+				if tc == "native mismatch" && lists != 0 {
+					t.Fatal("native mismatch reached kubelet")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			refs := got.References
+			if got.NodeName != "node" || refs.NodeUID != "node-uid" || refs.NodeResourceVersion != "n/1" || refs.Namespace != "ns" ||
+				nodeReads != 2 || podReads != 2 || lists != 1 ||
+				len(refs.Pods) != 1 || refs.Pods[0].UID != "p-uid" ||
+				len(refs.Snapshot.PluginAssignments) != 1 || refs.Snapshot.PluginAssignments[0].DeviceID != "opaque-device" ||
+				len(refs.Snapshot.ClaimReferences) != 1 || refs.Snapshot.ClaimReferences[0].ClaimName != "claim" ||
+				len(got.Native.NVML.Devices) != 1 || got.Native.NVML.Devices[0].UUID != uuid ||
+				refs.Snapshot.StartedAt.Before(got.Native.SMI.FinishedAt) {
+				t.Fatal("scoped native/reference projection did not preserve distinct observations")
+			}
+		})
+	}
+}
