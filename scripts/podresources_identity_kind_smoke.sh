@@ -141,7 +141,9 @@ tar -C "$dir" -cf - "${artifacts[@]}" | docker exec -i \
       chmod 0700 "$stage/ccp-console"
       export CCP_IDENTITY_CONSOLE="$stage/ccp-console" CCP_IDENTITY_INVENTORY_TOKEN="$stage/inventory.token"
     fi
-    "$stage/probe" -test.v -test.timeout=90s -test.run "^$1$"
+    # Go test temporary probe scripts must use the private executable staging
+    # directory; Kind may mount /tmp with noexec. Keep the mount unchanged.
+    TMPDIR="$stage" "$stage/probe" -test.v -test.timeout=90s -test.run "^$1$"
   ' ccp-identity "$test_pattern" | tee "$dir/probe.log"
 grep -Eq "^--- PASS: $test_name " "$dir/probe.log"
 if [[ $# == 2 ]]; then
