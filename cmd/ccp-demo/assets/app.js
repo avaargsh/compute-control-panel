@@ -222,19 +222,46 @@ function renderTimed() {
   }
 }
 
+// Shared transport contract; the Demo entry point below always selects demo.
+// A future authenticated Live entry point must opt in explicitly. Never fall
+// back to demo when a live request or its session fence fails.
+async function readObservationSnapshot(mode, fetcher = fetch) {
+  if (mode !== "demo" && mode !== "live") throw new Error("unknown observation mode");
+  const read = async (path) => {
+    const response = await fetcher(path, {
+      cache: "no-store", credentials: "same-origin", redirect: "error",
+      headers: { Accept: "application/json" },
+    });
+    if (!response.ok) throw new Error("observation read failed");
+    return response.json();
+  };
+  const project = async () => {
+    const session = await read("/api/v1/console/session");
+    if (session?.authenticated !== true || typeof session.project_id !== "string" ||
+        !session.project_id || session.project_id.trim() !== session.project_id) {
+      throw new Error("unverified console session");
+    }
+    return session.project_id;
+  };
+  const before = mode === "live" ? await project() : null;
+  const payload = await read("/api/v1/observations");
+  if (payload?.data_mode !== mode || !Array.isArray(payload.items) ||
+      !payload.items.every((item) => item && (mode === "demo"
+        ? item.source === "synthetic/demo"
+        : item.source === "kubernetes/core/v1/node.status" && item.project_id === before))) {
+    throw new Error("unsafe source, mode or scope");
+  }
+  if (mode === "live" && await project() !== before) throw new Error("console scope changed");
+  return payload;
+}
+
 async function refresh() {
   const button = $("refresh");
   button.disabled = true;
   $("connection").textContent = "读取中…";
   $("connection").classList.remove("error");
   try {
-    const response = await fetch("/api/v1/observations", { cache: "no-store", headers: { Accept: "application/json" } });
-    if (!response.ok) throw new Error("read failed");
-    const payload = await response.json();
-    if (payload.data_mode !== "demo" || !Array.isArray(payload.items) ||
-        !payload.items.every((item) => item.source === "synthetic/demo")) {
-      throw new Error("unsafe source/mode");
-    }
+    const payload = await readObservationSnapshot("demo");
     state.items = payload.items;
     state.generatedAt = payload.generated_at;
     state.loaded = true;
