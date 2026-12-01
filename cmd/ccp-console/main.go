@@ -9,6 +9,7 @@ import (
 	"encoding/asn1"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -20,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/avaargsh/compute-control-panel/internal/buildinfo"
 	"github.com/avaargsh/compute-control-panel/internal/consoleauth"
 	"github.com/avaargsh/compute-control-panel/internal/consoleui"
 	"github.com/avaargsh/compute-control-panel/internal/kubeinventory"
@@ -198,6 +200,7 @@ func readAdminVerifier(path string) ([]byte, error) {
 }
 
 func main() {
+	flag.Bool("version", false, "print build identity and exit (standalone flag)")
 	addr := flag.String("addr", consoleHost+":8443", "explicit loopback HTTPS address")
 	cert := flag.String("tls-cert", "", "TLS certificate file")
 	key := flag.String("tls-key", "", "TLS private key file")
@@ -217,6 +220,21 @@ func main() {
 	if flag.NArg() != 0 {
 		slog.Error("console does not accept positional arguments")
 		os.Exit(2)
+	}
+
+	versionSeen := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "version" {
+			versionSeen = true
+		}
+	})
+	if versionSeen {
+		if len(os.Args) != 2 || !buildinfo.VersionRequested(os.Args[1:]) {
+			slog.Error("console version requires a standalone -version or --version")
+			os.Exit(2)
+		}
+		fmt.Println(buildinfo.Line("ccp-console"))
+		return
 	}
 
 	// Secret material is read from files, never command-line passwords.
