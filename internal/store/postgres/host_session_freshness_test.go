@@ -53,7 +53,7 @@ func TestHostSessionFreshnessPostgres(t *testing.T) {
 		t.Fatalf("heartbeat=%s err=%v", disposition, err)
 	}
 	fresh := read(hostidentity.HeartbeatFresh, "", first.Epoch)
-	if !fresh.LastRecordedAt.Equal(recorded) || !fresh.Freshness.ExpiresAt.Equal(first.ExpiresAt) {
+	if fresh.Sequence != h.Sequence || !fresh.LastRecordedAt.Equal(recorded) || !fresh.Freshness.ExpiresAt.Equal(first.ExpiresAt) {
 		t.Fatalf("freshness not bounded by session: %+v", fresh)
 	}
 	disposition, replayed, err := writerRepo.RecordAuthenticatedHostHeartbeat(ctx, h)
@@ -61,7 +61,7 @@ func TestHostSessionFreshnessPostgres(t *testing.T) {
 		t.Fatalf("replay=%s at=%v err=%v", disposition, replayed, err)
 	}
 	again := read(hostidentity.HeartbeatFresh, "", first.Epoch)
-	if !again.LastRecordedAt.Equal(fresh.LastRecordedAt) || !again.Freshness.ExpiresAt.Equal(fresh.Freshness.ExpiresAt) {
+	if again.Sequence != fresh.Sequence || !again.LastRecordedAt.Equal(fresh.LastRecordedAt) || !again.Freshness.ExpiresAt.Equal(fresh.Freshness.ExpiresAt) {
 		t.Fatal("exact replay changed receipt freshness")
 	}
 	for _, scope := range []struct {
@@ -99,7 +99,7 @@ func TestHostSessionFreshnessPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := read(hostidentity.HeartbeatUnknown, "HOST_HEARTBEAT_MISSING", second.Epoch)
-	if !got.LastRecordedAt.IsZero() {
+	if got.Sequence != 0 || !got.LastRecordedAt.IsZero() {
 		t.Fatal("new epoch borrowed old heartbeat")
 	}
 	h.Epoch, h.SessionID = second.Epoch, second.SessionID
@@ -127,6 +127,17 @@ func TestHostSessionFreshnessPostgres(t *testing.T) {
 	if err != nil || !live.Corroborated || leaseCalls != 1 {
 		t.Fatalf("joint observation=%+v err=%v lease calls=%d", live, err, leaseCalls)
 	}
+	changedReader := testBoundLeaseReader(func(ctx context.Context, scope hostidentity.ObservationScope, projects []string, nodeName string, age time.Duration) (hostidentity.NodeLeaseEvidence, error) {
+		h.Sequence++
+		if disposition, _, err := writerRepo.RecordAuthenticatedHostHeartbeat(ctx, h); err != nil || disposition != hostidentity.Accept {
+			t.Fatalf("interleaved heartbeat=%s err=%v", disposition, err)
+		}
+		return leaseReader.ObserveBoundNodeLease(ctx, scope, projects, nodeName, age)
+	})
+	live, err = repo.observeHostLiveness(ctx, tenant, binding, "project-a", "worker-a", changedReader, time.Minute, time.Minute, 10*time.Second)
+	if err != nil || live.Corroborated || live.ReasonCode != "HOST_SESSION_CHANGED_DURING_READ" || !live.ExpiresAt.IsZero() {
+		t.Fatalf("interleaved durable heartbeat accepted: %+v err=%v", live, err)
+	}
 	if _, err := repo.BeginProviderDrain(ctx, binding.ProviderID, 1, "FRESHNESS_TEST"); err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +145,7 @@ func TestHostSessionFreshnessPostgres(t *testing.T) {
 		t.Fatalf("draining provider returned data: %+v err=%v", got, err)
 	}
 
-	if live, err := repo.observeHostLiveness(ctx, tenant, binding, "project-a", "worker-a", leaseReader, time.Minute, time.Minute, 10*time.Second); !errors.Is(err, ErrHostSessionUnauthorized) || live.Corroborated || leaseCalls != 1 {
+	if live, err := repo.observeHostLiveness(ctx, tenant, binding, "project-a", "worker-a", leaseReader, time.Minute, time.Minute, 10*time.Second); !errors.Is(err, ErrHostSessionUnauthorized) || live.Corroborated || leaseCalls != 2 {
 		t.Fatalf("draining host reached lease reader: %+v err=%v calls=%d", live, err, leaseCalls)
 	}
 
