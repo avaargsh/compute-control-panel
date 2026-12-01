@@ -2,8 +2,8 @@ name: Kueue real-controller kind smoke (no GPU readiness claim)
 
 on:
   pull_request:
-    # Keep the scoped identity successor covered before it retargets main.
-    branches: [main, "feat/native-gpu-observation-20261201", "integration/product-stack-20261201"]
+    # Cover all current product-stack bases, including the Pool candidate.
+    branches: [main, "feat/native-gpu-observation-20261201", "integration/product-stack-20261201", "staging/pool-kind-acceptance-20261202"]
     types: [opened, synchronize, reopened, ready_for_review, edited]
   push:
     branches: [main]
@@ -20,6 +20,7 @@ on:
       - 'scripts/kueue_preemption_kind_smoke.sh'
       - 'scripts/kueue_cohort_kind_smoke.sh'
       - 'cmd/kueue-observe/**'
+      - 'cmd/compute-control-panel/**'
       - 'cmd/kueue-provider-smoke/**'
       - 'internal/provider/kueue_*.go'
       - 'internal/provider/dra_*.go'
@@ -27,6 +28,7 @@ on:
       - 'internal/pdstaging/**'
       - 'internal/gpuobservation/**'
       - 'internal/kubeinventory/reference_reader*.go'
+      - 'internal/provider/podresources_identity.go'
       - 'internal/provider/podresources_identity_*.go'
       - 'internal/consoleauth/**'
       - 'cmd/ccp-console/**'
