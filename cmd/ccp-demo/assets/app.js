@@ -235,23 +235,32 @@ async function readObservationSnapshot(mode, fetcher = fetch) {
     if (!response.ok) throw new Error("observation read failed");
     return response.json();
   };
-  const project = async () => {
+  const sessionFence = async () => {
     const session = await read("/api/v1/console/session");
     if (session?.authenticated !== true || typeof session.project_id !== "string" ||
-        !session.project_id || session.project_id.trim() !== session.project_id) {
+        !session.project_id || session.project_id.trim() !== session.project_id ||
+        typeof session.csrf_token !== "string" || !session.csrf_token ||
+        session.csrf_token.trim() !== session.csrf_token) {
       throw new Error("unverified console session");
     }
-    return session.project_id;
+    // The existing CSRF value is unique per session. Keep it in this call only;
+    // it is not returned in the observation payload or persisted in the UI.
+    return { project: session.project_id, token: session.csrf_token };
   };
-  const before = mode === "live" ? await project() : null;
+  const before = mode === "live" ? await sessionFence() : null;
   const payload = await read("/api/v1/observations");
   if (payload?.data_mode !== mode || !Array.isArray(payload.items) ||
       !payload.items.every((item) => item && (mode === "demo"
         ? item.source === "synthetic/demo"
-        : item.source === "kubernetes/core/v1/node.status" && item.project_id === before))) {
+        : item.source === "kubernetes/core/v1/node.status" && item.project_id === before.project))) {
     throw new Error("unsafe source, mode or scope");
   }
-  if (mode === "live" && await project() !== before) throw new Error("console scope changed");
+  if (mode === "live") {
+    const after = await sessionFence();
+    if (after.project !== before.project || after.token !== before.token) {
+      throw new Error("console session or scope changed");
+    }
+  }
   return payload;
 }
 

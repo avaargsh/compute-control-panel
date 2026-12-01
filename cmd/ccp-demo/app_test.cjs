@@ -205,274 +205,44 @@ test("a failed read clears previous data, and only a fresh success restores it",
 // Test the exact helper loaded with the existing embedded renderer.
 test("explicit observation mode and live session fences never fall back", async () => {
   const { readSnapshot } = await preview([]);
+  const session = { authenticated: true, project_id: "project-a", csrf_token: "session-a" };
+  const live = { data_mode: "live", items: [{ source: "kubernetes/core/v1/node.status", project_id: "project-a" }] };
+  const demo = { data_mode: "demo", items: [{ source: "synthetic/demo" }] };
   const cases = [
-    {
-      "name": "demo only",
-      "mode": "demo",
-      "replies": [
-        {
-          "data_mode": "demo",
-          "items": [
-            {
-              "source": "synthetic/demo"
-            }
-          ]
-        }
-      ],
-      "paths": [
-        "/api/v1/observations"
-      ],
-      "ok": true
-    },
-    {
-      "name": "live scoped",
-      "mode": "live",
-      "replies": [
-        {
-          "authenticated": true,
-          "project_id": "project-a",
-          "csrf_token": "not-returned"
-        },
-        {
-          "data_mode": "live",
-          "items": [
-            {
-              "source": "kubernetes/core/v1/node.status",
-              "project_id": "project-a"
-            }
-          ]
-        },
-        {
-          "authenticated": true,
-          "project_id": "project-a",
-          "csrf_token": "not-returned"
-        }
-      ],
-      "paths": [
-        "/api/v1/console/session",
-        "/api/v1/observations",
-        "/api/v1/console/session"
-      ],
-      "ok": true
-    },
-    {
-      "name": "live rejects demo",
-      "mode": "live",
-      "replies": [
-        {
-          "authenticated": true,
-          "project_id": "project-a",
-          "csrf_token": "not-returned"
-        },
-        {
-          "data_mode": "demo",
-          "items": [
-            {
-              "source": "synthetic/demo"
-            }
-          ]
-        }
-      ],
-      "paths": [
-        "/api/v1/console/session",
-        "/api/v1/observations"
-      ],
-      "ok": false
-    },
-    {
-      "name": "demo rejects live",
-      "mode": "demo",
-      "replies": [
-        {
-          "data_mode": "live",
-          "items": [
-            {
-              "source": "kubernetes/core/v1/node.status",
-              "project_id": "project-a"
-            }
-          ]
-        }
-      ],
-      "paths": [
-        "/api/v1/observations"
-      ],
-      "ok": false
-    },
-    {
-      "name": "foreign project",
-      "mode": "live",
-      "replies": [
-        {
-          "authenticated": true,
-          "project_id": "project-a",
-          "csrf_token": "not-returned"
-        },
-        {
-          "data_mode": "live",
-          "items": [
-            {
-              "source": "kubernetes/core/v1/node.status",
-              "project_id": "other"
-            }
-          ]
-        }
-      ],
-      "paths": [
-        "/api/v1/console/session",
-        "/api/v1/observations"
-      ],
-      "ok": false
-    },
-    {
-      "name": "synthetic live source",
-      "mode": "live",
-      "replies": [
-        {
-          "authenticated": true,
-          "project_id": "project-a",
-          "csrf_token": "not-returned"
-        },
-        {
-          "data_mode": "live",
-          "items": [
-            {
-              "source": "synthetic/demo"
-            }
-          ]
-        }
-      ],
-      "paths": [
-        "/api/v1/console/session",
-        "/api/v1/observations"
-      ],
-      "ok": false
-    },
-    {
-      "name": "anonymous denied",
-      "mode": "live",
-      "replies": [
-        null
-      ],
-      "paths": [
-        "/api/v1/console/session"
-      ],
-      "ok": false
-    },
-    {
-      "name": "upstream failed",
-      "mode": "live",
-      "replies": [
-        {
-          "authenticated": true,
-          "project_id": "project-a",
-          "csrf_token": "not-returned"
-        },
-        null
-      ],
-      "paths": [
-        "/api/v1/console/session",
-        "/api/v1/observations"
-      ],
-      "ok": false
-    },
-    {
-      "name": "logout mid-read",
-      "mode": "live",
-      "replies": [
-        {
-          "authenticated": true,
-          "project_id": "project-a",
-          "csrf_token": "not-returned"
-        },
-        {
-          "data_mode": "live",
-          "items": [
-            {
-              "source": "kubernetes/core/v1/node.status",
-              "project_id": "project-a"
-            }
-          ]
-        },
-        null
-      ],
-      "paths": [
-        "/api/v1/console/session",
-        "/api/v1/observations",
-        "/api/v1/console/session"
-      ],
-      "ok": false
-    },
-    {
-      "name": "project changed",
-      "mode": "live",
-      "replies": [
-        {
-          "authenticated": true,
-          "project_id": "project-a",
-          "csrf_token": "not-returned"
-        },
-        {
-          "data_mode": "live",
-          "items": [
-            {
-              "source": "kubernetes/core/v1/node.status",
-              "project_id": "project-a"
-            }
-          ]
-        },
-        {
-          "authenticated": true,
-          "project_id": "other",
-          "csrf_token": "not-returned"
-        }
-      ],
-      "paths": [
-        "/api/v1/console/session",
-        "/api/v1/observations",
-        "/api/v1/console/session"
-      ],
-      "ok": false
-    },
-    {
-      "name": "invalid mode",
-      "mode": "unknown",
-      "replies": [],
-      "paths": [],
-      "ok": false
-    },
-    {
-      "name": "null item",
-      "mode": "demo",
-      "replies": [
-        {
-          "data_mode": "demo",
-          "items": [
-            null
-          ]
-        }
-      ],
-      "paths": [
-        "/api/v1/observations"
-      ],
-      "ok": false
-    }
+    ["demo only", "demo", [demo], true, 1],
+    ["live scoped", "live", [session, live, session], true, 3],
+    ["live rejects demo", "live", [session, demo], false, 2],
+    ["demo rejects live", "demo", [live], false, 1],
+    ["foreign project", "live", [session, { ...live, items: [{ ...live.items[0], project_id: "other" }] }], false, 2],
+    ["synthetic live source", "live", [session, { ...live, items: demo.items }], false, 2],
+    ["anonymous denied", "live", [null], false, 1],
+    ["upstream failed", "live", [session, null], false, 2],
+    ["logout mid-read", "live", [session, live, null], false, 3],
+    ["project changed", "live", [session, live, { ...session, project_id: "other" }], false, 3],
+    ["same project session replaced", "live", [session, live, { ...session, csrf_token: "session-b" }], false, 3],
+    ["missing session fence", "live", [{ authenticated: true, project_id: "project-a" }], false, 1],
+    ["invalid mode", "unknown", [], false, 0],
+    ["null item", "demo", [{ data_mode: "demo", items: [null] }], false, 1],
   ];
-  for (const tc of cases) {
+  for (const [name, mode, replies, ok, count] of cases) {
     const paths = [];
     const fetcher = async (path, options) => {
       paths.push(path);
       assert.equal(options.cache, "no-store");
       assert.equal(options.credentials, "same-origin");
       assert.equal(options.redirect, "error");
-      const reply = tc.replies[paths.length - 1];
+      const reply = replies[paths.length - 1];
       return { ok: reply != null, json: async () => reply };
     };
-    if (tc.ok) {
-      const payload = await readSnapshot(tc.mode, fetcher);
-      assert.equal(payload, tc.replies[tc.mode === "live" ? 1 : 0], tc.name);
+    if (ok) {
+      const payload = await readSnapshot(mode, fetcher);
+      assert.equal(payload, replies[mode === "live" ? 1 : 0], name);
     } else {
-      await assert.rejects(readSnapshot(tc.mode, fetcher), undefined, tc.name);
+      await assert.rejects(readSnapshot(mode, fetcher), undefined, name);
     }
-    assert.deepEqual(paths, tc.paths, tc.name);
+    const expected = mode === "live"
+      ? ["/api/v1/console/session", "/api/v1/observations", "/api/v1/console/session"]
+      : ["/api/v1/observations"];
+    assert.deepEqual(paths, expected.slice(0, count), name);
   }
 });
