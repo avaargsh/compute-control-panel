@@ -12,7 +12,7 @@ func TestObserveHostLiveness(t *testing.T) {
 	now := time.Date(2026, 12, 1, 1, 0, 0, 0, time.UTC)
 	scope := ObservationScope{TenantID: "tenant-a", HostID: "host-a", ProviderID: "provider-a", ClusterScope: "cluster-a", NodeUID: "uid-a"}
 	before := HeartbeatObservation{
-		Scope: scope, Epoch: 2, ObservedAt: now, LastRecordedAt: now.Add(-time.Second),
+		Scope: scope, Epoch: 2, Sequence: 7, ObservedAt: now, LastRecordedAt: now.Add(-time.Second),
 		Freshness: HeartbeatFreshness{State: HeartbeatFresh, ExpiresAt: now.Add(10 * time.Second)},
 	}
 	after := before
@@ -34,6 +34,12 @@ func TestObserveHostLiveness(t *testing.T) {
 		}},
 		{name: "successor epoch", order: "HLH", mutate: func(_ *HeartbeatObservation, h *HeartbeatObservation, _ *NodeLeaseEvidence, _ *error, _ *error) {
 			h.Epoch++
+		}},
+		{name: "same timestamp different sequence", order: "HLH", mutate: func(_ *HeartbeatObservation, h *HeartbeatObservation, _ *NodeLeaseEvidence, _ *error, _ *error) {
+			h.Sequence++
+		}},
+		{name: "missing receipt sequence", order: "H", mutate: func(h *HeartbeatObservation, _ *HeartbeatObservation, _ *NodeLeaseEvidence, _ *error, _ *error) {
+			h.Sequence = 0
 		}},
 		{name: "receipt changes", order: "HLH", mutate: func(_ *HeartbeatObservation, h *HeartbeatObservation, _ *NodeLeaseEvidence, _ *error, _ *error) {
 			h.LastRecordedAt = h.ObservedAt
