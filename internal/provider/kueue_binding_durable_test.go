@@ -102,6 +102,18 @@ func TestDurableKueueBindingRejectsOverPrivilegedRole(t *testing.T) {
 		t.Fatalf("provider SELECT err=%v", err)
 	}
 
+	// The new companion table is append-only even for otherwise valid logins.
+	queueBroad := kueueTestIdent(t, "ccp_kqueue_")
+	createKueueBindingRole(t, admin, queueBroad)
+	grantKueueBindingPrivileges(t, admin, queueBroad)
+	if err := pgtest.ExecCatalog(ctx, admin, "GRANT UPDATE (evidence_digest) ON public.kueue_pre_delete_queue_history TO "+queueBroad); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = OpenDurablePostgresKueueJobBindingStore(ctx, kueueBindingDSN(t, queueBroad, kueueBindingTestPassword, ""))
+	if !errors.Is(err, ErrKueueBindingRole) || !strings.Contains(err.Error(), "binding_privilege") {
+		t.Fatalf("queue history UPDATE err=%v", err)
+	}
+
 	narrow := kueueTestIdent(t, "ccp_kmiss_")
 	createKueueBindingRole(t, admin, narrow)
 	if err := pgtest.ExecCatalog(ctx, admin, "GRANT SELECT ON public.kueue_job_create_pins, public.kueue_job_delete_tombstones TO "+narrow); err != nil {
@@ -282,6 +294,8 @@ func grantKueueBindingPrivileges(t *testing.T, admin *sql.DB, role string) {
 		"GRANT EXECUTE ON FUNCTION public.kueue_job_create_pin_guard() TO "+role,
 		"GRANT EXECUTE ON FUNCTION public.kueue_job_delete_tombstone_guard() TO "+role,
 		"GRANT SELECT, INSERT ON public.kueue_job_pre_delete_dra_snapshots TO "+role,
+		"GRANT SELECT, INSERT ON public.kueue_pre_delete_queue_history TO "+role,
+		"GRANT EXECUTE ON FUNCTION public.kueue_pre_delete_queue_history_insert_guard() TO "+role,
 		"GRANT EXECUTE ON FUNCTION public.kueue_job_pre_delete_dra_snapshot_guard() TO "+role,
 		"GRANT EXECUTE ON FUNCTION public.kueue_job_delete_tombstone_insert_guard() TO "+role,
 		"GRANT EXECUTE ON FUNCTION public.kueue_job_pre_delete_dra_snapshot_insert_guard() TO "+role,

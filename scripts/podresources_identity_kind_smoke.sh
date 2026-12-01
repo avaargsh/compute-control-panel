@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# Invoked only after the parent smoke creates a disposable Kind cluster.
+set -Eeuo pipefail
+[[ "${CCP_DISPOSABLE_KIND_SMOKE:-}" == 1 && ( $# == 2 || $# == 5 ) ]] || exit 2
+node="$1"
+pod="$2"
+fixture=ccp-identity-smoke
+scope=kube-system
+test_name=TestKindScopedPodResourcesIdentity
+pod_uid="${3:-}"
+container="${4:-}"
+claim="${5:-}"
+if [[ $# == 5 ]]; then
+  [[ -n "$pod_uid" && -n "$container" && -n "$claim" ]] || exit 2
+  fixture=ccp-identity-dra-smoke
+  scope=ccp-kueue-smoke
+  test_name=TestKindScopedPodResourcesDRAIdentity
+fi
+[[ "$node" == ccp-kueue-smoke-control-plane && "$(kubectl config current-context)" == kind-ccp-kueue-smoke && -n "$pod" ]] || exit 2
+[[ "$(kind get nodes --name ccp-kueue-smoke)" == "$node" ]] || exit 2
+uid="$(kubectl get node "$node" -o jsonpath='{.metadata.uid}')"
+ip="$(kubectl get node "$node" -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}')"
+[[ -n "$uid" && "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 2
+umask 077
+dir="$(mktemp -d)"
+trap 'rm -rf "$dir"' EXIT
+kubectl create namespace "$fixture"
+kubectl apply -f - <<YAML
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: observer, namespace: $fixture}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: $fixture-node}
+rules:
+- apiGroups: [""]
+  resources: [nodes]
+  resourceNames: ["$node"]
+  verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: $fixture-node}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: $fixture-node}
+subjects:
+- {kind: ServiceAccount, name: observer, namespace: $fixture}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: $fixture-pods, namespace: $scope}
+rules:
+- apiGroups: [""]
+  resources: [pods]
+  verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: $fixture-pods, namespace: $scope}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: $fixture-pods}
+subjects:
+- {kind: ServiceAccount, name: observer, namespace: $fixture}
+YAML
+sa="system:serviceaccount:$fixture:observer"
+[[ "$(kubectl auth can-i get "nodes/$node" --as="$sa")" == yes ]]
+[[ "$(kubectl auth can-i list pods -n "$scope" --as="$sa")" == yes ]]
+[[ "$(kubectl auth can-i get nodes/not-granted --as="$sa")" == no ]]
+[[ "$(kubectl auth can-i list nodes --as="$sa")" == no ]]
+[[ "$(kubectl auth can-i list pods -n default --as="$sa")" == no ]]
+for verb in create update patch delete; do
+  [[ "$(kubectl auth can-i "$verb" pods -n "$scope" --as="$sa")" == no ]]
+  [[ "$(kubectl auth can-i "$verb" "nodes/$node" --as="$sa")" == no ]]
+done
+kubectl -n "$fixture" create token observer --duration=10m > "$dir/token"
+kubectl config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 --decode > "$dir/ca.pem"
+[[ -s "$dir/token" && -s "$dir/ca.pem" ]]
+CGO_ENABLED=0 GOOS=linux go test -c -o "$dir/probe" ./internal/provider
+# Stream only the probe and short-lived, scoped credential into the running
+# disposable node. Never log the credential or use the administrator kubeconfig.
+tar -C "$dir" -cf - probe token ca.pem | docker exec -i \
+  --env CCP_TEST_DISPOSABLE_IDENTITY=1 --env "CCP_IDENTITY_API=https://$ip:6443" \
+  --env "CCP_IDENTITY_NODE=$node" --env "CCP_IDENTITY_NODE_UID=$uid" \
+  --env "CCP_IDENTITY_POD=$pod" --env "CCP_IDENTITY_NAMESPACE=$scope" \
+  --env "CCP_IDENTITY_POD_UID=$pod_uid" --env "CCP_IDENTITY_CONTAINER=$container" \
+  --env "CCP_IDENTITY_CLAIM=$claim" "$node" /bin/sh -eu -c '
+    umask 077
+    stage="$(mktemp -d /usr/local/bin/ccp-identity.XXXXXX)"
+    trap '\''rm -rf "$stage"'\'' EXIT
+    tar -xf - -C "$stage"
+    chmod 0700 "$stage/probe"
+    export CCP_IDENTITY_CA="$stage/ca.pem" CCP_IDENTITY_TOKEN="$stage/token"
+    "$stage/probe" -test.v -test.timeout=45s -test.run "^$1$"
+  ' ccp-identity "$test_name" | tee "$dir/probe.log"
+grep -Eq "^--- PASS: $test_name " "$dir/probe.log"

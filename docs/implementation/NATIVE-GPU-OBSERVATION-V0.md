@@ -1,0 +1,70 @@
+# Native GPU observation v0
+
+## Scope
+
+`internal/gpuobservation.CollectNvidiaSMI` is a read-only local NVIDIA CLI adapter, not a GPU registry, scheduler authority, or signed health/occupancy source. It uses the fixed query `--query-gpu=uuid,memory.total,memory.used --format=csv,noheader,nounits`. See [NVIDIA documentation](https://docs.nvidia.com/deploy/nvidia-smi/).
+
+The executable path must come from trusted local deployment configuration. Deployment must independently establish executable integrity, host visibility and process isolation. Collection is bounded by a five-second context, a one-second pipe wait delay, one MiB of output and 4096 observations. The collection interval is local wall-clock metadata, not an authenticated source timestamp. Invalid, duplicate, unsupported or partial/malformed observations yield no snapshot; an empty result is unknown, not zero physical capacity. Successful enumeration does not prove completeness (including container visibility restrictions or MIG configuration).
+
+Memory usage alone does not establish FREE, RESERVED, ACTIVE, HEALTHY or UNHEALTHY. No raw observation is promoted into a verified inventory or allocation state.
+
+## Verification gates
+
+- CPU: parser regressions, fixed query arguments, failed commands, canceled context, oversized output and bounded writer. Shell fixtures are not NVIDIA execution evidence.
+- Real host: capture driver version, trusted executable identity, GPU UUID and memory metrics against an independently identified Node UID; compare with driver-native observations and record discrepancies, including restricted visibility and MIG.
+- Before signing: bind trusted node identity, scope, source revision and validity interval; independently collect PodResources and DRA assignments, authoritative reservations and native device health; reject ambiguity.
+- Before capacity authorization: satisfy the existing inventory/alias/state/host evidence contracts and independent revision fences. No new persistent UUID store or parallel capacity model.
+
+No deployment mount, API endpoint, GPU rental or scheduler changes are included. The direct NVML health collector remains a separate follow-up.
+
+## PodResources observation boundary
+
+`CollectPodResources` accepts a node-local List reader interface and normalizes successful responses into positive device-plugin assignments and DRA claim references. The normalized observation contract is distinct from the official protobuf wire types. See [Kubernetes device plugin monitoring](https://kubernetes.io/docs/concepts/extend-kubernetes/compute-storage-net/device-plugins/#monitoring-device-plugin-resources).
+
+- Preserve the exact opaque device ID, resource name and Pod namespace/name/container; never infer GPU UUID from the device ID.
+- Preserve distinct owners of the same ID (including possible sharing); reject duplicate exact plugin assignments and duplicate Pod/container identities. Deduplicate claim references per container without interpreting them as devices.
+- Bound traversal to 65536 records and identifiers to 253 bytes. Fail closed on malformed observations or failed/missing responses; a valid empty response is not proof of release or free capacity.
+- Pass a five-second context deadline to the reader. The Linux v1 reader enforces the same budget, or an earlier caller deadline, and limits incoming gRPC messages to 4 MiB before projection.
+- Pod names are not Pod UIDs. Claim names are not claim UIDs. The current narrow projection does not resolve DRA devices, Pod-level allocations, MIG, resource sharing, or actual usage. Only device-plugin assignments and DRA claim references are projected. CPU, memory, NUMA, per-claim DRA/CDI IDs and newer Pod-level allocations are outside this narrow observation contract; treat the result as positive evidence, never complete occupancy.
+- The production adapter must pin node identity, independently resolve Pod/Claim UIDs and the plugin/DRA mapping, and retain observations and revisions for reconciliation with control-plane reservations. No capacity or occupancy signature is issued here.
+
+CPU tests exercise the normalized boundary using an injected reader. The Linux transport additionally uses an actual temporary Unix socket and a server registered with the Kubernetes v1 protobuf API in tests. Those tests do not use the kubelet or NVIDIA driver.
+
+## Linux local socket dialer
+
+`DialPodResourcesSocket` is a Linux-only connection primitive shared by the official PodResources v1 gRPC client. It requires a configured clean absolute filesystem socket path, checks the kernel-reported peer UID and positive PID with SO_PEERCRED, compares endpoint file identity before and after connection, and bounds the dial context to five seconds. Rejected connections are closed. The deployment must protect parent directories and mount/user namespaces; endpoint rechecking does not eliminate all path races, and a matching UID does not authenticate the kubelet process or Kubernetes Node UID. This primitive does not perform gRPC, protobuf decoding, RPC deadlines or message-size limits. No host mount is added.
+
+Local isolated Linux validation (Go 1.23.2): test-first RED failed to compile because the dialer was missing; after implementation, both real Unix-socket tests passed under `go test -race`, and `go vet` passed. These are not real kubelet or full repository validation. Repository Go 1.27.4 hosted CI remains required.
+
+## Linux PodResources v1 gRPC reader
+
+`NewPodResourcesGRPCReader` takes a deployment-controlled absolute Unix socket
+path and expected Linux peer UID. It uses the Kubernetes 1.34 generated API
+(`k8s.io/kubelet v0.34.13`, `grpc-go v1.85.0`).
+Each observation owns and closes its gRPC connection, so a later observation
+validates a recreated socket afresh. There is no TCP, proxy, TCP-based TLS
+tunnel, background polling, or actuation. Only the node-local `List` RPC is
+issued. Context cancellation and deadlines propagate; gRPC status codes
+distinguish unavailable service, message/record limits, and malformed
+projections. As before, duplicate or malformed normalized records yield no
+snapshot, and an empty successful response does not indicate FREE.
+
+Real kubelet and device acceptance remain separate. Deployments need a trusted
+directory and mount; when containerizing, use the PodResources directory rather
+than a single mounted socket inode so that restarts remain observable. The
+dialer also requires a positive peer PID; if Linux hides the kubelet PID from
+the caller's nested PID namespace, the connection is rejected. No production
+process, privileged mount, or namespace change is introduced here.
+
+The existing disposable Kubernetes 1.34 Kind smoke runs
+`TestLiveKubeletPodResourcesV1` inside the newly created node, reading the actual
+kubelet socket. It checks that the response contains the known Ready
+`kube-system` kube-proxy Pod and its container; it fails if the test is skipped.
+No GPU, device-plugin assignment, DRA allocation, or Node UID binding is
+established by that CPU-only kubelet check.
+
+The same smoke also checks a positive DRA reference on the real kubelet
+socket. It reuses the existing workload with the simulated example driver
+and compares the observed namespace, Pod, container and generated claim name
+with the Kubernetes API. The kubelet reference does not prove a claim UID,
+physical GPU mapping, device release, or free capacity.

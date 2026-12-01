@@ -95,6 +95,39 @@ printf 'source_sha=%s\n' "$(git rev-parse HEAD)"
 kubectl version --client
 kubectl get nodes -o wide
 
+# Test the real kubelet before installing workload controllers. The static
+# binary runs inside the newly created node, not on the runner host socket.
+podresources_node="$(kind get nodes --name "$name")"
+[[ "$podresources_node" == "$name-control-plane" ]] || {
+  echo "expected one disposable Kind control-plane node for PodResources" >&2; exit 1
+}
+kubectl --request-timeout=130s -n kube-system wait pod -l k8s-app=kube-proxy \
+  --for=condition=Ready --timeout=120s
+podresources_pod="$(kubectl --request-timeout=15s -n kube-system get pod -l k8s-app=kube-proxy \
+  -o jsonpath='{.items[0].metadata.name}')"
+[[ -n "$podresources_pod" ]] || { echo "missing known kube-proxy Pod" >&2; exit 1; }
+CGO_ENABLED=0 GOOS=linux go test -c -o "$dir/podresources.test" ./internal/gpuobservation
+# Stage through exec so daemon-side archive copying cannot land underneath
+# the running node's tmpfs mount. Use a private file on an executable path.
+run_podresources_probe() {
+  local test_name="$1" log_file="$2"
+  shift 2
+  docker exec -i --env CCP_TEST_DISPOSABLE_KUBELET_PODRESOURCES=1 \
+    "$@" "$podresources_node" /bin/sh -eu -c '
+      probe="$(mktemp /usr/local/bin/ccp-podresources.XXXXXX)"
+      trap '\''rm -f "$probe"'\'' EXIT
+      cat >"$probe"
+      chmod 0700 "$probe"
+      "$probe" -test.v -test.timeout=20s -test.run "^$1$"
+    ' ccp-podresources "$test_name" <"$dir/podresources.test" | tee "$log_file" || return 1
+  grep -Eq "^--- PASS: ${test_name} " "$log_file"
+}
+run_podresources_probe TestLiveKubeletPodResourcesV1 "$dir/podresources.log" \
+  --env "CCP_TEST_PODRESOURCES_EXPECT_POD=$podresources_pod"
+
+# Exercise the actual API and kubelet together with a dedicated scoped SA.
+bash scripts/podresources_identity_kind_smoke.sh "$podresources_node" "$podresources_pod"
+
 kueue_release="v0.19.6"
 curl -fLSs --retry 3 --retry-delay 2 -o "$dir/kueue.yaml" \
   "https://github.com/kubernetes-sigs/kueue/releases/download/$kueue_release/manifests.yaml"
@@ -1308,6 +1341,21 @@ export CCP_KUEUE_DRA_DRIVER CCP_KUEUE_DRA_POOL CCP_KUEUE_DRA_DEVICE
 CCP_KUEUE_DRA_DRIVER="$(jq -er '.status.allocation.devices.results[0].driver' <<< "$claim_allocation")"
 CCP_KUEUE_DRA_POOL="$(jq -er '.status.allocation.devices.results[0].pool' <<< "$claim_allocation")"
 CCP_KUEUE_DRA_DEVICE="$(jq -er '.status.allocation.devices.results[0].device' <<< "$claim_allocation")"
+# Compare the actual bound node's kubelet projection with the independently
+# observed API claim for this exact Pod. The driver is simulated; a name match
+# cannot establish device identity, deallocation, or available capacity.
+admission_claim_container="$(jq -er --arg node "$podresources_node" '
+  select(.spec.nodeName == $node)
+  | [.spec.containers[] | select(any(.resources.claims[]?; .name == "gpu")) | .name]
+  | if length == 1 then .[0] else empty end' <<< "$admission_live_pod")"
+run_podresources_probe TestLiveKubeletPodResourcesDRAClaim "$dir/podresources-dra.log" \
+  --env "CCP_TEST_PODRESOURCES_EXPECT_NAMESPACE=$ns" \
+  --env "CCP_TEST_PODRESOURCES_EXPECT_POD=$admission_pod_name" \
+  --env "CCP_TEST_PODRESOURCES_EXPECT_CONTAINER=$admission_claim_container" \
+  --env "CCP_TEST_PODRESOURCES_EXPECT_CLAIM=$CCP_KUEUE_DRA_CLAIM"
+# Correlate the positive kubelet reference with the independently pinned Pod UID.
+bash scripts/podresources_identity_kind_smoke.sh "$podresources_node" "$admission_pod_name" \
+  "$admission_pod_uid" "$admission_claim_container" "$CCP_KUEUE_DRA_CLAIM"
 single_workload_dra_report() {
  run_admission "$dir/m1-single-workload-dra.json" admission inspect dra
 }
@@ -1331,6 +1379,7 @@ fi
 export CCP_KUEUE_RELEASE_SEED="$dir/m2-release-seed.json"
 jq -e --arg sha "$CCP_SMOKE_SOURCE_COMMIT" '
   .ccp_commit == $sha and .ccp_commit_source == "CI_CHECKOUT_UNATTESTED" and
+  .pre_delete_queue_history_persisted == true and
   (.pre_delete_snapshot_digest | test("^sha256:[0-9a-f]{64}$"))' \
   "$dir/m1-single-workload-dra.json" >/dev/null
 jq -e '.release_seed' "$dir/m1-single-workload-dra.json" > "$CCP_KUEUE_RELEASE_SEED"
@@ -1382,6 +1431,8 @@ single_workload_release_report() {
     --arg sha "$CCP_SMOKE_SOURCE_COMMIT" '
     .ccp_commit == $sha and .ccp_commit == $prior[0].ccp_commit and
     .ccp_commit_source == "CI_CHECKOUT_UNATTESTED" and
+    .pre_delete_queue_history_reloaded == true and
+    $prior[0].pre_delete_queue_history_persisted == true and
     .device.driver == $prior[0].device.driver and .device.pool == $prior[0].device.pool and .device.device == $prior[0].device.device and
     .case_id == "M2-SINGLE-WORKLOAD-RELEASE" and .release_status == "UNKNOWN" and
     .job_uid == $job and .pod_owner_job_uid == $job and .pod_uid == $pod and .resourceclaim_uid == $claim and
