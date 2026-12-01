@@ -62,3 +62,9 @@ kubelet socket. It checks that the response contains the known Ready
 `kube-system` kube-proxy Pod and its container; it fails if the test is skipped.
 No GPU, device-plugin assignment, DRA allocation, or Node UID binding is
 established by that CPU-only kubelet check.
+
+The same smoke also checks a positive DRA reference on the real kubelet
+socket. It reuses the existing workload with the simulated example driver
+and compares the observed namespace, Pod, container and generated claim name
+with the Kubernetes API. The kubelet reference does not prove a claim UID,
+physical GPU mapping, device release, or free capacity.
