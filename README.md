@@ -42,6 +42,14 @@ To run that PostgreSQL portion locally, follow [Local PostgreSQL validation](doc
 
 The opt-in `bin/ccp-console` is a separate, loopback-only HTTPS Live Console, not the synthetic Docker image or a production API. Follow the [Live Console quickstart](docs/product/LIVE-CONSOLE-LOCAL-QUICKSTART.md). The candidate `bin/compute-control-panel --check-pool-database` command is a read-only deployment check; see [Pool evidence candidate](docs/product/POOL-EVIDENCE-FILE-CANDIDATE.md). Neither command enables the default Pool API.
 
+### Candidate binary bundle (native Linux)
+
+The integrated draft checkout can produce a local, checksummed archive with
+the five binaries and matching numbered migrations. Use `make package`
+from clean source with no existing `bin/`. See the
+[Candidate bundle guide](docs/operations/CANDIDATE-BUNDLE.md).
+This is not a production release and excludes experimental Pool SQL.
+
 ### Apply the database migrations
 
 The installed `migrate` binary requires **PostgreSQL 16 or newer** and rejects older servers before applying any migration. It does not include the SQL files. Use the `migrations/` directory from the **same checkout** used to build the binary.
