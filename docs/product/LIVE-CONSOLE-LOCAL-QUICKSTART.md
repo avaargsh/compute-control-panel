@@ -1,8 +1,8 @@
 # CCP Live Console — local HTTPS read-only preview
 
-**Status:** opt-in **draft** integration in [PR #183](https://github.com/avaargsh/compute-control-panel/pull/183), pending independent security review and production packaging. This is **not** the unauthenticated [synthetic Demo](DEMO-CONSOLE-QUICKSTART.md), not the default CCP service, and not approved for internet/LAN exposure or production use. No React UI is served by this command.
+**Status:** opt-in **draft** product stack, including the HTTPS Console ([#251](https://github.com/avaargsh/compute-control-panel/pull/251)), embedded Live browser UI ([#252](https://github.com/avaargsh/compute-control-panel/pull/252)) and subsequent query candidates. Use the integrated candidate checkout containing those changes; they are not a main-branch release. Independent review, [#166 governance](https://github.com/avaargsh/compute-control-panel/issues/166) and production packaging remain pending. This is **not** the unauthenticated [synthetic Demo](DEMO-CONSOLE-QUICKSTART.md), not the default CCP service, and not approved for internet/LAN exposure or production use.
 
-The separate `cmd/ccp-console` executable exposes only a **single-administrator** HTTPS API on explicit `127.0.0.1:<port>`. It reads Kubernetes Node `status.capacity` / `status.allocatable` through a scoped read-only ServiceAccount token and reports GPU quantities with **UNKNOWN** physical availability. It cannot allocate or release devices.
+The separate `cmd/ccp-console` executable exposes a **single-administrator** HTTPS API on explicit `127.0.0.1:<port>`. Its dependency-free embedded Live browser UI is disabled by default and enabled with `-ui-enable`. It reads Kubernetes Node `status.capacity` / `status.allocatable` through a scoped read-only ServiceAccount token and reports GPU quantities with **UNKNOWN** physical availability. It cannot allocate or release devices.
 
 ## Requirements and boundaries
 
@@ -97,7 +97,7 @@ KUBE_TOKEN_FILE="/secure/path/node-reader.token"
 
 To validate local startup inputs first, append `-check-config` to that command. Supply options as flags only; the executable rejects unexpected positional arguments. The check exits without listening or contacting Kubernetes. It validates the local certificate, bcrypt verifier, scope, Kubernetes HTTPS origin and CA PEM, and token file path. It does not check whether the port is free, the API is reachable, or the token is authorized; still perform the authenticated read below.
 
-The API refuses non-loopback bind, missing/invalid certificate or key, unexpected certificate IP SAN, wrong Origin, invalid bcrypt hash, and mismatched tenant/project inventory scope. It does not start a browser UI. The `-gpu-resources` flag accepts explicit comma-separated extended-resource names. Ensure the local API port is available. After the port is bound, the server logs `console HTTPS listener bound` with the exact local URL. This is not a Kubernetes readiness check; verify the authenticated read in the next section.
+The API refuses non-loopback bind, missing/invalid certificate or key, unexpected certificate IP SAN, wrong Origin, invalid bcrypt hash, and mismatched tenant/project inventory scope. The command above leaves the browser UI disabled (GET `/` returns 404). Append `-ui-enable` to the same launch command to enable the embedded UI; this does not change Kubernetes RBAC or enable mutation endpoints. The `-gpu-resources` flag accepts explicit comma-separated extended-resource names. Ensure the local API port is available. After the port is bound, the server logs `console HTTPS listener bound` with the exact local URL. This is not a Kubernetes readiness check; verify the authenticated read in the next section.
 
 ## 4. Verify anonymous denial, authenticated read, and logout
 
@@ -148,7 +148,39 @@ expect_status 401 -b "$work/cookies" "$origin/api/v1/observations"
 
 Do not log or share the session JSON, logout header file, login JSON, cookie jar or any private key.
 
-## 5. Optional: check GPU references on the same Linux node
+## 5. Optional: use the embedded Live browser UI
+
+Stop the API-only process and restart the exact launch command from section 3
+with the additional `-ui-enable` flag. Keep the same loopback origin and
+verified TLS certificate. This serves the built-in HTML, CSS and JavaScript;
+no separate frontend build, npm install or reverse proxy is required.
+
+In a browser that trusts the intended local development certificate/CA through
+an approved, temporary trust configuration, navigate directly to
+`https://127.0.0.1:8443/` (or the exact configured port). Do not disable TLS
+verification or bypass browser certificate warnings. If browser trust cannot
+be configured safely, use the CA-pinned curl checks in section 4 instead.
+
+Expected manual acceptance:
+
+1. Before login, the Live page shows the anonymous read failure and no Node or GPU results.
+2. Sign in with the administrator credentials created in section 1. Confirm the password input clears and the status becomes `Live 数据已验证` for an authorized source.
+3. Open **Dashboard**, **Clusters**, and **GPUs**. Compare the displayed Node and reported GPU resource counts with the authenticated API response from section 4. A reported allocatable value is not an available/free GPU count.
+4. Select **刷新数据**. A denied or unreachable upstream must clear previous results; the Live UI must not fall back to Demo data. A disposable-cluster administrator may deliberately revoke the reader's access to test this; restore only the original approved grant afterwards.
+5. Select **退出**. The page clears results, and the previously authenticated API session must return 401 when replayed. The optional reference route remains separately configured.
+
+The browser UI currently renders Node.status observations only. GPU reference
+summaries are available through the separately enabled API in section 6, not
+an implemented GPU-reference UI. The Compute Pool handler in the integrated
+candidate is deliberately **unmounted** until a production authority resolver
+is configured and verified. Do not treat `/api/v1/compute-pool` as a usable
+endpoint or promise a resource-management operation from this preview.
+
+Hosted Chromium tests exercise real browser/session/TLS behavior with a synthetic
+Kubernetes API fixture; they do not replace the manual authenticated read
+against your own authorized Kubernetes environment.
+
+## 6. Optional: check GPU references on the same Linux node
 
 The route is absent by default. Enable it only on the node being observed, with
 an administrator-approved local kubelet PodResources socket and protected parent
@@ -195,14 +227,14 @@ the old cookie must return 401 while the route is enabled. This is a read-only
 reference view: it cannot grant capacity, schedule workloads or prove physical
 GPU readiness.
 
-## 6. Repeatable test checks and cleanup
+## 7. Repeatable test checks and cleanup
 
 ```bash
-go test -count=1 ./cmd/ccp-console ./internal/consoleauth ./internal/kubeinventory
+go test -count=1 ./cmd/ccp-console ./internal/consoleauth ./internal/kubeinventory ./internal/consoleui
 ```
 
 Source-level tests verify TLS 1.2 rejection, TLS 1.3 handshake, invalid TLS leaf, loopback-only listen, scoped Kubernetes reader behavior, login cookie, CSRF logout and revocation. **These tests do not establish a real cluster installation or independent security acceptance**; exact-head GitHub Go/race verification and a separate authorized reviewer are required before merge.
 
-Stop the Console process, revoke the disposable ServiceAccount token per cluster policy, and securely delete the private workspace. If a TLS certificate is untrusted, fix the certificate/CA chain; never work around it by disabling verification. If observations return `UNKNOWN`, inspect source provenance and Node condition rather than assuming device availability.
+Stop the Console process, revoke the disposable ServiceAccount token per cluster policy, remove temporary browser trust and test profile if configured, and securely delete the private workspace. If a TLS certificate is untrusted, fix the certificate/CA chain; never work around it by disabling verification. If observations return `UNKNOWN`, inspect source provenance and Node condition rather than assuming device availability.
 
 Refs: [Console session security boundary](../security/CONSOLE-SESSION-V0.md), [synthetic Demo quickstart](DEMO-CONSOLE-QUICKSTART.md), [Issue #143](https://github.com/avaargsh/compute-control-panel/issues/143).
