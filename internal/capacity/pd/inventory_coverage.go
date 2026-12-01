@@ -6,7 +6,7 @@ import "time"
 // Provider/pool authority, not copied from an incoming inventory claim.
 type InventoryRevisionFence struct {
 	Scope                          Scope
-	ProviderID, ClusterUID          string
+	ProviderID, ClusterUID         string
 	PoolRevision, TopologyRevision uint64
 }
 
@@ -17,18 +17,18 @@ type InventoryRevisionFence struct {
 // not identity. Missing, expired or uncertain host evidence is excluded.
 type HostCoverage struct {
 	Tenant, Project, ProviderID, ClusterUID, NodeUID string
-	ObservedAt, ExpiresAt                          time.Time
+	ObservedAt, ExpiresAt                            time.Time
 }
 
 // InventoryHostCoverage describes coverage of signed device declarations,
 // not measured free capacity. It never grants admission or allocation,
 // removes an existing reservation, or finalizes release/cost.
 type InventoryHostCoverage struct {
-	DeclaredFreeOnCoveredHosts int
+	DeclaredFreeOnCoveredHosts  int
 	DeclaredFreeWithoutCoverage int
-	DeclaredNonFree            int
-	ExpiresAt                  time.Time
-	PhysicalCapacityVerified   bool
+	DeclaredNonFree             int
+	ExpiresAt                   time.Time
+	PhysicalCapacityVerified    bool
 }
 
 // ProjectInventoryHostCoverage requires a valid inventory receipt, the
