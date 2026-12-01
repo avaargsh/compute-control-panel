@@ -9,7 +9,47 @@ import (
 func TestProjectInventoryPoolView(t *testing.T) {
 	now, d, _, _, _, _ := fixture(t)
 	e, p, inventoryKey, aliasKey := topologyFixture(t, now, d.Scope)
+	healthPub, healthKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	occupancyPub, occupancyKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	healthPolicy := p.Inventory
+	healthPolicy.KeyID, healthPolicy.AdapterID, healthPolicy.PublicKey = "health-key", "gpu-health/v1", healthPub
+	healthPolicy.MaxAge = 5 * time.Second
+	occupancyPolicy := p.Inventory
+	occupancyPolicy.KeyID, occupancyPolicy.AdapterID, occupancyPolicy.PublicKey = "occupancy-key", "gpu-occupancy/v1", occupancyPub
+	hm, om := e.Inventory.Source, e.Inventory.Source
+	hm.KeyID, hm.AdapterID = healthPolicy.KeyID, healthPolicy.AdapterID
+	om.KeyID, om.AdapterID = occupancyPolicy.KeyID, occupancyPolicy.AdapterID
+	var artifacts []DeviceStateArtifacts
+	for idx, g := range e.Inventory.Devices {
+		h := DeviceHealthArtifact{Source: hm, Device: deviceArtifactIdentity(g), Healthy: g.Healthy}
+		o := DeviceOccupancyArtifact{Source: om, Device: deviceArtifactIdentity(g), State: g.State}
+		hb, err := DeviceHealthSigningBytes(h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ob, err := DeviceOccupancySigningBytes(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.Inventory.Devices[idx].HealthSHA256 = hashBytes(hb)
+		e.Inventory.Devices[idx].OccupancySHA256 = hashBytes(ob)
+		artifacts = append(artifacts, DeviceStateArtifacts{
+			Health: h, Occupancy: o, HealthSignature: ed25519.Sign(healthKey, hb),
+			OccupancySignature: ed25519.Sign(occupancyKey, ob),
+		})
+	}
+	signTopology(t, &e, inventoryKey, aliasKey)
 	inventory, err := VerifyInventory(now, e.Inventory, e.InventorySignature, p.Inventory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := VerifyDeviceStateArtifacts(now, inventory, artifacts, healthPolicy, occupancyPolicy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,18 +81,43 @@ func TestProjectInventoryPoolView(t *testing.T) {
 		Tenant: d.Scope.Tenant, Project: d.Scope.Project, ProviderID: meta.ProviderID, ClusterUID: meta.ClusterUID,
 		NodeUID: "node-a", ObservedAt: now.Add(-time.Second), ExpiresAt: now.Add(5 * time.Second),
 	}}
-	view, err := ProjectInventoryPoolView(now, inventory, aliases, fence, hosts)
+	view, err := ProjectInventoryPoolView(now, inventory, aliases, state, fence, hosts)
 	if err != nil || view.DeclaredDevices != 4 || view.Coverage.DeclaredFreeOnCoveredHosts != 2 ||
 		view.Coverage.DeclaredFreeWithoutCoverage != 1 || view.Coverage.DeclaredNonFree != 1 ||
 		view.Coverage.PhysicalCapacityVerified || view.InventoryDigest != inventory.ContentDigest() ||
-		view.AliasDigest != aliases.ContentDigest() || !view.Coverage.ExpiresAt.Equal(aliases.ValidUntil()) {
+		view.AliasDigest != aliases.ContentDigest() || view.DeviceStateDigest != state.ContentDigest() ||
+		!view.Coverage.ExpiresAt.Equal(state.ValidUntil()) {
 		t.Fatalf("invalid pool projection: %+v err=%v", view, err)
 	}
-	if got, err := ProjectInventoryPoolView(now, inventory, VerifiedDeviceAliases{}, fence, hosts); err == nil || got != (InventoryPoolView{}) {
+	if got, err := ProjectInventoryPoolView(now, inventory, VerifiedDeviceAliases{}, state, fence, hosts); err == nil || got != (InventoryPoolView{}) {
 		t.Fatalf("missing alias receipt accepted: %+v err=%v", got, err)
 	}
-	if got, err := ProjectInventoryPoolView(aliases.ValidUntil(), inventory, aliases, fence, hosts); err == nil || got != (InventoryPoolView{}) {
+	if got, err := ProjectInventoryPoolView(aliases.ValidUntil(), inventory, aliases, state, fence, hosts); err == nil || got != (InventoryPoolView{}) {
 		t.Fatalf("expired alias receipt accepted: %+v err=%v", got, err)
+	}
+	for _, tc := range []struct {
+		name string
+		at   time.Time
+		s    VerifiedDeviceStateArtifacts
+	}{
+		{"missing state", now, VerifiedDeviceStateArtifacts{}},
+		{"state expires before aliases", state.ValidUntil(), state},
+		{"different inventory digest", now, func() VerifiedDeviceStateArtifacts {
+			v := state
+			v.inventoryDigest = "different"
+			return v
+		}()},
+		{"different inventory signer", now, func() VerifiedDeviceStateArtifacts {
+			v := state
+			v.inventorySignerHash = "different"
+			return v
+		}()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, err := ProjectInventoryPoolView(tc.at, inventory, aliases, tc.s, fence, hosts); err == nil || got != (InventoryPoolView{}) {
+				t.Fatalf("unproven device state accepted: %+v err=%v", got, err)
+			}
+		})
 	}
 	// Same device count, same revision, different signed declaration.
 	e.Inventory.Devices[0].State = "ACTIVE"
@@ -61,7 +126,7 @@ func TestProjectInventoryPoolView(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := ProjectInventoryPoolView(now, changed, aliases, fence, hosts); err == nil || got != (InventoryPoolView{}) {
+	if got, err := ProjectInventoryPoolView(now, changed, aliases, state, fence, hosts); err == nil || got != (InventoryPoolView{}) {
 		t.Fatalf("different inventory receipt accepted: %+v err=%v", got, err)
 	}
 }
