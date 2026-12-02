@@ -5,7 +5,15 @@ set -euo pipefail
 test "${CCP_POOL_REHEARSAL_DISPOSABLE_CI:-}" = 1
 export PGHOST=127.0.0.1 PGPORT=5432 PGUSER=postgres
 : "${PGPASSWORD:?requires disposable PostgreSQL service}"
+test "$#" -ge 1 && test "$#" -le 2
 baseline="$(cd "${1:?requires a checked-out main migration baseline}" && pwd)"
+# Optional second argument is the trusted same-job candidate archive, not
+# an arbitrary downloaded file. Verify its checksums and exact source.
+archive=""
+if (( $# == 2 )); then
+  test -f "$2" && test ! -L "$2"
+  archive="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
+fi
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 main_sha="$(git -C "$baseline" rev-parse --verify HEAD)"
 [[ "$main_sha" =~ ^[a-f0-9]{40}$ ]]
@@ -43,13 +51,41 @@ cleanup() {
   exit "$rc"
 }
 trap cleanup EXIT
+if [[ -n "$archive" ]]; then
+  revision="$(git rev-parse --verify HEAD)"
+  root="ccp-candidate-$revision-linux-$(go env GOARCH)"
+  test "$(basename "$archive")" = "$root.tar.gz"
+  test -f "$archive.sha256" && test ! -L "$archive.sha256"
+  (cd "$(dirname "$archive")" && sha256sum -c "$root.tar.gz.sha256")
+  tar -xzf "$archive" -C "$dir"
+  bundle="$dir/$root"
+  (cd "$bundle" && sha256sum -c SHA256SUMS)
+  grep -Fx "source_sha=$revision" "$bundle/BUILD-INFO.txt"
+  grep -Fx 'production=false' "$bundle/BUILD-INFO.txt"
+  test ! -e "$bundle/migrations/candidates"
+  numbered=(migrations/[0-9][0-9][0-9][0-9]_*.sql)
+  test "$(find "$bundle/migrations" -maxdepth 1 -type f | wc -l)" -eq "${#numbered[@]}"
+  for file in "${numbered[@]}"; do
+    cmp "$file" "$bundle/migrations/${file##*/}"
+  done
+  for binary in migrate compute-control-panel; do
+    test -f "$bundle/bin/$binary" && test ! -L "$bundle/bin/$binary"
+    expected="$binary candidate-$revision (commit $revision, built $(date -u -d "@$(git show -s --format=%ct "$revision")" '+%Y-%m-%dT%H:%M:%SZ'))"
+    test "$(env DATABASE_URL=not-used LISTEN_ADDR=invalid "$bundle/bin/$binary" --version)" = "$expected"
+    install -m 0700 "$bundle/bin/$binary" "$dir/$binary"
+  done
+fi
 createdb "$upgrade"
 upgrade_created=1
 createdb "$fresh"
 fresh_created=1
 mkdir "$dir/migrations"
-cp migrations/[0-9][0-9][0-9][0-9]_*.sql "$dir/migrations/"
-go build -o "$dir/migrate" ./cmd/migrate
+if [[ -n "$archive" ]]; then
+  cp "$bundle"/migrations/[0-9][0-9][0-9][0-9]_*.sql "$dir/migrations/"
+else
+  cp migrations/[0-9][0-9][0-9][0-9]_*.sql "$dir/migrations/"
+  go build -o "$dir/migrate" ./cmd/migrate
+fi
 run_migrate() {
   DATABASE_URL="postgres://postgres:$PGPASSWORD@127.0.0.1:5432/$1?sslmode=disable" \
     MIGRATIONS_DIR="$2" "$dir/migrate"
@@ -124,7 +160,9 @@ psql_ci -d postgres --single-transaction \
   -c "CREATE ROLE ccp_pool_rehearsal_reader_ci LOGIN PASSWORD 'pool-rehearsal-ci-only' NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS" \
   -c "GRANT ccp_pool_grant_reader TO ccp_pool_rehearsal_reader_ci WITH INHERIT TRUE, SET FALSE"
 logins_created=1
-go build -o "$dir/compute-control-panel" ./cmd/compute-control-panel
+if [[ -z "$archive" ]]; then
+  go build -o "$dir/compute-control-panel" ./cmd/compute-control-panel
+fi
 umask 077
 for db in "$upgrade" "$fresh"; do
   psql_ci -d "$db" --single-transaction \
@@ -150,3 +188,7 @@ grep -F 'applied migration checksum differs from file' "$dir/drift"
 ledger "$upgrade" > "$dir/drift-ledger"
 cmp "$dir/after" "$dir/drift-ledger"
 echo 'pool_migration_rehearsal=PASS postgres=real runner=existing current_main=verified fresh=verified rollback=verified history=preserved replay=noop checksum_drift=denied host_routes=installed production=false'
+
+if [[ -n "$archive" ]]; then
+  printf 'pool_bundle_install=PASS source_sha=%s postgres=real paths=upgrade,fresh migrations=archive candidate_sql=source_only listener=none production=false\n' "$revision"
+fi
