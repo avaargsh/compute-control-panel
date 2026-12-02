@@ -121,13 +121,30 @@ observe "$uuid" normal 8192 | jq -e --arg revision "$revision" --arg uuid "$uuid
   (.comparison.nvml.Devices | length) == 1 and
   .comparison.nvml.Devices[0] == {
     UUID: $uuid, TotalBytes: 8589934592, UsedBytes: 1048576,
-    TemperatureC: 42, VolatileUncorrectedECC: 0
+    TemperatureC: 42, VolatileUncorrectedECC: 0, GPUUtilizationPercent: 67, MemoryActivityPercent: 23
   } and
   .comparison.nvidia_smi.Devices == [{UUID: $uuid, TotalMiB: 8192, UsedMiB: 17}]
 ' > /dev/null
 observe "$uuid" unsupported 8192 | jq -e '
   .comparison.nvml.Devices[0].TemperatureC == null and
-  .comparison.nvml.Devices[0].VolatileUncorrectedECC == null
+  .comparison.nvml.Devices[0].VolatileUncorrectedECC == null and
+  .comparison.nvml.Devices[0].GPUUtilizationPercent == null and
+  .comparison.nvml.Devices[0].MemoryActivityPercent == null
+' > /dev/null
+# An unsupported activity query must not suppress independent memory/temperature
+# signals, and a measured 0% must not be replaced with null.
+observe "$uuid" util-unsupported 8192 | jq -e '
+  .comparison.nvml.Devices[0] |
+  .TemperatureC == 42 and .VolatileUncorrectedECC == 0 and
+  .GPUUtilizationPercent == null and .MemoryActivityPercent == null
+' > /dev/null
+observe "$uuid" util-idle 8192 | jq -e '
+  .comparison.nvml.Devices[0] |
+  .GPUUtilizationPercent == 0 and .MemoryActivityPercent == 0
+' > /dev/null
+observe "$uuid" util-boundary 8192 | jq -e '
+  .comparison.nvml.Devices[0] |
+  .GPUUtilizationPercent == 100 and .MemoryActivityPercent == 100
 ' > /dev/null
 deny_observation() {
   local status=0 expected="$1"
@@ -147,6 +164,10 @@ deny_observation GPU_LOCAL_CONFIG "" normal 8192
 deny_observation GPU_LOCAL_CONFIG "$uuid $uuid" normal 8192
 deny_observation GPU_INVENTORY_MISMATCH GPU-aaaaaaaa-0000-1111-2222-cccccccccccc normal 8192
 deny_observation GPU_NVML_FAILED "$uuid" late-fail 8192
+for mode in util-fail util-gpu-invalid util-memory-invalid util-late-fail; do
+  deny_observation GPU_NVML_FAILED "$uuid" "$mode" 8192
+done
+printf '%s\n' 'installed_nvidia_utilization=PASS measured=verified zero=verified boundary=verified unsupported=verified failure=denied invalid=denied late_failure=denied physical_gpu=false'
 deny_observation GPU_INVENTORY_MISMATCH "$uuid" normal 8190
 deny_observation GPU_SMI_FAILED "$uuid" normal malformed
 printf '%s\n' 'installed_nvidia_diagnostics=PASS stages=4 redaction=verified no_partial_report=true'

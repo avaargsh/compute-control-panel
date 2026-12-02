@@ -12,9 +12,19 @@ prebuilt helper or test fixtures. For example:
 
 Configure the Go collector with the clean absolute executable path; the
 operator establishes binary/library integrity, host visibility and Node UID.
-The five CSV columns are GPU UUID, total bytes, used bytes, temperature Celsius,
-and volatile uncorrected ECC count. Only explicit NOT_SUPPORTED produces N/A
-for the last two fields. Any other error rejects the complete snapshot.
+The seven CSV columns are GPU UUID, total bytes, used bytes, temperature Celsius,
+volatile uncorrected ECC count, GPU utilization percent and memory activity percent.
+The last two come from a single `nvmlDeviceGetUtilizationRates` query: the GPU
+percentage describes kernel execution activity in the driver's sampling period;
+the memory percentage describes device-memory read/write activity, **not**
+framebuffer used/total bytes or bandwidth. A measured zero is distinct from
+unavailable. Only explicit NOT_SUPPORTED produces N/A for optional readings;
+the utilization pair is either both percentages in 0–100 or both N/A. Any other
+error rejects the complete snapshot, even after earlier devices were read.
+Rebuild the helper from this exact candidate source: the former five-column
+helper is rejected rather than silently treating missing utilization as zero or
+unsupported. The existing JSON observation schemas gain two nullable fields,
+`GPUUtilizationPercent` and `MemoryActivityPercent`, in each NVML device record.
 No capacity, health classification, allocation, release, MIG or signed
 evidence is established. Empty output is not FREE.
 
@@ -73,7 +83,9 @@ and private raw log together. Do not publish host identifiers or sensitive
 inventory data without authorization. A missing prerequisite, empty or
 duplicate device set, mismatched UUID or total memory, skipped test, or
 collector error leaves acceptance unproven. The comparison allows one MiB
-of total-memory rounding; usage can change between the two readings.
+of total-memory rounding; usage and activity can change between readings.
+Utilization is a single NVML sample, not a time series or a cross-validated
+SMI metric; the comparison still checks UUIDs and total memory only.
 
 For a built or unpacked candidate, the same comparison is also available
 without the Go SDK at runtime (the official native helper is still required).

@@ -88,9 +88,25 @@ bin/compute-control-panel --observe-nvidia > observation.json
 ```
 
 The one-shot command emits a JSON report of both intervals and raw memory,
-temperature and ECC readings when the expected UUID set and total memory
-match, with an explicit unsigned/non-authoritative status. On failure it
-exits nonzero without a report, database access or a listener. Do not upload
+temperature, ECC, GPU utilization and memory access activity readings when the
+expected UUID set and total memory match, with an explicit unsigned/non-authoritative
+status. Rebuild the native helper from this exact bundle: the former five-column
+helper is not accepted. Activity fields are nullable (explicitly unsupported);
+measured 0% is valid. The memory activity percentage is not framebuffer occupancy,
+and each activity reading is a single driver sample, not independently corroborated
+by SMI. For a local human-readable view of the private report (with jq installed):
+
+```bash
+jq -r '.comparison.nvml.Devices[] |
+  [.UUID, .UsedBytes, .TotalBytes, (.TemperatureC // "unsupported"),
+   (.GPUUtilizationPercent // "unsupported"),
+   (.MemoryActivityPercent // "unsupported")] | @tsv' observation.json
+```
+
+Columns: UUID, used bytes, total bytes, temperature (°C), GPU activity (%),
+memory access activity (%). No Live Console route or time-series collector is
+enabled by this command. Any failure exits nonzero without a report, database
+access or a listener. Do not upload
 raw host inventory without authorization. This is not a signed Pool evidence
 publisher and cannot grant capacity. The packaged CLI smoke uses CPU-only
 fixtures, not a physical driver.

@@ -57,7 +57,7 @@ func TestNodeNVIDIAObservationCLI(t *testing.T) {
 				ca = []byte("invalid CA")
 			}
 			marker := filepath.Join(dir, "collected")
-			probe := write("nvml", "#!/bin/sh\nset -eu\ntest \"$#\" -eq 0\n: > \"$CCP_TEST_NODE_GPU_MARKER\"\nprintf '"+uuid+",8589934592,1048576,42,0\\n'\n", 0700)
+			probe := write("nvml", "#!/bin/sh\nset -eu\ntest \"$#\" -eq 0\n: > \"$CCP_TEST_NODE_GPU_MARKER\"\nprintf '"+uuid+",8589934592,1048576,42,0,67,23\\n'\n", 0700)
 			total := "8192"
 			if tc == "GPU mismatch" {
 				total = "8190"

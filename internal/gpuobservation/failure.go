@@ -60,7 +60,7 @@ func PublicFailure(err error) (code, hint string) {
 		case FailureIdentityBefore:
 			return string(failure.stage), "check pinned Node identity, API connectivity and approved read-only scope before collection"
 		case FailureNVML:
-			return string(failure.stage), "check the trusted NVML helper, driver availability and bounded output"
+			return string(failure.stage), "check the trusted NVML helper built from this candidate, driver availability and bounded output"
 		case FailureSMI:
 			return string(failure.stage), "check the trusted nvidia-smi executable, driver availability and bounded output"
 		case FailureMismatch:

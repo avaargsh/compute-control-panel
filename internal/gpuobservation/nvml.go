@@ -22,6 +22,10 @@ type NVMLDeviceObservation struct {
 	TotalBytes, UsedBytes  uint64
 	TemperatureC           *uint32
 	VolatileUncorrectedECC *uint64
+	// The two sampled activity percentages come from a single driver query.
+	// Memory activity is distinct from framebuffer UsedBytes / TotalBytes.
+	GPUUtilizationPercent *uint32
+	MemoryActivityPercent *uint32
 }
 
 type NVMLSnapshot struct {
@@ -69,7 +73,7 @@ func parseNVML(raw []byte) ([]NVMLDeviceObservation, error) {
 		return nil, invalid
 	}
 	r := csv.NewReader(bytes.NewReader(raw))
-	r.FieldsPerRecord = 5
+	r.FieldsPerRecord = 7
 	seen := map[string]bool{}
 	var devices []NVMLDeviceObservation
 	for {
@@ -101,6 +105,17 @@ func parseNVML(raw []byte) ([]NVMLDeviceObservation, error) {
 				return nil, invalid
 			}
 			d.VolatileUncorrectedECC = &v
+		}
+		// NVML returns the pair from one call: both measured or both
+		// explicitly unsupported. Reject partial, legacy or invalid records.
+		if f[5] != "N/A" || f[6] != "N/A" {
+			gpu, e1 := strconv.ParseUint(f[5], 10, 32)
+			memory, e2 := strconv.ParseUint(f[6], 10, 32)
+			if e1 != nil || e2 != nil || gpu > 100 || memory > 100 {
+				return nil, invalid
+			}
+			gpuPercent, memoryPercent := uint32(gpu), uint32(memory)
+			d.GPUUtilizationPercent, d.MemoryActivityPercent = &gpuPercent, &memoryPercent
 		}
 		seen[uuid] = true
 		devices = append(devices, d)

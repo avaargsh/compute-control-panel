@@ -8,6 +8,8 @@
 typedef enum {NVML_SUCCESS=0,NVML_ERROR_NOT_SUPPORTED=3,NVML_ERROR_GPU_IS_LOST=15} nvmlReturn_t;
 typedef struct fake_device *nvmlDevice_t;
 typedef struct {unsigned long long total,free,used;} nvmlMemory_t;
+typedef struct {unsigned int gpu,memory;} nvmlUtilization_t;
+nvmlReturn_t nvmlDeviceGetUtilizationRates(nvmlDevice_t,nvmlUtilization_t*);
 nvmlReturn_t nvmlInit_v2(void);
 nvmlReturn_t nvmlShutdown(void);
 nvmlReturn_t nvmlDeviceGetCount_v2(unsigned int*);

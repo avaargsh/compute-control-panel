@@ -19,6 +19,7 @@ static int collect(void) {
         nvmlDevice_t device = NULL;
         char uuid[NVML_DEVICE_UUID_BUFFER_SIZE] = {0};
         nvmlMemory_t memory = {0};
+        nvmlUtilization_t utilization = {0};
         unsigned int temperature = 0;
         unsigned long long ecc = 0;
         rc = nvmlDeviceGetHandleByIndex_v2(i, &device);
@@ -37,11 +38,17 @@ static int collect(void) {
         nvmlReturn_t er = nvmlDeviceGetTotalEccErrors(device, NVML_MEMORY_ERROR_TYPE_UNCORRECTED,
                                                        NVML_VOLATILE_ECC, &ecc);
         if (er != NVML_SUCCESS && er != NVML_ERROR_NOT_SUPPORTED) return failed("ECC", er);
+        nvmlReturn_t ur = nvmlDeviceGetUtilizationRates(device, &utilization);
+        if (ur != NVML_SUCCESS && ur != NVML_ERROR_NOT_SUPPORTED) return failed("utilization", ur);
+        if (ur == NVML_SUCCESS && (utilization.gpu > 100 || utilization.memory > 100)) return 1;
         if (printf("%s,%llu,%llu,", uuid, memory.total, memory.used) < 0) return 1;
         if (tr == NVML_SUCCESS) { if (printf("%u,", temperature) < 0) return 1; }
         else if (fputs("N/A,", stdout) == EOF) return 1;
-        if (er == NVML_SUCCESS) { if (printf("%llu\n", ecc) < 0) return 1; }
-        else if (fputs("N/A\n", stdout) == EOF) return 1;
+        if (er == NVML_SUCCESS) { if (printf("%llu,", ecc) < 0) return 1; }
+        else if (fputs("N/A,", stdout) == EOF) return 1;
+        if (ur == NVML_SUCCESS) {
+            if (printf("%u,%u\n", utilization.gpu, utilization.memory) < 0) return 1;
+        } else if (fputs("N/A,N/A\n", stdout) == EOF) return 1;
     }
     return fflush(stdout) == EOF;
 }

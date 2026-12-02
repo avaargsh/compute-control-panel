@@ -13,11 +13,15 @@ import (
 
 func TestCollectScopedNodeGPUObservation(t *testing.T) {
 	const uuid = "GPU-aaaaaaaa-0000-1111-2222-bbbbbbbbbbbb"
-	for _, tc := range []string{"stable", "native mismatch", "node revision drift", "pod replaced", "List failure", "foreign claim", "missing UUIDs", "duplicate UUIDs", "invalid UUID", "relative probe", "same collectors", "missing probe", "directory probe", "nonexecutable SMI", "symlink alias", "hardlink alias", "distinct symlink"} {
+	for _, tc := range []string{"stable", "native mismatch", "native utilization invalid", "node revision drift", "pod replaced", "List failure", "foreign claim", "missing UUIDs", "duplicate UUIDs", "invalid UUID", "relative probe", "same collectors", "missing probe", "directory probe", "nonexecutable SMI", "symlink alias", "hardlink alias", "distinct symlink"} {
 		t.Run(tc, func(t *testing.T) {
 			dir := t.TempDir()
 			probe, smi := filepath.Join(dir, "nvml"), filepath.Join(dir, "smi")
-			if err := os.WriteFile(probe, []byte("#!/bin/sh\nprintf '"+uuid+",8589934592,1048576,42,0\\n'\n"), 0700); err != nil {
+			activity := "67,23"
+			if tc == "native utilization invalid" {
+				activity = "101,23"
+			}
+			if err := os.WriteFile(probe, []byte("#!/bin/sh\nprintf '"+uuid+",8589934592,1048576,42,0,"+activity+"\\n'\n"), 0700); err != nil {
 				t.Fatal(err)
 			}
 			total := "8192"
@@ -120,7 +124,7 @@ func TestCollectScopedNodeGPUObservation(t *testing.T) {
 					t.Fatalf("partial or invalid result: %+v %v", got, err)
 				}
 				want := map[string]FailureStage{
-					"native mismatch": FailureMismatch, "node revision drift": FailureConflict,
+					"native mismatch": FailureMismatch, "native utilization invalid": FailureNVML, "node revision drift": FailureConflict,
 					"pod replaced": FailureConflict, "List failure": FailurePodResources, "foreign claim": FailureConflict,
 				}[tc]
 				if invalidConfig {
@@ -130,8 +134,8 @@ func TestCollectScopedNodeGPUObservation(t *testing.T) {
 				if want == "" || code != string(want) || hint == "" || strings.Contains(hint, uuid) {
 					t.Fatalf("unexpected public failure code %q want %q", code, want)
 				}
-				if tc == "native mismatch" && lists != 0 {
-					t.Fatal("native mismatch reached kubelet")
+				if (tc == "native mismatch" || tc == "native utilization invalid") && (lists != 0 || nodeReads != 1 || podReads != 1) {
+					t.Fatal("native failure reached kubelet or second identity fence")
 				}
 				if invalidConfig && (nodeReads != 0 || podReads != 0 || lists != 0) {
 					t.Fatalf("invalid local configuration reached observation sources: nodes=%d pods=%d kubelet=%d", nodeReads, podReads, lists)
@@ -150,6 +154,11 @@ func TestCollectScopedNodeGPUObservation(t *testing.T) {
 				len(got.Native.NVML.Devices) != 1 || got.Native.NVML.Devices[0].UUID != uuid ||
 				refs.Snapshot.StartedAt.Before(got.Native.SMI.FinishedAt) {
 				t.Fatal("scoped native/reference projection did not preserve distinct observations")
+			}
+			device := got.Native.NVML.Devices[0]
+			if device.GPUUtilizationPercent == nil || *device.GPUUtilizationPercent != 67 ||
+				device.MemoryActivityPercent == nil || *device.MemoryActivityPercent != 23 {
+				t.Fatal("scoped collector lost utilization")
 			}
 		})
 	}

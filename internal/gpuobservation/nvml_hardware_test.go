@@ -34,6 +34,11 @@ func TestNVMLHardwareComparison(t *testing.T) {
 		} else {
 			t.Logf("%s temperature_c=unsupported", d.UUID)
 		}
+		if d.GPUUtilizationPercent != nil && d.MemoryActivityPercent != nil {
+			t.Logf("%s gpu_utilization_percent=%d memory_activity_percent=%d", d.UUID, *d.GPUUtilizationPercent, *d.MemoryActivityPercent)
+		} else {
+			t.Logf("%s utilization=unsupported", d.UUID)
+		}
 		if d.VolatileUncorrectedECC != nil {
 			t.Logf("%s volatile_uncorrected_ecc=%d", d.UUID, *d.VolatileUncorrectedECC)
 		} else {

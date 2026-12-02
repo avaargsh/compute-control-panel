@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 UUID = "GPU-aaaaaaaa-0000-1111-2222-bbbbbbbbbbbb"
 TOKEN = "installed-node-nvidia-test-only"
 CASES = {
-    "stable": 2, "wrong UID": 1, "replaced": 2, "revision drift": 2,
+    "stable": 2, "util-idle": 2, "util-unsupported": 2, "util-fail": 1, "util-late-fail": 1, "wrong UID": 1, "replaced": 2, "revision drift": 2,
     "deleted": 2, "denied": 2, "wrong CA": 0, "GPU mismatch": 1,
     "missing UUIDs": 0, "duplicate UUIDs": 0, "invalid UUID": 0,
     "relative probe": 0, "same collectors": 0,
@@ -96,7 +96,7 @@ def smoke(binary, probe, smi, revision, directory):
                     "CCP_GPU_API_CA_FILE": str(invalid_ca if case == "wrong CA" else cert),
                     "CCP_GPU_API_TOKEN_FILE": str(token),
                     "CCP_NVML_PROBE": str(probe), "CCP_NVIDIA_SMI": str(smi),
-                    "CCP_EXPECTED_GPU_UUIDS": UUID, "CCP_NVML_FIXTURE_MODE": "normal",
+                    "CCP_EXPECTED_GPU_UUIDS": UUID, "CCP_NVML_FIXTURE_MODE": case if case.startswith("util-") else "normal",
                     "CCP_SMI_FIXTURE_TOTAL": "8190" if case == "GPU mismatch" else "8192",
                 }
                 if case == "missing UUIDs":
@@ -127,7 +127,7 @@ def smoke(binary, probe, smi, revision, directory):
                 assert calls == [("/api/v1/nodes/node", "Bearer " + TOKEN)] * expected_reads, case
                 assert TOKEN not in result.stdout + result.stderr, case
                 assert "control plane listening" not in result.stderr, case
-                if case in ("stable", "distinct symlink"):
+                if case in ("stable", "distinct symlink", "util-idle", "util-unsupported"):
                     assert result.returncode == 0 and not result.stderr
                     report = json.loads(result.stdout)
                     assert report["schema"] == "ccp.node-nvidia-observation.v1"
@@ -142,6 +142,8 @@ def smoke(binary, probe, smi, revision, directory):
                     assert comparison["nvml"]["Devices"] == [{
                         "UUID": UUID, "TotalBytes": 8589934592, "UsedBytes": 1048576,
                         "TemperatureC": 42, "VolatileUncorrectedECC": 0,
+                        "GPUUtilizationPercent": None if case == "util-unsupported" else 0 if case == "util-idle" else 67,
+                        "MemoryActivityPercent": None if case == "util-unsupported" else 0 if case == "util-idle" else 23,
                     }]
                     assert comparison["nvidia_smi"]["Devices"] == [{"UUID": UUID, "TotalMiB": 8192, "UsedMiB": 17}]
                 else:
@@ -152,6 +154,7 @@ def smoke(binary, probe, smi, revision, directory):
                         "revision drift": "GPU_IDENTITY_CONFLICT", "deleted": "GPU_IDENTITY_AFTER",
                         "denied": "GPU_IDENTITY_AFTER", "wrong CA": "GPU_API_CONFIG",
                         "GPU mismatch": "GPU_INVENTORY_MISMATCH",
+                        "util-fail": "GPU_NVML_FAILED", "util-late-fail": "GPU_NVML_FAILED",
                     }.get(case, "GPU_LOCAL_CONFIG")
                     assert "reason_code=" + code in result.stderr and "hint=" in result.stderr, case
                     for private in (UUID, str(directory), str(probe), str(smi), "node-uid", "node/1",
@@ -162,7 +165,8 @@ def smoke(binary, probe, smi, revision, directory):
             source.shutdown()
             worker.join(timeout=5)
     print(f"installed_node_nvidia_consumer=PASS scenarios={len(CASES)} tls=verified cpu_fixture=true physical_gpu=false")
-    print("installed_node_nvidia_diagnostics=PASS stages=6 redaction=verified no_partial_report=true")
+    print("installed_node_nvidia_utilization=PASS measured=verified zero=verified unsupported=verified failed_before_second_get=verified physical_gpu=false")
+    print("installed_node_nvidia_diagnostics=PASS stages=7 redaction=verified no_partial_report=true")
 
 
 if __name__ == "__main__":

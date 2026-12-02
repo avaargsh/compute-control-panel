@@ -82,7 +82,7 @@ func TestKindScopedPodResourcesIdentity(t *testing.T) {
 		const uuid = "GPU-aaaaaaaa-0000-1111-2222-bbbbbbbbbbbb"
 		dir := t.TempDir()
 		probe, smi := filepath.Join(dir, "nvml"), filepath.Join(dir, "smi")
-		if err := os.WriteFile(probe, []byte("#!/bin/sh\nprintf '"+uuid+",8589934592,1048576,42,0\\n'\n"), 0700); err != nil {
+		if err := os.WriteFile(probe, []byte("#!/bin/sh\nprintf '"+uuid+",8589934592,1048576,42,0,67,23\\n'\n"), 0700); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(smi, []byte("#!/bin/sh\nprintf '"+uuid+", 8192, 17\\n'\n"), 0700); err != nil {
