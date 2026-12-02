@@ -83,6 +83,7 @@ if [[ "$release" == true ]]; then
   for file in LICENSE NOTICE; do
     install -m 0644 "$file" "$payload/$file"
   done
+  python3 scripts/collect-release-licenses.py --bin-dir "$payload/bin" --output "$payload/THIRD-PARTY-LICENSES.txt"
 fi
 # Install the private, no-overwrite report saver alongside (not as one of)
 # the five native binaries.

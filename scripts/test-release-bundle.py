@@ -26,6 +26,9 @@ class ReleaseBundleTest(unittest.TestCase):
         for name in ("package-candidate.sh", "check-release-identity.sh"):
             self.write("scripts/" + name, (HERE / name).read_text())
         self.write("scripts/build-date.sh", "echo 2026-12-02T00:00:00Z\n")
+        # Fixture build output is shell scripts, not Go binaries. Actual collector
+        # behavior is covered separately and by the real Go release rehearsal.
+        self.write("scripts/collect-release-licenses.py", "import pathlib, sys\npathlib.Path(sys.argv[-1]).write_text('third-party fixture only\\n')\n")
         self.write(".gitignore", "bin/\ndist/\n")
         self.write("scripts/save-gpu-observation.sh", "fixture\n")
         for name in ("docs/operations/CANDIDATE-BUNDLE.md", "docs/product/LIVE-CONSOLE-LOCAL-QUICKSTART.md", "docs/product/DEMO-CONSOLE-QUICKSTART.md", "docs/security/CONSOLE-SESSION-V0.md", "native/nvml_probe/main.c", "native/nvml_probe/README.md", "migrations/0001_core.sql", "LICENSE", "NOTICE"):
@@ -95,6 +98,7 @@ done
         root = out / archive.name.removesuffix(".tar.gz")
         self.assertTrue((root / "LICENSE").is_file())
         self.assertTrue((root / "NOTICE").is_file())
+        self.assertEqual((root / "THIRD-PARTY-LICENSES.txt").read_text(), "third-party fixture only\n")
         for name in verify.BINARIES:
             self.assertIn("v0.1.0 (commit " + self.sha, subprocess.check_output([root / name, "--version"], text=True))
         with self.assertRaises(verify.InvalidCandidate):
@@ -133,7 +137,7 @@ done
         archive = self.release()
         with tarfile.open(archive, "r:gz") as tar:
             members = [(m, tar.extractfile(m).read() if m.isfile() else None) for m in tar]
-        for mutation in ("version", "license"):
+        for mutation in ("version", "license", "third-party"):
             with self.subTest(mutation=mutation):
                 import io
                 root = archive.name.removesuffix(".tar.gz")
@@ -141,8 +145,10 @@ done
                 if mutation == "version":
                     key = root + "/BUILD-INFO.txt"
                     files[key] = files[key].replace(b"version=v0.1.0", b"version=v0.2.0")
-                else:
+                elif mutation == "license":
                     del files[root + "/LICENSE"]
+                else:
+                    del files[root + "/THIRD-PARTY-LICENSES.txt"]
                 manifest = root + "/SHA256SUMS"
                 files[manifest] = "".join(f"{hashlib.sha256(data).hexdigest()}  ./{name[len(root)+1:]}\n" for name, data in sorted(files.items()) if name != manifest).encode()
                 with tarfile.open(archive, "w:gz") as tar:

@@ -403,3 +403,15 @@ promote candidate SQL or use administrator credentials as service credentials.
 
 Independent review, main-branch governance, physical GPU evidence, and
 production deployment acceptance remain separate gates.
+
+### Third-party license collection in release mode
+
+Stable release-mode archives additionally require `THIRD-PARTY-LICENSES.txt`.
+The packager derives the exact linked Go modules from the five built binaries,
+checks module checksums against the committed go.sum, collects upstream legal
+texts and conservatively includes Go toolchain legal documents, grouping only
+byte-identical texts. Candidate-mode archive contracts remain unchanged. This
+filename-based inventory is not package-level legal clearance or proof that
+all toolchain components are linked. Maintainers must review the actual release
+inventory, applicable copyright notices and any separate container/native
+components before distributing the release.
