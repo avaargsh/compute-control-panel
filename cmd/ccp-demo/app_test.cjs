@@ -1239,6 +1239,56 @@ test("Live source diagnosis is fenced to the same session as its read", async ()
   }
 });
 
+test("GPU reference reads are explicit, session-fenced and accept only bounded public summaries", async () => {
+  const { readSnapshot } = await preview([]);
+  const session = { authenticated: true, project_id: "project-a", csrf_token: "session-a" };
+  const snapshot = { data_mode: "live", items: [] };
+  const summary = (a, b) => ({ state: "MATCHED_REFERENCES", counts: {
+    same_resource_plugin_references: a, namespace_claim_references: b,
+  } });
+  for (const [status, body, expected] of [
+    [200, summary(2, 1), { state: "MATCHED_REFERENCES", plugin: 2, claim: 1 }],
+    [200, summary(0, 65536), { state: "MATCHED_REFERENCES", plugin: 0, claim: 65536 }],
+    ...["UNKNOWN", "STALE", "CONFLICT"].map(state => [200, { state }, { state }]),
+    [404, null, { state: "NOT_ENABLED" }],
+    [502, { message: "PRIVATE_SOURCE" }, { state: "FAILED" }],
+    [200, summary(0, 0), { state: "FAILED" }],
+    [200, summary(-1, 2), { state: "FAILED" }],
+    [200, summary(65536, 1), { state: "FAILED" }],
+    [200, summary(1.5, 2), { state: "FAILED" }],
+    [200, summary("1", 2), { state: "FAILED" }],
+    [200, { state: "UNKNOWN", counts: { same_resource_plugin_references: 99 } }, { state: "FAILED" }],
+    [200, { ...summary(1, 2), device_id: "PRIVATE_DEVICE" }, { state: "FAILED" }],
+    [200, { state: "FREE" }, { state: "FAILED" }],
+    [200, null, { state: "FAILED" }],
+  ]) {
+    const paths = [];
+    let result;
+    const fetcher = async (path, options) => {
+      paths.push(path);
+      assert.equal(options.cache, "no-store");
+      assert.equal(options.credentials, "same-origin");
+      assert.equal(options.redirect, "error");
+      if (path.endsWith("/session")) return { ok: true, json: async () => session };
+      if (path.endsWith("/observations")) return { ok: true, json: async () => snapshot };
+      assert.equal(path, "/api/v1/gpu-references");
+      return { ok: status === 200, status, json: async () => body };
+    };
+    assert.equal(await readSnapshot("live", fetcher, null, value => { result = value; }), snapshot);
+    assert.deepEqual(JSON.parse(JSON.stringify(result)), expected);
+    assert.deepEqual(paths, ["/api/v1/console/session", "/api/v1/observations", "/api/v1/gpu-references", "/api/v1/console/session"]);
+  }
+  let calls = 0, released = false;
+  await assert.rejects(readSnapshot("live", async path => {
+    calls++;
+    const body = path.endsWith("/observations") ? snapshot : path.endsWith("/gpu-references") ? summary(2, 1) :
+      calls === 1 ? session : { ...session, csrf_token: "session-b" };
+    return { ok: true, json: async () => body };
+  }, null, () => { released = true; }), /session or scope changed/);
+  assert.equal(calls, 4);
+  assert.equal(released, false, "a replaced session must not receive reference data");
+});
+
 test("live login and logout reuse same-origin endpoints and reject unverified responses", async () => {
   const { login, logout } = await preview([]);
   const calls = [];
@@ -1270,9 +1320,11 @@ async function liveLifecycle(load, snapshot = (n, record) => record(n === 2 ? "i
   };
   const clusters = new Element();
   clusters.dataset = { page: "clusters" };
+  const gpus = new Element();
+  gpus.dataset = { page: "gpus" };
   const doc = new Element();
   Object.assign(doc, { body: { dataset: { mode: "live" } }, visibilityState: "visible",
-    getElementById: get, createElement: () => new Element(), querySelectorAll: () => [clusters] });
+    getElementById: get, createElement: () => new Element(), querySelectorAll: () => [clusters, gpus] });
   for (const id of ["username", "password"]) get(id).focus = () => { doc.activeElement = get(id); };
   const win = new Element();
   const session = { authenticated: true, project_id: "project-a", csrf_token: "fixture-session" };
@@ -1288,6 +1340,7 @@ async function liveLifecycle(load, snapshot = (n, record) => record(n === 2 ? "i
   });
   let resolveRead, reads = 0, sessionReads = 0, authenticated = initiallyAuthenticated;
   let failLogout = false, loginStatus = 0, observationStatus = 0, observationError, sessionFailure, interval;
+  let referenceReads = 0, referenceBody = { state: "UNKNOWN" }, referenceStatus = 200;
   let deadlineController, stalledSignal;
   const deadlines = { timeout(ms) {
     assert.equal(ms, 35000, "browser deadline must allow the 30s server write timeout");
@@ -1313,6 +1366,10 @@ async function liveLifecycle(load, snapshot = (n, record) => record(n === 2 ? "i
       authenticated = false;
       return { ok: true, status: 204 };
     }
+    if (path.endsWith("/gpu-references")) {
+      referenceReads++;
+      return { ok: referenceStatus === 200, status: referenceStatus, json: async () => referenceBody };
+    }
     if (path.endsWith("/observations")) {
       const n = ++reads;
       if (n === 2) {
@@ -1334,7 +1391,10 @@ async function liveLifecycle(load, snapshot = (n, record) => record(n === 2 ? "i
   const ready = load({ document: doc, window: win, Node: Element, fetch: fetcher, crypto, TextEncoder, AbortSignal: deadlines,
     setTimeout: () => 1, clearTimeout: () => {}, setInterval: fn => { interval = fn; } });
   await ready;
-  return { get, doc, win, selectClusters: () => clusters.click(), reads: () => reads, resolveRead, tick: () => interval(),
+  return { get, doc, win, selectClusters: () => clusters.click(), selectGPUs: () => gpus.click(),
+    reads: () => reads, resolveRead, tick: () => interval(),
+    referenceReads: () => referenceReads,
+    setReference: (body, status = 200) => { referenceBody = body; referenceStatus = status; },
     expireRead: () => {
       assert.ok(stalledSignal, "stalled browser fetch has no deadline");
       assert.equal(stalledSignal, deadlineController.signal);
@@ -1353,6 +1413,40 @@ async function liveLifecycle(load, snapshot = (n, record) => record(n === 2 ? "i
     hide: () => { doc.visibilityState = "hidden"; doc.visibilitychange(); },
     show: () => { doc.visibilityState = "visible"; doc.visibilitychange(); } };
 }
+
+test("GPU reference panel is Live-only, explicit and clears at the next refresh or logout", async () => {
+  const demo = await preview([]);
+  assert.ok(!demo.gpus.includes("读取 GPU 引用"));
+  const ui = await liveLifecycle(ctx => vm.runInNewContext(app, ctx, { filename: "app.js" }));
+  assert.ok(!ui.view().includes("读取 GPU 引用"));
+  ui.selectGPUs();
+  assert.ok(ui.view().includes("尚未读取"));
+  assert.equal(ui.referenceReads(), 0);
+  ui.setReference({ state: "MATCHED_REFERENCES", counts: {
+    same_resource_plugin_references: 2, namespace_claim_references: 1,
+  } });
+  const pending = ui.click("读取 GPU 引用");
+  assert.ok(!ui.view().includes("同资源插件引用"));
+  ui.resolveRead();
+  await pending;
+  assert.equal(ui.referenceReads(), 1);
+  assert.ok(ui.view().includes("引用已匹配"));
+  assert.equal(metric(ui.view(), "同资源插件引用"), "2");
+  assert.equal(metric(ui.view(), "命名空间 Claim 引用"), "1");
+  await ui.get("refresh").click();
+  assert.equal(ui.referenceReads(), 1);
+  assert.ok(ui.view().includes("尚未读取"));
+  assert.ok(!ui.view().includes("同资源插件引用"));
+  ui.setReference({ state: "CONFLICT" });
+  await ui.click("读取 GPU 引用");
+  assert.ok(ui.view().includes("证据冲突"));
+  assert.ok(!ui.view().includes("同资源插件引用"));
+  ui.setReference(null, 404);
+  await ui.click("读取 GPU 引用");
+  assert.ok(ui.view().includes("未启用或入口不可用") && ui.view().includes("current-node"));
+  await ui.get("logout").click();
+  assert.ok(!ui.view().includes("GPU 引用摘要") && !ui.view().includes("未启用或入口不可用"));
+});
 
 test("Live login form prevents native submission, clears credentials and serializes retries", async () => {
   const ui = await liveLifecycle(ctx => vm.runInNewContext(app, ctx, { filename: "app.js" }));

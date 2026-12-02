@@ -17,9 +17,30 @@ import (
 	"time"
 
 	"github.com/avaargsh/compute-control-panel/internal/consoleauth"
+	"github.com/avaargsh/compute-control-panel/internal/consoleui"
+	"github.com/avaargsh/compute-control-panel/internal/gpuobservation"
 	"github.com/avaargsh/compute-control-panel/internal/kubeinventory"
 	"golang.org/x/crypto/bcrypt"
 )
+
+// Inject only the already authenticated reference reader seam. This gives
+// the real browser and API coverage with no host kubelet or physical GPU.
+type browserReferenceFixture struct {
+	t     *testing.T
+	calls atomic.Int32
+}
+
+func (r *browserReferenceFixture) Read(_ context.Context, tenant string, projects []string, resource string) (gpuobservation.NodeReferenceSummary, error) {
+	if tenant != "tenant-a" || len(projects) != 1 || projects[0] != "project-a" || resource != "nvidia.com/gpu" {
+		r.t.Error("unexpected trusted reference scope")
+	}
+	if r.calls.Add(1) == 1 {
+		return gpuobservation.NodeReferenceSummary{State: gpuobservation.ReferencesMatched, Counts: &gpuobservation.NodeReferenceCounts{
+			SameResourcePluginReferences: 2, NamespaceClaimReferences: 1,
+		}}, nil
+	}
+	return gpuobservation.NodeReferenceSummary{State: gpuobservation.ReferencesStale}, nil
+}
 
 // Exercise the actual Live UI, session manager and Kubernetes HTTPS adapter
 // in Chromium. The upstream Node object is a fixture, not a real GPU/cluster.
@@ -40,7 +61,7 @@ func TestLiveConsoleChromium(t *testing.T) {
 			return
 		}
 		call := calls.Add(1)
-		if call == 4 || call > 6 {
+		if call == 4 || call > 8 {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
@@ -98,8 +119,16 @@ func TestLiveConsoleChromium(t *testing.T) {
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("default UI route status=%d", w.Code)
 	}
-	cfg.UIEnabled = true
-	server.Config.Handler, err = newLiveHandler(cfg)
+	reader, err := kubeinventory.NewReader(cfg.Inventory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	references := &browserReferenceFixture{t: t}
+	api, err := consoleauth.NewHandlerWithGPUReferences(cfg.Auth, reader, references, "nvidia.com/gpu")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.Config.Handler, err = consoleui.LiveHandler(server.Listener.Addr().String(), api)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,12 +141,16 @@ func TestLiveConsoleChromium(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Chromium UI test failed: %v\n%s", err, output)
 	}
-	if !strings.Contains(string(output), "live_console_chromium=PASS upstream=fixture physical_gpu=false") || calls.Load() < 6 {
+	if !strings.Contains(string(output), "live_console_chromium=PASS upstream=fixture physical_gpu=false") || calls.Load() < 8 {
 		t.Fatalf("missing browser or source acceptance evidence: calls=%d output=%s", calls.Load(), output)
 	}
 	if !strings.Contains(string(output), "live_console_empty_recovery=PASS filtered=verified empty=verified retry=verified") {
 		t.Fatalf("missing empty-result recovery evidence: %s", output)
 	}
+	if !strings.Contains(string(output), "live_console_gpu_reference_ui=PASS explicit_read=verified matched_counts=verified stale_cleared=verified physical_gpu=false") || references.calls.Load() != 2 {
+		t.Fatalf("missing explicit GPU reference UI evidence: calls=%d output=%s", references.calls.Load(), output)
+	}
+	t.Log("live_console_gpu_reference_ui=PASS explicit_read=verified matched_counts=verified stale_cleared=verified physical_gpu=false")
 	t.Log("live_console_empty_recovery=PASS filtered=verified empty=verified retry=verified")
 	t.Log("live_console_chromium=PASS upstream=fixture physical_gpu=false")
 }

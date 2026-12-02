@@ -6,6 +6,7 @@ const $ = (id) => document.getElementById(id);
 const liveMode = document.body?.dataset?.mode === "live";
 const state = { page: "dashboard", selectedNode: null, selectedGPUReport: null, selectedGPUKey: null, items: [], generatedAt: "", loaded: false, failed: false };
 let liveRecovery = null;
+let liveGPUReferences = null;
 let freshnessTimer = null;
 // Track the last rendered in-memory snapshot so row indices can never restore
 // focus onto another observation after a fetch.
@@ -831,6 +832,60 @@ function renderClusters(root, now) {
   root.append(note("源数据缺失、过期或状态不明确时，界面会展示 UNKNOWN/STALE；不将未知状态默认渲染为正常。"));
 }
 
+const gpuReferenceMessages = {
+  NOT_ENABLED: ["未启用或入口不可用", "此 Console 未提供 GPU 引用入口（404）。请管理员确认独立只读引用源的部署配置。"],
+  FAILED: ["读取失败", "引用证据未能通过读取或格式校验；请管理员检查已绑定的 Node、命名空间及本地 PodResources 源。"],
+  UNKNOWN: ["证据未知", "没有可验证的正向引用证据；不代表 GPU 空闲或引用数为零。"],
+  STALE: ["证据过期", "引用证据超出有效窗口，未展示任何数量。"],
+  CONFLICT: ["证据冲突", "Node 身份、版本或命名空间证据不一致，未展示任何数量。"],
+  MATCHED_REFERENCES: ["引用已匹配", "下列正向引用记录并非物理设备数量；Claim 可能涉及零个或多个 GPU。"],
+};
+
+function renderGPUReferences() {
+  const box = node("section", "panel gpu-reference-panel");
+  box.setAttribute("aria-labelledby", "gpu-reference-title");
+  const heading = node("div", "panel-head");
+  const title = node("h2", "", "本机 GPU 引用摘要（可选）");
+  title.id = "gpu-reference-title";
+  heading.append(title);
+  heading.append(node("span", "", "独立只读来源"));
+  box.append(heading);
+  const body = node("div", "gpu-reference-body");
+  body.append(node("p", "", "仅限部署管理员绑定的一个 Node、命名空间及资源类型，与页面筛选无关。不能用于计算空闲 GPU、调度或释放。"));
+  const result = liveGPUReferences;
+  const status = node("div", "gpu-reference-result");
+  status.setAttribute("role", "status");
+  if (result) {
+    const [label, hint] = gpuReferenceMessages[result.state];
+    status.append(node("strong", "", label));
+    status.append(node("p", "", hint));
+    if (result.state === "MATCHED_REFERENCES") {
+      const counts = node("div", "gpu-reference-counts");
+      counts.append(metric("同资源插件引用", result.plugin, "仅为引用记录"));
+      counts.append(metric("命名空间 Claim 引用", result.claim, "不等同于设备数量"));
+      status.append(counts);
+    }
+  } else {
+    status.append(node("strong", "", "尚未读取"));
+    status.append(node("p", "", "点击读取一次；结果在下一次刷新、会话失效或退出时清除。"));
+  }
+  body.append(status);
+  const action = node("button", "refresh-btn session-primary", "读取 GPU 引用");
+  action.id = "gpu-reference-action";
+  action.type = "button";
+  action.addEventListener("click", async () => {
+    if (liveBusy || state.page !== "gpus" || state.failed || !state.loaded ||
+        document.visibilityState === "hidden") return;
+    await runLiveAction("references");
+    if (state.page === "gpus" && document.visibilityState !== "hidden" && document.activeElement === document.body) {
+      ($("gpu-reference-action") ?? $("refresh")).focus();
+    }
+  });
+  body.append(action);
+  box.append(body);
+  return box;
+}
+
 function renderGPUs(root, now) {
   const items = gpuItems();
   const groups = groupReported(items);
@@ -840,6 +895,7 @@ function renderGPUs(root, now) {
   cards.append(metric("Node 上报 Allocatable", aggregateReported(groups, "allocatable", now), "不代表空闲 GPU · 未扣除运行中 Pod 的占用"));
   root.append(cards);
   renderReportedGroups(root, groups, now);
+  if (liveMode) root.append(renderGPUReferences());
   const page = recordPage(items, now);
   if (state.selectedGPUReport && page.items.includes(state.selectedGPUReport)) {
     root.append(renderGPUDetail(state.selectedGPUReport, now));
@@ -1065,7 +1121,7 @@ class ConsoleSessionError extends Error {}
 // Never automatically retry an authentication mutation.
 const consoleRequestTimeoutMs = 35000;
 
-async function readObservationSnapshot(mode, fetcher = fetch, onSession = null) {
+async function readObservationSnapshot(mode, fetcher = fetch, onSession = null, onReferences = null) {
   if (mode !== "demo" && mode !== "live") throw new Error("unknown observation mode");
   const read = async (path) => {
     const response = await fetcher(path, {
@@ -1140,10 +1196,14 @@ async function readObservationSnapshot(mode, fetcher = fetch, onSession = null) 
     throw new Error("unsafe source, mode or scope");
   }
   if (mode === "live") {
+    // An explicit reference read shares the before/after session fence with
+    // fresh Node observations. Do not retain the optional result if it fails.
+    const references = onReferences ? await readGPUReferences(fetcher) : null;
     const after = await sessionFence();
     if (after.project !== before.project || after.token !== before.token) {
       throw new ConsoleSessionError("console session or scope changed");
     }
+    if (onReferences) onReferences(references);
   }
   return payload;
 }
@@ -1158,6 +1218,28 @@ async function consoleRequest(path, options = {}, fetcher = fetch) {
   });
   if (!response.ok) throw new ConsoleHTTPError(path, response.status);
   return response;
+}
+
+// Only the bounded public state/count contract is allowed into the UI.
+async function readGPUReferences(fetcher) {
+  try {
+    const payload = await (await consoleRequest("/api/v1/gpu-references", {}, fetcher)).json();
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) return { state: "FAILED" };
+    if (["UNKNOWN", "STALE", "CONFLICT"].includes(payload.state) && Object.keys(payload).length === 1) {
+      return { state: payload.state };
+    }
+    const counts = payload.counts;
+    if (payload.state === "MATCHED_REFERENCES" && Object.keys(payload).length === 2 &&
+        counts && typeof counts === "object" && Object.keys(counts).length === 2) {
+      const plugin = counts.same_resource_plugin_references;
+      const claim = counts.namespace_claim_references;
+      if (Number.isInteger(plugin) && Number.isInteger(claim) && plugin >= 0 && claim >= 0 &&
+          plugin + claim > 0 && plugin + claim <= 65536) return { state: payload.state, plugin, claim };
+    }
+    return { state: "FAILED" };
+  } catch (error) {
+    return { state: error instanceof ConsoleHTTPError && error.status === 404 ? "NOT_ENABLED" : "FAILED" };
+  }
 }
 
 async function liveLogin(username, password, fetcher = fetch) {
@@ -1188,6 +1270,7 @@ let liveSessionMarker = null;
 function clearLive(message, { pending = false, neutral = false, recovery = null } = {}) {
   const failed = !pending;
   liveRecovery = recovery;
+  liveGPUReferences = null;
   if (failed) { liveSessionMarker = null; resetRecordFilters(); resetDetails(); }
   state.selectedGPUReport = null;
   state.items = [];
@@ -1218,10 +1301,11 @@ async function runLiveAction(action) {
   liveBusy = true;
   const epoch = ++liveEpoch;
   let loginPending = action === "login";
-  if (action !== "refresh") { liveSessionMarker = null; resetRecordFilters(); resetDetails(); }
+  const inventoryRead = action === "refresh" || action === "references";
+  if (!inventoryRead) { liveSessionMarker = null; resetRecordFilters(); resetDetails(); }
   // A loading state must not render even empty success metrics.
   clearLive("正在验证 Live 会话…", { pending: true });
-  liveControls(action);
+  liveControls(inventoryRead ? "refresh" : action);
   try {
     if (action === "login") {
       const username = $("username").value;
@@ -1237,7 +1321,7 @@ async function runLiveAction(action) {
       if (epoch === liveEpoch) clearLive("已退出登录", { neutral: true, recovery: "signed-out" });
       return;
     }
-    let marker = null;
+    let marker = null, references = null;
     const payload = await readObservationSnapshot("live", fetch, sessionMarker => {
       marker = sessionMarker;
       if (epoch !== liveEpoch || document.visibilityState === "hidden") return;
@@ -1249,9 +1333,10 @@ async function runLiveAction(action) {
         resetDetails();
         renderTimed();
       }
-    });
+    }, action === "references" ? result => { references = result; } : null);
     if (epoch !== liveEpoch || document.visibilityState === "hidden") return;
     liveSessionMarker = marker;
+    liveGPUReferences = references;
     replaceObservationItems(payload.items);
     state.generatedAt = payload.generated_at;
     state.loaded = true;

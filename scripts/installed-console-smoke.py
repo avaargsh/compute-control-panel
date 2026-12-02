@@ -452,9 +452,12 @@ def smoke(binary, directory):
                     assert ("installed_live_session_failure_ui=PASS injected_session_http503=verified"
                             " source_hint=absent redaction=verified recovery=verified"
                             ) in result.stdout.splitlines(), "missing installed session failure UI evidence"
+                    assert ("installed_live_gpu_reference_ui=PASS default_off=verified explicit_read=verified"
+                            " mobile=verified no_counts=verified"
+                            ) in result.stdout.splitlines(), "missing installed GPU reference UI evidence"
                     assert calls[before:] == [
                         ("/api/v1/nodes?limit=100", "Bearer " + value)
-                        for value in (TOKEN_A, DENIED_TOKEN, TOKEN_B, TOKEN_B)
+                        for value in (TOKEN_A, DENIED_TOKEN, TOKEN_B, TOKEN_B, TOKEN_B)
                     ], "unexpected browser upstream request sequence"
                 finally:
                     stop(process)

@@ -202,9 +202,16 @@ the `-check-node-source` command suffix for the administrator; run it using the
 same configured launch arguments on the Console host, then retry the browser
 read. The browser never executes this CLI check or accepts cluster credentials.
 
-The browser UI currently renders Node.status observations only. GPU reference
-summaries are available through the separately enabled API in section 6, not
-an implemented GPU-reference UI. The Compute Pool handler in the integrated
+The browser's ordinary resource views render Node.status observations. The
+GPUs page also offers an explicit **读取 GPU 引用** action for the separately
+enabled API in section 6. It rereads the Node snapshot and requests the optional
+summary within the same pre/post session fence. No automatic poll calls this
+endpoint. The panel shows disabled/failed, unknown, stale or conflicting evidence
+without counts; only a matched positive summary shows plugin-reference and
+namespace Claim-reference counts. It is not a device list or free-capacity
+calculation, and its scope is the operator-pinned binding, not a UI filter.
+Results clear at the next inventory refresh, session invalidation or logout.
+The Compute Pool handler in the integrated
 candidate is deliberately **unmounted** until a production authority resolver
 is configured and verified. Do not treat `/api/v1/compute-pool` as a usable
 endpoint or promise a resource-management operation from this preview.
@@ -254,7 +261,9 @@ curl -fsS --cacert "$work/console.crt" -b "$work/cookies" \
 ```
 
 A successful response reports a state and only includes reference counts when
-the evidence matches. An unreachable or denied source fails closed (502); an
+the evidence matches. The GPUs page's optional reference panel displays this
+same bounded summary only after an explicit read; no physical GPU IDs, Pod
+identities or credentials are shown. An unreachable or denied source fails closed (502); an
 empty or uncertain result does not prove a device free. After logout, replaying
 the old cookie must return 401 while the route is enabled. This is a read-only
 reference view: it cannot grant capacity, schedule workloads or prove physical

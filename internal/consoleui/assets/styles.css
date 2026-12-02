@@ -142,6 +142,14 @@ tbody tr:hover { background: #fafdfd; }
 .preflight-guide p:last-child { margin-bottom: 0; }
 .preflight-guide code { font-size: 12px; font-weight: 650; color: #244b55; overflow-wrap: anywhere; }
 .recovery-panel button { margin-top: 4px; min-height: 44px; }
+.gpu-reference-body { padding: 16px 21px 20px; color: #526982; font-size: 13px; line-height: 1.6; }
+.gpu-reference-body p { margin: 0 0 12px; overflow-wrap: anywhere; }
+.gpu-reference-result { background: #f4f7fa; border: 1px solid #d7e1ec; border-radius: 8px; padding: 12px 14px; margin-bottom: 12px; }
+.gpu-reference-result strong { display: block; color: #31465d; margin-bottom: 4px; }
+.gpu-reference-result p:last-child { margin-bottom: 0; }
+.gpu-reference-counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 10px; }
+.gpu-reference-counts .metric-card { padding: 12px; }
+.gpu-reference-body button { min-height: 44px; }
 .footer { padding-top: 24px; color: #acb5c2; font-size: 10px; text-align: center; }
 @media (max-width: 1000px) { .sidebar { width: 205px; flex-basis: 205px; } .content { padding: 25px; } .topbar { padding: 0 25px; } .card-grid { gap: 10px; } }
 @media (max-width: 680px) {
@@ -166,7 +174,8 @@ tbody tr:hover { background: #fafdfd; }
   .session-actions { flex: 1 1 100%; }
   .session-actions .refresh-btn { flex: 1; min-height: 44px; }
   .recovery-panel { padding: 18px; }
-  .recovery-panel button { width: 100%; }
+  .recovery-panel button, .gpu-reference-body button { width: 100%; }
+  .gpu-reference-body { padding: 14px 16px 16px; }
   .resource-group-action, .panel-compact .node-detail-link, .node-detail .filter-button { min-height: 44px; }
   .record-page-footer .record-pagination { width: 100%; }
   .record-page-footer .record-pagination button { flex: 1; }
