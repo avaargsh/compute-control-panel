@@ -87,10 +87,17 @@ h1 { font-size: 25px; margin: 0; letter-spacing: -.8px; font-weight: 750; }
 .metric-value { font-size: 31px; font-weight: 800; letter-spacing: -1.2px; margin: 13px 0 6px; font-variant-numeric: tabular-nums; }
 .metric-hint { color: #9ba7b6; font-size: 11px; }
 .attention-summary { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 18px; padding: 15px 20px; background: #fff8e9; color: #775525; border: 1px solid #f1ddad; border-radius: 9px; }
-.attention-summary strong { display: block; font-size: 14px; }
+.attention-summary.healthy { background: #edf6f3; color: #235e4c; border-color: #c9e2d8; }
+.attention-summary h2 { font-size: 16px; margin: 0; }
 .attention-summary p { margin: 5px 0 0; font-size: 12px; line-height: 1.5; }
+.dashboard-task-message { flex: 1 1 240px; min-width: 0; }
+.dashboard-task-breakdown { font-weight: 650; }
+.dashboard-task-actions { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.dashboard-task-actions button { min-height: 44px; white-space: normal; }
 .attention-action { color: #69420b; background: #fff; border: 1px solid #b77818; border-radius: 7px; padding: 9px 12px; font-size: 12px; font-weight: 650; }
 .attention-action:hover { background: #fff4d7; }
+.attention-summary.healthy .attention-action { color: #fff; background: #256d54; border-color: #256d54; }
+.attention-summary.healthy .attention-action:hover { background: #1d5945; }
 .filter-button { background: #fff; color: #425570; border: 1px solid #d7e1ec; border-radius: 7px; padding: 9px 13px; font-size: 12px; font-weight: 600; }
 .resource-group-action { min-height: 38px; white-space: normal; }
 .node-detail-link { border: 0; padding: 3px 0; background: none; color: #12627a; font-size: inherit; font-weight: 700; text-align: left; text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; }
@@ -153,6 +160,8 @@ tbody tr:hover { background: #fafdfd; }
 .footer { padding-top: 24px; color: #acb5c2; font-size: 10px; text-align: center; }
 @media (max-width: 1000px) { .sidebar { width: 205px; flex-basis: 205px; } .content { padding: 25px; } .topbar { padding: 0 25px; } .card-grid { gap: 10px; } }
 @media (max-width: 680px) {
+  .dashboard-task-actions { width: 100%; }
+  .dashboard-task-actions button { flex: 1 1 140px; }
   .app { display: block; }
   .sidebar { width: 100%; padding: 13px 14px 9px; }
   .brand { padding: 1px 3px 11px; }

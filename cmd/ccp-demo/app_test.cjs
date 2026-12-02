@@ -681,6 +681,44 @@ test("Dashboard attention entry reuses the shared filter and clears focus when f
   assert.equal(ui.readCount(), 1);
 });
 
+test("Dashboard starts with a health-aware task choice, not an empty alert list", async () => {
+  const ui = await preview([nodeRecord("ready", "AVAILABLE", ""), quantity("4", "3")]);
+  ui.selectClusters();
+  statusFilter(ui, "ATTENTION");
+  ui.selectDashboard();
+  assert.ok(ui.view().includes("1 个节点 Ready 观察正常"));
+  assert.ok(!ui.view().includes("查看需关注节点"));
+  ui.click("查看全部节点");
+  assert.equal(ui.get("record-status").value, "ALL");
+  assert.equal(ui.get("record-count").textContent, "匹配 1 / 1 · 显示 1–1");
+  ui.selectGPUs();
+  query(ui, "not-found");
+  statusFilter(ui, "AVAILABLE");
+  resourceFilter(ui, "example.com/gpu");
+  ui.selectDashboard();
+  ui.click("查看 GPU 资源上报");
+  assert.equal(ui.get("page-title").textContent, "GPU 资源上报");
+  assert.deepEqual([ui.get("record-query").value, ui.get("record-status").value, ui.get("record-resource").value], ["", "ALL", ""]);
+  assert.equal(ui.get("record-count").textContent, "匹配 1 / 1 · 显示 1–1");
+  assert.equal(ui.readCount(), 1);
+});
+
+test("Dashboard exposes the current attention breakdown without claiming device health", async () => {
+  const ui = await preview([
+    nodeRecord("ready", "AVAILABLE", ""), nodeRecord("degraded"),
+    nodeRecord("not-ready", "UNAVAILABLE", "NODE_NOT_READY"),
+    nodeRecord("unknown", "UNKNOWN", "NODE_READY_UNKNOWN"),
+    { ...nodeRecord("expired", "AVAILABLE", ""), expires_at: "2026-11-25T00:00:00Z" },
+  ]);
+  assert.ok(ui.dashboard.includes("4 个节点需要关注"));
+  assert.ok(ui.dashboard.includes("不可用 1 · 需关注 1 · 未验证 1 · 观察过期 1"));
+  assert.ok(ui.dashboard.some(value => value.includes("不代表 GPU 物理设备健康")));
+  ui.selectDashboard();
+  ui.click("查看需关注节点");
+  assert.equal(ui.get("record-count").textContent, "匹配 4 / 5 · 显示 1–4");
+  assert.equal(ui.readCount(), 1);
+});
+
 test("GPU and Node cross-links locate the destination page beyond the first 50 records", async () => {
   const nodes = Array.from({ length: 51 }, (_, i) => {
     const n = nodeRecord("uid-" + i);
@@ -810,7 +848,7 @@ async function transitions({ observedIn = 0, includeGPU = false } = {}) {
       const found = find(ids.get("view"), element => element.id === id);
       if (found) return found;
     }
-    if (/^(node-record-|gpu-report-|gpu-group-|record-table-|node-detail-close$|gpu-detail-close$|gpu-owner-link$|node-attention-action$)/.test(id)) return null;
+    if (/^(node-record-|gpu-report-|gpu-group-|record-table-|node-detail-close$|gpu-detail-close$|gpu-owner-link$|node-attention-action$|dashboard-gpu-action$)/.test(id)) return null;
     if (!ids.has(id)) ids.set(id, create());
     return ids.get(id);
   };
@@ -920,7 +958,7 @@ test("passive expiry restores the exact focused Node row and horizontal reading 
 test("Dashboard attention action retains keyboard focus across passive expiry", async () => {
   const ui = await transitions();
   ui.showDashboard();
-  const old = ui.find(element => element.textContent === "查看需关注节点" && typeof element.click === "function");
+  const old = ui.find(element => element.textContent === "查看全部节点" && typeof element.click === "function");
   old.focus();
   ui.advance(1000);
   const updated = ui.find(element => element.textContent === "查看需关注节点" && typeof element.click === "function");
@@ -936,15 +974,18 @@ test("Dashboard attention action retains keyboard focus across passive expiry", 
 test("Detached Dashboard attention actions cannot reapply filters after denial or a replaced snapshot", async () => {
   const ui = await transitions();
   ui.showDashboard();
-  const old = ui.find(element => element.textContent === "查看需关注节点" && typeof element.click === "function");
+  const old = ui.find(element => element.textContent === "查看全部节点" && typeof element.click === "function");
+  const oldGPU = ui.find(element => element.textContent === "查看 GPU 资源上报" && typeof element.click === "function");
   await ui.refresh("failure");
   old.click();
+  oldGPU.click();
   assert.equal(ui.get("page-title").textContent, "资源总览");
   await ui.refresh("success");
   old.click();
+  oldGPU.click();
   assert.equal(ui.get("page-title").textContent, "资源总览");
-  ui.click("查看需关注节点");
-  assert.equal(ui.get("record-status").value, "ATTENTION");
+  ui.click("查看全部节点");
+  assert.equal(ui.get("record-status").value, "ALL");
 });
 
 test("GPU table is keyboard reachable and its scroll position survives passive repaint", async () => {

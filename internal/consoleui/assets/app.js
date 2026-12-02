@@ -776,6 +776,44 @@ function nodeRows(items, now) {
 function renderDashboard(root, now) {
   const nodes = clusterItems();
   const groups = groupReported(gpuItems());
+  if (nodes.length > 0) {
+    const snapshot = state.items;
+    const counts = { AVAILABLE: 0, DEGRADED: 0, UNAVAILABLE: 0, UNKNOWN: 0, STALE: 0 };
+    for (const item of nodes) counts[effectiveStatus(item, now)]++;
+    const needsAttention = nodes.length - counts.AVAILABLE;
+    const summary = node("section", "attention-summary" + (needsAttention ? "" : " healthy"));
+    summary.setAttribute("aria-labelledby", "dashboard-task-title");
+    const message = node("div", "dashboard-task-message");
+    const heading = node("h2", "", needsAttention ? needsAttention + " 个节点需要关注" : nodes.length + " 个节点 Ready 观察正常");
+    heading.id = "dashboard-task-title";
+    message.append(heading);
+    if (needsAttention) {
+      message.append(node("p", "dashboard-task-breakdown", `不可用 ${counts.UNAVAILABLE} · 需关注 ${counts.DEGRADED} · 未验证 ${counts.UNKNOWN} · 观察过期 ${counts.STALE}`));
+    }
+    message.append(node("p", "", "仅依据当前 Node 观察，不代表 GPU 物理设备健康。"));
+    const actions = node("div", "dashboard-task-actions");
+    for (const [id, label, className, page, status, focus] of [
+      ["node-attention-action", needsAttention ? "查看需关注节点" : "查看全部节点", "attention-action", "clusters", needsAttention ? "ATTENTION" : "ALL", "record-status"],
+      ["dashboard-gpu-action", "查看 GPU 资源上报", "refresh-btn", "gpus", "ALL", "record-resource"],
+    ]) {
+      const action = node("button", className, label);
+      action.type = "button";
+      action.id = id;
+      action.addEventListener("click", () => {
+        if (state.page !== "dashboard" || !state.loaded || state.failed || state.items !== snapshot ||
+            action.isConnected === false || document.visibilityState === "hidden") return;
+        resetDetails();
+        state.page = page;
+        recordFilters[page] = { ...newRecordFilter(), status };
+        renderTimed();
+        $(focus).focus();
+      });
+      actions.append(action);
+    }
+    summary.append(message);
+    summary.append(actions);
+    root.append(summary);
+  }
   const cards = node("div", "card-grid");
   cards.append(metric(liveMode ? "已观察集群" : "纳管集群（演示）", new Set(nodes.map((item) => item.resource?.cluster_id)).size,
     liveMode ? "仅当前授权项目的观察结果" : "集群连接未实际建立"));
@@ -783,28 +821,6 @@ function renderDashboard(root, now) {
   cards.append(metric("GPU 资源上报容量", aggregateReported(groups, "capacity", now),
     "来自 Node.status.capacity · 不同资源名不相加；详情见 GPUs"));
   root.append(cards);
-  if (nodes.length > 0) {
-    const snapshot = state.items;
-    const attention = node("section", "attention-summary");
-    attention.setAttribute("aria-label", "节点关注概览");
-    const message = node("div");
-    message.append(node("strong", "", nodes.filter(item => effectiveStatus(item, now) !== "AVAILABLE").length + " 个节点需要关注"));
-    message.append(node("p", "", "包括需关注、不可用、未验证及观察过期的节点。"));
-    const action = node("button", "attention-action", "查看需关注节点");
-    action.type = "button";
-    action.id = "node-attention-action";
-    action.addEventListener("click", () => {
-      if (state.page !== "dashboard" || !state.loaded || state.failed || state.items !== snapshot) return;
-      resetDetails();
-      state.page = "clusters";
-      recordFilters.clusters = { ...newRecordFilter(), status: "ATTENTION" };
-      renderTimed();
-      $("record-status").focus();
-    });
-    attention.append(message);
-    attention.append(action);
-    root.append(attention);
-  }
   renderReportedGroups(root, groups, now);
   const source = liveMode ? "观察来源：Kubernetes Node.status" : "观察来源：synthetic/demo";
   const preview = nodes.length > recordPageSize ? " · 显示前 " + recordPageSize + " / " + nodes.length + " 条，完整明细见 Clusters" : "";
@@ -1067,7 +1083,7 @@ function renderTimed(preserveViewport = false) {
   const sameSnapshot = renderedItems === state.items;
   const viewFocus = typeof activeID === "string" &&
     (/^(node-record-|gpu-report-|gpu-group-|record-table-|record-bottom-|record-empty-)/.test(activeID) ||
-      ["node-detail-close", "gpu-detail-close", "gpu-owner-link", "node-attention-action"].includes(activeID));
+      ["node-detail-close", "gpu-detail-close", "gpu-owner-link", "node-attention-action", "dashboard-gpu-action"].includes(activeID));
   // Only passive, same-snapshot repaints retain table scroll. Explicit
   // filters/page switches and new/denied snapshots must not inherit positions
   // or index-based focus that belonged to a different record.

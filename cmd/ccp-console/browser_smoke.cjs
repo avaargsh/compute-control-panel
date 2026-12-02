@@ -136,6 +136,31 @@ async function main() {
       assert.equal(await evaluate('document.querySelector(".demo-banner").innerText.includes("模拟数据 · 非真实 GPU 监控")'), true);
       const metrics = () => evaluate('Array.from(document.querySelectorAll("#view .metric-value"), e => e.textContent)');
       assert.deepEqual(await metrics(), ["1", "3", "按资源名查看"]);
+      assert.equal(await evaluate(byID("dashboard-task-title") + ".textContent"), "1 个节点需要关注");
+      assert.ok((await view()).includes("不可用 0 · 需关注 1 · 未验证 0 · 观察过期 0"));
+      for (const width of [320, 390, 768, 1024, 1440]) {
+        await send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+        await until(() => evaluate("innerWidth === " + width), "dashboard viewport " + width);
+        assert.equal(await evaluate(`(() => {
+          const panel = document.querySelector(".attention-summary");
+          const box = panel.getBoundingClientRect();
+          return panel === document.getElementById("view").firstElementChild &&
+            box.left >= 0 && box.right <= innerWidth && panel.scrollWidth <= panel.clientWidth &&
+            [...panel.querySelectorAll("button")].every(button => {
+              const b = button.getBoundingClientRect();
+              return b.height >= 44 && b.left >= box.left && b.right <= box.right;
+            });
+        })()`), true, "dashboard task actions fit at " + width + "px");
+      }
+      await evaluate(byID("dashboard-gpu-action") + ".focus()");
+      const taskEnter = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 };
+      await send("Input.dispatchKeyEvent", { ...taskEnter, type: "keyDown", text: "\r", unmodifiedText: "\r" });
+      await send("Input.dispatchKeyEvent", { ...taskEnter, type: "keyUp" });
+      assert.equal(await evaluate(byID("page-title") + ".textContent"), "GPU 资源上报");
+      assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 2 / 2 · 显示 1–2");
+      assert.equal(await evaluate("document.activeElement.id"), "record-resource");
+      await evaluate('document.querySelector(\'[data-page="dashboard"]\').click()');
+      console.log("installed_demo_dashboard_tasks=PASS attention=verified gpu_entry=verified focus=verified responsive=320,390,768,1024,1440 physical_gpu=false");
       const groupAction = byID("gpu-group-" + encodeURIComponent("huawei.com/Ascend910"));
       await evaluate(groupAction + ".focus();" + groupAction + ".click()");
       assert.equal(await evaluate(byID("page-title") + ".textContent"), "GPU 资源上报");
@@ -233,6 +258,7 @@ async function main() {
       const connectionChecks = () => evaluate(`[${byID("session-check")}.textContent, ${byID("node-source-check")}.textContent]`);
       assert.deepEqual(await connectionChecks(), ["需登录", "未确认"]);
       assert.equal(await evaluate(byID("live-recovery-title") + ".textContent"), "登录后查看资源");
+      assert.equal(await evaluate(byID("dashboard-task-title") + " === null"), true, "anonymous Live has no task counts");
       await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
       await until(() => evaluate("innerWidth === 390"), "installed Live narrow recovery viewport");
       assert.equal(await evaluate(`(() => {
@@ -250,6 +276,14 @@ async function main() {
       assert.equal(await evaluate(byID("password") + ".value"), "");
       assert.equal(await evaluate(byID("live-recovery-action") + " === null"), true);
       assert.ok((await view()).includes("nvidia.com/gpu"), "Dashboard shows single resource name");
+      assert.equal(await evaluate(byID("dashboard-task-title") + ".textContent"), "1 个节点 Ready 观察正常");
+      assert.equal(await evaluate(byID("node-attention-action") + ".textContent"), "查看全部节点");
+      await evaluate(byID("node-attention-action") + ".click()");
+      assert.equal(await evaluate(byID("record-status") + ".value"), "ALL");
+      assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 1 / 1 · 显示 1–1");
+      assert.equal(await evaluate("document.activeElement.id"), "record-status");
+      await evaluate('document.querySelector(\'[data-page="dashboard"]\').click()');
+      console.log("installed_live_dashboard_tasks=PASS signed_out=hidden ready=verified full_list=verified focus=verified physical_gpu=false");
       await evaluate(byID("gpu-group-" + encodeURIComponent("nvidia.com/gpu")) + ".click()");
       assert.equal(await evaluate(byID("page-title") + ".textContent"), "GPU 资源上报");
       assert.equal(await evaluate(byID("record-resource") + ".value"), "nvidia.com/gpu");
