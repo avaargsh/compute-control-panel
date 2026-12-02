@@ -688,7 +688,8 @@ test("GPU reports open a focused evidence view and can navigate both ways to the
   assert.ok(!ui.view().includes("wrong-node-diagnosis") && !ui.view().includes("example.com/other"));
   ui.click("example.com/gpu");
   assert.ok(ui.view().includes("GPU 资源上报详情") && ui.view().includes("gpu-ref-only"));
-  ui.click("关闭 GPU 详情");
+  ui.click("返回节点详情");
+  assert.ok(ui.view().includes("节点观测详情") && ui.view().includes("selected-node-diagnosis"));
   assert.ok(!ui.view().includes("gpu-ref-only"));
 });
 

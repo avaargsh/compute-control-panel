@@ -4,7 +4,7 @@
 // console will reuse the same observation wire contract, not this demo server.
 const $ = (id) => document.getElementById(id);
 const liveMode = document.body?.dataset?.mode === "live";
-const state = { page: "dashboard", selectedNode: null, selectedGPUReport: null, selectedGPUKey: null, items: [], generatedAt: "", loaded: false, failed: false };
+const state = { page: "dashboard", selectedNode: null, selectedGPUReport: null, selectedGPUKey: null, gpuReturnNode: null, items: [], generatedAt: "", loaded: false, failed: false };
 let liveRecovery = null;
 let liveGPUReferences = null;
 let freshnessTimer = null;
@@ -611,6 +611,7 @@ function resetDetails() {
   state.selectedNode = null;
   state.selectedGPUReport = null;
   state.selectedGPUKey = null;
+  state.gpuReturnNode = null;
 }
 
 function openNode(item) {
@@ -701,6 +702,7 @@ function uniqueGPUReport(key, items) {
 }
 
 function replaceObservationItems(items) {
+  state.gpuReturnNode = null;
   state.items = items;
   state.selectedGPUReport = uniqueGPUReport(state.selectedGPUKey, items);
   if (!state.selectedGPUReport) state.selectedGPUKey = null;
@@ -730,8 +732,10 @@ function gpuReportButtonID(item) {
   return "gpu-report-" + state.items.indexOf(item);
 }
 
-function openGPUReport(item) {
+function openGPUReport(item, fromNode) {
   if (!state.items.includes(item)) return;
+  const returnNode = state.page === "clusters" && fromNode &&
+    state.selectedNode === nodeIdentity(fromNode) && associatedNode(item) === fromNode ? fromNode : null;
   if (state.page !== "gpus") {
     recordFilters.gpus = newRecordFilter();
     recordFilters.gpus.page = Math.floor(gpuItems().indexOf(item) / recordPageSize);
@@ -739,21 +743,29 @@ function openGPUReport(item) {
   resetDetails();
   state.page = "gpus";
   state.selectedGPUReport = item;
+  state.gpuReturnNode = returnNode;
   const key = gpuReportKey(item);
   state.selectedGPUKey = uniqueGPUReport(key, state.items) === item ? key : null;
   renderTimed();
   $("gpu-detail-close")?.focus();
 }
 
-function gpuReportName(item) {
+function gpuReportName(item, fromNode) {
   const name = reportedResourceName(item) ?? "资源名缺失或无效";
   const button = node("button", "node-detail-link", name);
   button.type = "button";
   button.id = gpuReportButtonID(item);
   button.setAttribute("aria-label", "查看 GPU 上报 " + (item.resource.name ?? name) +
     "（" + (item.resource.cluster_id ?? "集群未上报") + "）详情");
-  button.addEventListener("click", () => openGPUReport(item));
+  button.addEventListener("click", () => openGPUReport(item, fromNode));
   return button;
+}
+
+function gpuReturnIndex(item, now) {
+  const origin = state.gpuReturnNode;
+  if (!origin || associatedNode(item) !== origin) return -1;
+  const filter = recordFilters.clusters;
+  return clusterItems().filter(owner => recordMatches(owner, filter, now)).indexOf(origin);
 }
 
 function renderGPUDetail(item, now) {
@@ -761,15 +773,22 @@ function renderGPUDetail(item, now) {
   detail.setAttribute("aria-label", "GPU 资源上报详情");
   const header = node("div", "panel-head");
   header.append(node("h2", "", "GPU 资源上报详情"));
-  const close = node("button", "filter-button", "关闭 GPU 详情");
+  const close = node("button", "filter-button", gpuReturnIndex(item, now) >= 0 ? "返回节点详情" : "关闭 GPU 详情");
   close.type = "button";
   close.id = "gpu-detail-close";
   close.addEventListener("click", () => {
+    if (state.selectedGPUReport !== item) return;
     const trigger = gpuReportButtonID(item);
-    state.selectedGPUReport = null;
-    state.selectedGPUKey = null;
+    const index = gpuReturnIndex(item, Date.now());
+    const origin = state.gpuReturnNode;
+    resetDetails();
+    if (index >= 0) {
+      state.page = "clusters";
+      state.selectedNode = nodeIdentity(origin);
+      recordFilters.clusters.page = Math.floor(index / recordPageSize);
+    }
     renderTimed();
-    $(trigger)?.focus();
+    ($(trigger) ?? $("record-query"))?.focus();
   });
   header.append(close);
   detail.append(header);
@@ -820,7 +839,7 @@ function renderAssociatedGPUReports(owner, now) {
     const label = ownerFreshness === "STALE" || freshness === "STALE" ? "观察过期" :
       ownerFreshness === "CURRENT" && freshness === "CURRENT" ? "观察有效" : "时间未验证";
     return [
-      gpuReportName(item),
+      gpuReportName(item, owner),
       node("span", "mono", reportedQuantity(item, "capacity") ?? "—"),
       node("span", "mono", reportedQuantity(item, "allocatable") ?? "—"),
       label,
