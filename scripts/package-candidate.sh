@@ -63,6 +63,12 @@ for migration in "${migrations[@]}"; do
   install -m 0644 "$migration" "$payload/migrations/${migration##*/}"
 done
 install -m 0644 docs/operations/CANDIDATE-BUNDLE.md "$payload/README.md"
+# Install the private, no-overwrite report saver alongside (not as one of)
+# the five native binaries.
+report_saver=scripts/save-gpu-observation.sh
+test -f "$report_saver" && test ! -L "$report_saver"
+git ls-files --error-unmatch -- "$report_saver" >/dev/null
+install -D -m 0755 "$report_saver" "$payload/$report_saver"
 # Include only the existing, explicitly selected preview instructions and
 # their local security/demo references; do not copy the source tree.
 for guide in docs/product/LIVE-CONSOLE-LOCAL-QUICKSTART.md \

@@ -44,6 +44,11 @@ tar -xzf "dist/$archive" -C "$run_dir"
 bundle="$run_dir/$root"
 (cd "$bundle" && sha256sum -c SHA256SUMS)
 test "$(find "$bundle/bin" -maxdepth 1 -type f | wc -l)" -eq 5
+saver="$bundle/scripts/save-gpu-observation.sh"
+cmp scripts/save-gpu-observation.sh "$saver"
+test -x "$saver"
+grep -F '  ./scripts/save-gpu-observation.sh' "$bundle/SHA256SUMS"
+test "$(find "$bundle/scripts" -type f | wc -l)" -eq 1
 test ! -e "$bundle/migrations/candidates"
 test ! -e "$bundle/migrations/tests"
 test ! -e "$bundle/.git"
@@ -209,6 +214,95 @@ for private in "$uuid" "$run_dir"; do
   if grep -F -- "$private" "$run_dir/denied.log"; then exit 1; fi
 done
 printf '%s\n' 'installed_nvidia_html=PASS measured=verified zero=verified unsupported=verified late_failure=denied offline=true physical_gpu=false'
+
+# Exercise safe publication using the archived helper and real installed CLI.
+# Failure and a racing retry must not leave empty/partial public reports or
+# change existing evidence. The path contains a space to test argument quoting.
+private_reports="$run_dir/private reports"
+mkdir -m 0700 "$private_reports"
+save_observation() {
+  env LISTEN_ADDR=invalid DATABASE_URL=not-used \
+    CCP_NVML_PROBE="$run_dir/nvml-fixture" CCP_NVIDIA_SMI="$run_dir/smi-fixture" \
+    CCP_EXPECTED_GPU_UUIDS="$uuid" CCP_NVML_FIXTURE_MODE="$1" CCP_SMI_FIXTURE_TOTAL=8192 \
+    "$saver" "${@:2}"
+}
+saved="$private_reports/report.json"
+save_observation normal --observe-nvidia "$saved"
+test "$(stat -c %a "$saved")" = 600
+jq -e --arg revision "$revision" --arg uuid "$uuid" \
+  '(.build | contains($revision)) and .comparison.nvml.Devices[0].UUID == $uuid and
+   .signed == false and .capacity_authority == false' "$saved" >/dev/null
+cp "$saved" "$run_dir/saved-original.json"
+save_observation normal --observe-nvidia --html "$private_reports/report.html"
+test "$(stat -c %a "$private_reports/report.html")" = 600
+grep -F "$revision" "$private_reports/report.html" >/dev/null
+grep -F "default-src 'none'" "$private_reports/report.html" >/dev/null
+deny_save() {
+  local status=0
+  save_observation "$@" > "$run_dir/save.stdout" 2> "$run_dir/save.stderr" || status=$?
+  test "$status" -eq 1
+  test ! -s "$run_dir/save.stdout"
+}
+deny_save util-late-fail --observe-nvidia "$saved"
+grep -F 'output already exists' "$run_dir/save.stderr" >/dev/null
+cmp "$saved" "$run_dir/saved-original.json"
+for ext in json html; do
+  flags=()
+  if [[ "$ext" == html ]]; then flags=(--html); fi
+  deny_save util-late-fail --observe-nvidia "${flags[@]}" "$private_reports/failed.$ext"
+  test ! -e "$private_reports/failed.$ext"
+  grep -F 'reason_code=GPU_NVML_FAILED' "$run_dir/save.stderr" >/dev/null
+done
+ln -s "$saved" "$private_reports/link.json"
+mkdir "$private_reports/existing"
+mkfifo "$private_reports/pipe"
+for name in link.json existing pipe; do
+  deny_save normal --observe-nvidia "$private_reports/$name"
+  grep -F 'output already exists' "$run_dir/save.stderr" >/dev/null
+done
+cmp "$saved" "$run_dir/saved-original.json"
+mkdir -m 0755 "$run_dir/not-private"
+deny_save normal --observe-nvidia "$run_dir/not-private/report.json"
+test ! -e "$run_dir/not-private/report.json"
+grep -F 'must not grant group or other access' "$run_dir/save.stderr" >/dev/null
+for mode in --observe-node-nvidia --observe-node-gpu; do
+  deny_save normal "$mode" --html "$private_reports/denied-node.html"
+  test ! -e "$private_reports/denied-node.html"
+done
+# Deterministically create a competing target *during* collection, after
+# the saver pre-check. A late collision must preserve the competing bytes.
+cat > "$run_dir/collision-probe" <<'EOF'
+#!/bin/sh
+set -eu
+printf 'competing evidence\n' > "$CCP_COLLISION_DEST"
+exec "$CCP_COLLISION_NATIVE" "$@"
+EOF
+chmod 0700 "$run_dir/collision-probe"
+collision="$private_reports/collision.json"
+status=0
+env LISTEN_ADDR=invalid DATABASE_URL=not-used \
+  CCP_NVML_PROBE="$run_dir/collision-probe" CCP_NVIDIA_SMI="$run_dir/smi-fixture" \
+  CCP_EXPECTED_GPU_UUIDS="$uuid" CCP_NVML_FIXTURE_MODE=normal CCP_SMI_FIXTURE_TOTAL=8192 \
+  CCP_COLLISION_DEST="$collision" CCP_COLLISION_NATIVE="$run_dir/nvml-fixture" \
+  "$saver" --observe-nvidia "$collision" > "$run_dir/collision.stdout" 2> "$run_dir/collision.stderr" || status=$?
+test "$status" -eq 1
+test ! -s "$run_dir/collision.stdout"
+grep -Fx 'competing evidence' "$collision" >/dev/null
+grep -F 'cannot publish report without overwriting' "$run_dir/collision.stderr" >/dev/null
+# Two independently started saves may only publish one destination.
+(save_observation normal --observe-nvidia "$private_reports/race.json") 2> "$run_dir/race-a.log" &
+race_a=$!
+(save_observation normal --observe-nvidia "$private_reports/race.json") 2> "$run_dir/race-b.log" &
+race_b=$!
+status_a=0 status_b=0
+wait "$race_a" || status_a=$?
+wait "$race_b" || status_b=$?
+[[ "$status_a:$status_b" == 0:1 || "$status_a:$status_b" == 1:0 ]]
+test "$(stat -c %a "$private_reports/race.json")" = 600
+jq -e '.uuid_memory_matched and (.signed | not)' "$private_reports/race.json" >/dev/null
+test -z "$(find "$private_reports" -maxdepth 1 -name '.ccp-observation.*' -print -quit)"
+printf '%s\n' 'installed_gpu_report_save=PASS json=verified html=verified mode=0600 failure=clean existing=preserved symlink=denied directory=denied fifo=denied shared_directory=denied late_collision=preserved race=one_winner physical_gpu=false'
+
 
 # Test the installed Node-bound mode with the same CPU fixtures and a
 # pinned, disposable TLS Node API; source unit tests alone do not exercise

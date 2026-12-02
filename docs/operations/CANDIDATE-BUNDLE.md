@@ -2,8 +2,9 @@
 
 This is an **unsigned, non-production candidate**, not a GitHub Release.
 It contains five native Linux binaries, only the numbered SQL migrations from
-the same source revision, the local Console preview guides, the optional CCP
-native NVML probe source and build guide, and a checksum manifest. No NVIDIA
+the same source revision, the local Console preview guides, the private
+no-overwrite report saver, the optional CCP native NVML probe source and
+build guide, and a checksum manifest. No NVIDIA
 header/library, prebuilt NVML helper, experimental Pool candidate SQL, test
 fixtures, credential files, private keys, or full source tree are included.
 A build SHA and checksum identify bytes; neither is a signature,
@@ -76,15 +77,20 @@ driver-compatible library and C compiler must be supplied separately by the
 operator. No Go SDK or CCP source checkout is required for the installed
 one-shot command. Configure trusted clean absolute executable paths and an
 independently recorded space-separated set of expected GPU UUIDs (not derived
-from the two collectors). Under a private output directory:
+from the two collectors). Use the bundled report saver and a new filename in
+an existing private operator-owned directory. This prevents a failed retry from truncating an
+earlier successful observation (including when two saves race). The saver
+uses Linux Bash and GNU coreutils on a filesystem supporting hard links; it runs the same installed binary with
+the same identity and collector checks. From the verified bundle root:
 
 ```bash
 export CCP_NVML_PROBE=/trusted/bin/ccp-nvml-probe
 export CCP_NVIDIA_SMI=/usr/bin/nvidia-smi
 : "${CCP_EXPECTED_GPU_UUIDS:?set the independent physical GPU inventory}"
 export CCP_EXPECTED_GPU_UUIDS
-umask 077
-bin/compute-control-panel --observe-nvidia > observation.json
+mkdir -m 0700 "$HOME/ccp-observations" # first use only
+reports="$HOME/ccp-observations"
+scripts/save-gpu-observation.sh --observe-nvidia "$reports/observation.json"
 ```
 
 The one-shot command emits a JSON report of both intervals and raw memory,
@@ -100,7 +106,7 @@ by SMI. For a local human-readable view of the private report (with jq installed
 jq -r '.comparison.nvml.Devices[] |
   [.UUID, .UsedBytes, .TotalBytes, (.TemperatureC // "unsupported"),
    (.GPUUtilizationPercent // "unsupported"),
-   (.MemoryActivityPercent // "unsupported")] | @tsv' observation.json
+   (.MemoryActivityPercent // "unsupported")] | @tsv' "$reports/observation.json"
 ```
 
 Columns: UUID, used bytes, total bytes, temperature (°C), GPU activity (%),
@@ -108,11 +114,10 @@ memory access activity (%). Alternatively, collect a fresh private observation
 as a self-contained, responsive HTML report:
 
 ```bash
-umask 077
-bin/compute-control-panel --observe-nvidia --html > observation.html
+scripts/save-gpu-observation.sh --observe-nvidia --html "$reports/observation.html"
 ```
 
-Open `observation.html` locally in a browser. It displays the exact NVML bytes,
+Open `$reports/observation.html` locally in a browser. It displays the exact NVML bytes,
 approximate B/MiB/GiB and occupancy, separate GPU and memory activity, SMI memory,
 temperature, ECC and UTC sampling intervals. The first-screen device link opens
 the compact device index, which compares
@@ -144,8 +149,7 @@ export CCP_GPU_NODE_NAME=worker-01
 : "${CCP_GPU_NODE_UID:?set independently verified Node UID}"
 export CCP_GPU_NODE_UID
 # Retain the native helper, SMI and expected UUID configuration above.
-umask 077
-bin/compute-control-panel --observe-node-nvidia > node-observation.json
+scripts/save-gpu-observation.sh --observe-node-nvidia "$reports/node-observation.json"
 ```
 
 The command brackets the native comparison with two Node GETs and rejects a
@@ -165,8 +169,7 @@ another machine's Node identity. No database or HTTP listener is started.
 The same pinned Node checks apply to the optional private HTML output:
 
 ```bash
-umask 077
-bin/compute-control-panel --observe-node-nvidia --html > node-observation.html
+scripts/save-gpu-observation.sh --observe-node-nvidia --html "$reports/node-observation.html"
 ```
 
 This adds the API Node UID, resourceVersion and bracket interval to the report;
@@ -186,16 +189,14 @@ allow tenants to choose the socket, namespace, API endpoint, or executables.
 ```bash
 export CCP_GPU_NAMESPACE=approved-workloads
 export CCP_GPU_PODRESOURCES_SOCKET=/var/lib/kubelet/pod-resources/kubelet.sock
-umask 077
-bin/compute-control-panel --observe-node-gpu > scoped-node-gpu.json
+scripts/save-gpu-observation.sh --observe-node-gpu "$reports/scoped-node-gpu.json"
 ```
 
 For a private browser-readable report of a fresh collection with the same
 configuration and identity checks:
 
 ```bash
-umask 077
-bin/compute-control-panel --observe-node-gpu --html > scoped-node-gpu.html
+scripts/save-gpu-observation.sh --observe-node-gpu --html "$reports/scoped-node-gpu.html"
 ```
 
 Open the file locally. Physical-device samples and the separately observed
@@ -220,9 +221,16 @@ fixtures; only actual hardware testing can establish physical GPU evidence.
 
 ### Diagnose a failed GPU observation
 
-All three one-shot GPU commands retain the successful private JSON reports and
-return exit status 1 on collection failure, without a usable report. Stderr
-contains a fixed `reason_code` and a repair hint, never the raw collector/API
+All three one-shot GPU commands return exit status 1 on collection failure,
+without a usable report on stdout. The bundled saver publishes only a
+successful, nonempty report (mode 0600), never overwrites an existing
+filename, and removes its temporary file on ordinary failure. If it is
+forcibly killed, a private hidden temporary file may remain; do not treat it
+as a complete observation. Use a trusted private directory and protect its
+ancestors from replacement. Direct invocation of the binary remains
+supported for pipelines, but shell `>` opens/truncates its target before
+the collector runs; do not redirect directly onto earlier evidence. Collector
+stderr contains a fixed `reason_code` and a repair hint, never the raw collector/API
 error, a UUID, Kubernetes credential, private path or memory reading. Check
 the phase first, then rerun only after correcting the authorized local
 configuration.
