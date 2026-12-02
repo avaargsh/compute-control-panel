@@ -355,6 +355,15 @@ test -s "$run_dir/demo.js"
     any(.items[]; .resource.kind == "NodeGPUResource" and .status == "UNKNOWN")' >/dev/null
 [[ "$("${http[@]}" -o /dev/null -w '%{http_code}' "$base/api/v1/compute-pool")" == 404 ]]
 [[ "$("${http[@]}" -o /dev/null -w '%{http_code}' -X POST "$base/api/v1/observations")" == 405 ]]
+# Hosted CLI acceptance supplies the real browser; local packaging can still
+# be rehearsed explicitly without it, but cannot claim this browser result.
+if [[ -n "${CCP_TEST_CHROME:-}" ]]; then
+  browser_log="$(timeout 75s node cmd/ccp-console/browser_smoke.cjs "$CCP_TEST_CHROME" "$base" --demo)"
+  printf '%s\n' "$browser_log"
+  grep -Fx 'installed_demo_chromium=PASS data_mode=demo diagnostic_journey=verified mobile=verified physical_gpu=false' <<<"$browser_log"
+else
+  printf '%s\n' 'installed_demo_chromium=SKIP reason=CCP_TEST_CHROME_unset'
+fi
 kill -TERM "$service_pid"
 for ((attempt=0; attempt<100; attempt++)); do
   kill -0 "$service_pid" 2>/dev/null || break

@@ -59,6 +59,7 @@ The source-level commands and repository links below are for developers, not pre
 
 - Local Go tests exercise Demo/Live schema parity, project isolation, source provenance, timestamp validity, read-only route behavior and loopback-only binding.
 - GitHub CI runs gofmt, vet and the Go race suite. The separate Demo workflow checks `app.js` syntax and runs the rendering regressions. Run `node --test cmd/ccp-demo/app_test.cjs` to reproduce those regressions locally with Node.js 22 or newer, without installing npm packages. They simulate the DOM to verify missing versus reported-zero GPU quantities, incomplete and expired totals, exact integer sums, heterogeneous resource-name separation, detail pagination/filtering, and expiry/session transitions; they are not a full browser test.
+- The CLI Product Smoke workflow also requires real Chromium against the verified, extracted Demo binary. It follows the attention-to-Node-to-GPU-to-owner diagnostic path, selects an exact resource type, checks the narrow layout and refreshes the filtered view. That is still synthetic-only installation acceptance, not physical GPU validation.
 - Real kind/ServiceAccount L2 acceptance lives in [PR #141](https://github.com/avaargsh/compute-control-panel/pull/141).
 - This preview does **not** demonstrate physical GPU discovery, reliable allocation evidence, model deployment or production metering.
 

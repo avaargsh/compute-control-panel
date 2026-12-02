@@ -1,7 +1,7 @@
 "use strict";
 
-// Real browser + actual Go Console handler. The Go fixture supplies the
-// Kubernetes API and pins only its disposable Console TLS public key.
+// Real browser + actual Go Console handler, or the verified extracted
+// synthetic Demo binary. Live pins only its disposable Console TLS public key.
 const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
 const { once } = require("node:events");
@@ -9,6 +9,7 @@ const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
 const [chrome, origin, pin] = process.argv.slice(2);
+const demoMode = pin === "--demo";
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function until(predicate, label, timeout = 10000) {
@@ -22,13 +23,15 @@ async function until(predicate, label, timeout = 10000) {
 
 async function main() {
   assert.equal(typeof WebSocket, "function", "Node with native WebSocket required");
-  assert.match(origin, /^https:\/\/127\.0\.0\.1:\d+$/);
+  assert.match(origin, demoMode ? /^http:\/\/127\.0\.0\.1:\d+$/ : /^https:\/\/127\.0\.0\.1:\d+$/);
+  if (!demoMode) assert.match(pin, /^[A-Za-z0-9+/]{43}=$/, "disposable TLS public key pin required");
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), "ccp-browser-"));
   const child = spawn(chrome, [
     "--headless=new", "--no-first-run", "--no-default-browser-check",
     "--disable-background-networking", "--disable-component-update", "--disable-dev-shm-usage",
     "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0",
-    "--user-data-dir=" + profile, "--ignore-certificate-errors-spki-list=" + pin, "about:blank",
+    "--user-data-dir=" + profile,
+    ...(demoMode ? [] : ["--ignore-certificate-errors-spki-list=" + pin]), "about:blank",
   ], { stdio: ["ignore", "ignore", "pipe"] });
   let ws, launchError, stderr = "";
   let ready = false;
@@ -104,6 +107,58 @@ async function main() {
     await send("Page.enable");
     const navigation = await send("Page.navigate", { url: origin + "/" });
     assert.equal(navigation.errorText, undefined, "navigation failed");
+    if (demoMode) {
+      // Follow the packaged Demo quickstart, using the actual served HTML,
+      // assets and synthetic observations. No source checkout is needed by
+      // the running service, and no Live credential is involved.
+      await until(async () => (await connection()) === "本地模拟数据已就绪", "installed Demo ready");
+      assert.equal(await evaluate(byID("source") + ".textContent"), "synthetic/demo");
+      assert.equal(await evaluate("document.body.dataset.mode === 'live'"), false);
+      assert.equal(await evaluate('document.querySelector(".demo-banner").innerText.includes("模拟数据 · 非真实 GPU 监控")'), true);
+      const metrics = () => evaluate('Array.from(document.querySelectorAll("#view .metric-value"), e => e.textContent)');
+      assert.deepEqual(await metrics(), ["1", "3", "按资源名查看"]);
+      await evaluate('document.querySelector(".attention-action").click()');
+      assert.equal(await evaluate(byID("record-status") + ".value"), "ATTENTION");
+      assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 1 / 3 · 显示 1–1");
+      await evaluate('document.querySelector("#view .node-detail-link").click()');
+      const nodeDetail = (await evidence("#view .node-detail"))[0];
+      assert.equal(nodeDetail["Node UID"], "synthetic-node-ascend");
+      assert.equal(nodeDetail["源诊断码"], "NODE_UNSCHEDULABLE");
+      assert.equal(nodeDetail["来源"], "synthetic/demo");
+      await evaluate('document.querySelector(".associated-reports .node-detail-link").click()');
+      assert.equal(await evaluate(byID("page-title") + ".textContent"), "GPU 资源上报");
+      const gpuDetail = (await evidence("#view .gpu-detail"))[0];
+      assert.equal(gpuDetail["扩展资源名"], "huawei.com/Ascend910");
+      assert.equal(gpuDetail["所属 Node UID（非设备 UID）"], "synthetic-node-ascend");
+      assert.equal(gpuDetail["Capacity（上报）"], "8");
+      assert.equal(gpuDetail["Allocatable（上报）"], "6");
+      assert.equal(gpuDetail["来源"], "synthetic/demo");
+      await evaluate(byID("gpu-owner-link") + ".click()");
+      assert.equal((await evidence("#view .node-detail"))[0]["Node UID"], "synthetic-node-ascend");
+      await evaluate('document.querySelector(\'[data-page="gpus"]\').click()');
+      const fullMetrics = await metrics();
+      assert.deepEqual(fullMetrics, ["2", "按资源名查看", "按资源名查看"]);
+      await evaluate(byID("record-resource") + '.value="huawei.com/Ascend910";' +
+        byID("record-resource") + '.dispatchEvent(new Event("change", {bubbles:true}))');
+      assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 1 / 2 · 显示 1–1");
+      assert.deepEqual(await metrics(), fullMetrics);
+      assert.equal(await evaluate('document.querySelector("#view .panel:last-of-type .node-detail-link").textContent'), "huawei.com/Ascend910");
+      await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+      await until(() => evaluate("innerWidth === 390"), "installed Demo narrow viewport");
+      assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth && Array.from(document.querySelectorAll("#view .table-wrap")).every(table => table.scrollWidth <= table.clientWidth)'), true);
+      await evaluate(byID("refresh") + ".click()");
+      await until(async () => (await connection()) === "本地模拟数据已就绪", "installed Demo refresh");
+      assert.equal(await evaluate(byID("record-resource") + ".value"), "huawei.com/Ascend910");
+      assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 1 / 2 · 显示 1–1");
+      await evaluate(byID("record-reset") + ".click()");
+      assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 2 / 2 · 显示 1–2");
+      assert.equal(await evaluate('document.querySelector(".demo-banner").innerText.includes("模拟数据 · 非真实 GPU 监控")'), true);
+      assert.equal(await evaluate("localStorage.length + sessionStorage.length"), 0);
+      assert.equal(await evaluate("location.href"), origin + "/");
+      assert.deepEqual(exceptions, [], "uncaught browser exceptions");
+      console.log("installed_demo_chromium=PASS data_mode=demo diagnostic_journey=verified mobile=verified physical_gpu=false");
+      return;
+    }
     await until(async () => (await connection())?.includes("未登录或会话已过期，请登录"), "anonymous login guidance");
     assert.equal(await evaluate(byID("connection") + '.classList.contains("waiting")'), true);
     assert.equal(await evaluate(byID("connection") + '.classList.contains("error")'), false);
