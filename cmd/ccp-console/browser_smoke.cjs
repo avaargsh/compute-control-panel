@@ -442,8 +442,20 @@ async function main() {
       assert.ok((await view()).includes("consumer-fixture-node"));
       await evaluate(`document.querySelector('[data-page="gpus"]').click()`);
       assert.ok((await view()).includes("尚未读取"));
-      await evaluate(byID("gpu-reference-action") + ".click()");
+      assert.equal(await evaluate(`(() => {
+        const previous = ${byID("gpu-reference-action")};
+        previous.focus();
+        renderTimed(true);
+        const current = ${byID("gpu-reference-action")};
+        previous.click();
+        return previous !== current && !previous.isConnected &&
+          document.activeElement === current && !liveBusy;
+      })()`), true, "passive GPU reference repaint preserves focus and rejects detached action");
+      const refEnter = {key:"Enter", code:"Enter", windowsVirtualKeyCode:13, nativeVirtualKeyCode:13};
+      await send("Input.dispatchKeyEvent", {...refEnter, type:"keyDown", text:"\r", unmodifiedText:"\r"});
+      await send("Input.dispatchKeyEvent", {...refEnter, type:"keyUp"});
       await until(async () => (await view()).includes("未启用或入口不可用"), "installed default-off GPU reference route");
+      assert.equal(await evaluate("document.activeElement.id"), "gpu-reference-action", "explicit GPU reference read restores focus");
       assert.ok((await view()).includes("consumer-fixture-node") && !(await view()).includes("同资源插件引用"));
       assert.equal(await evaluate(byID("gpu-reference-action") + ".getBoundingClientRect().height >= 44 && document.documentElement.scrollWidth <= innerWidth"), true);
       console.log("installed_live_gpu_reference_ui=PASS default_off=verified explicit_read=verified mobile=verified no_counts=verified");

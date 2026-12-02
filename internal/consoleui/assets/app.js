@@ -974,6 +974,7 @@ const gpuReferenceMessages = {
 };
 
 function renderGPUReferences() {
+  const snapshot = state.items;
   const box = node("section", "panel gpu-reference-panel");
   box.setAttribute("aria-labelledby", "gpu-reference-title");
   const heading = node("div", "panel-head");
@@ -1007,6 +1008,7 @@ function renderGPUReferences() {
   action.type = "button";
   action.addEventListener("click", async () => {
     if (liveBusy || state.page !== "gpus" || state.failed || !state.loaded ||
+        state.items !== snapshot || action.isConnected === false ||
         document.visibilityState === "hidden") return;
     await runLiveAction("references");
     if (state.page === "gpus" && document.visibilityState !== "hidden" && document.activeElement === document.body) {
@@ -1204,7 +1206,10 @@ function renderTimed(preserveViewport = false) {
   const sameSnapshot = renderedItems === state.items;
   const viewFocus = typeof activeID === "string" &&
     (/^(node-record-|gpu-report-|gpu-group-|gpu-comparison-|record-table-|record-bottom-|record-empty-|node-attention-)/.test(activeID) ||
-      ["node-detail-close", "gpu-detail-close", "gpu-owner-link", "dashboard-gpu-action"].includes(activeID));
+      ["node-detail-close", "gpu-detail-close", "gpu-owner-link", "dashboard-gpu-action"].includes(activeID) ||
+      // This optional read button is rebuilt by passive age updates too.
+      // A request or session change must instead use its own focus lifecycle.
+      (activeID === "gpu-reference-action" && preserveViewport && sameSnapshot));
   // Only passive, same-snapshot repaints retain table scroll. Explicit
   // filters/page switches and new/denied snapshots must not inherit positions
   // or index-based focus that belonged to a different record.

@@ -1500,18 +1500,35 @@ test("live login and logout reuse same-origin endpoints and reject unverified re
 
 async function liveLifecycle(load, snapshot = (n, record) => record(n === 2 ? "invalidated-node" : "current-node"), initiallyAuthenticated = true) {
   const ids = new Map();
+  const doc = new Element();
+  const find = (root, predicate) => {
+    if (predicate(root)) return root;
+    for (const child of root.children) {
+      const found = find(child, predicate);
+      if (found) return found;
+    }
+  };
+  const create = tag => {
+    const element = new Element(tag);
+    element.focus = () => { doc.activeElement = element; };
+    element.replaceChildren = () => {
+      if (find(element, child => child === doc.activeElement)) doc.activeElement = doc.body;
+      element.children = [];
+    };
+    return element;
+  };
   const get = (id) => {
-    if (!ids.has(id)) ids.set(id, new Element());
+    if (id === "gpu-reference-action") return find(get("view"), child => child.id === id) ?? null;
+    if (!ids.has(id)) ids.set(id, create());
     return ids.get(id);
   };
   const clusters = new Element();
   clusters.dataset = { page: "clusters" };
   const gpus = new Element();
   gpus.dataset = { page: "gpus" };
-  const doc = new Element();
   Object.assign(doc, { body: { dataset: { mode: "live" } }, visibilityState: "visible",
-    getElementById: get, createElement: () => new Element(), querySelectorAll: () => [clusters, gpus] });
-  for (const id of ["username", "password"]) get(id).focus = () => { doc.activeElement = get(id); };
+    getElementById: get, createElement: create, querySelectorAll: () => [clusters, gpus] });
+  doc.activeElement = doc.body;
   const win = new Element();
   const session = { authenticated: true, project_id: "project-a", csrf_token: "fixture-session" };
   const record = (name) => ({
@@ -1574,11 +1591,12 @@ async function liveLifecycle(load, snapshot = (n, record) => record(n === 2 ? "i
     assert.equal(algorithm, "SHA-256");
     return createHash("sha256").update(bytes).digest();
   } } };
+  let repaint;
   const ready = load({ document: doc, window: win, Node: Element, fetch: fetcher, crypto, TextEncoder, AbortSignal: deadlines,
-    setTimeout: () => 1, clearTimeout: () => {}, setInterval: fn => { interval = fn; } });
+    setTimeout: fn => { repaint = fn; return 1; }, clearTimeout: () => { repaint = null; }, setInterval: fn => { interval = fn; } });
   await ready;
   return { get, doc, win, selectClusters: () => clusters.click(), selectGPUs: () => gpus.click(),
-    reads: () => reads, resolveRead, tick: () => interval(),
+    reads: () => reads, resolveRead, tick: () => interval(), repaint: () => repaint(),
     referenceReads: () => referenceReads,
     setReference: (body, status = 200) => { referenceBody = body; referenceStatus = status; },
     expireRead: () => {
@@ -1632,6 +1650,40 @@ test("GPU reference panel is Live-only, explicit and clears at the next refresh 
   assert.ok(ui.view().includes("未启用或入口不可用") && ui.view().includes("current-node"));
   await ui.get("logout").click();
   assert.ok(!ui.view().includes("GPU 引用摘要") && !ui.view().includes("未启用或入口不可用"));
+});
+
+test("Live GPU reference keyboard focus survives a passive repaint without reading evidence", async () => {
+  const ui = await liveLifecycle(ctx => vm.runInNewContext(app, ctx, { filename: "app.js" }));
+  ui.selectGPUs();
+  const action = ui.get("gpu-reference-action");
+  action.focus();
+  ui.repaint();
+  assert.notEqual(ui.get("gpu-reference-action"), action, "passive repaint replaces the button");
+  assert.equal(ui.doc.activeElement, ui.get("gpu-reference-action"), "keyboard focus follows the replacement");
+  assert.equal(ui.reads(), 1);
+  assert.equal(ui.referenceReads(), 0);
+  const pending = ui.get("gpu-reference-action").click();
+  ui.resolveRead();
+  await pending;
+  assert.equal(ui.doc.activeElement, ui.get("gpu-reference-action"), "explicit request returns focus");
+  assert.equal(ui.referenceReads(), 1);
+  const lastAction = ui.get("gpu-reference-action");
+  await ui.get("logout").click();
+  assert.equal(ui.get("gpu-reference-action"), null);
+  assert.notEqual(ui.doc.activeElement, lastAction);
+});
+
+test("a GPU reference action from a replaced snapshot cannot start another read", async () => {
+  const ui = await liveLifecycle(ctx => vm.runInNewContext(app, ctx, { filename: "app.js" }));
+  ui.selectGPUs();
+  const oldAction = ui.get("gpu-reference-action");
+  const pending = ui.get("refresh").click();
+  ui.resolveRead();
+  await pending;
+  assert.equal(ui.reads(), 2);
+  await oldAction.click();
+  assert.equal(ui.reads(), 2);
+  assert.equal(ui.referenceReads(), 0);
 });
 
 test("Live login form prevents native submission, clears credentials and serializes retries", async () => {
