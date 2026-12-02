@@ -144,14 +144,59 @@ unsigned and not a host attestation or capacity authority. The disposable
 Kind acceptance uses real API and kubelet, simulated DRA and CPU native
 fixtures; only actual hardware testing can establish physical GPU evidence.
 
-For database setup, use the matching numbered `migrations/` directory and
-the reviewed DBA procedure from that same source revision. PostgreSQL 16+
-and separate restricted roles are required. Neither extracting the archive
-nor running the Demo applies migrations. The Pool database preflight command
-checks already-provisioned candidate credentials only; the experimental Pool
-schema is deliberately **not** included in the archive or installed by the
-numbered migration runner. Do not manually promote candidate SQL or use
-administrator credentials as service credentials.
+## Rehearse database installation with the extracted bundle
+
+Use PostgreSQL 16 or newer and the matching numbered SQL files already in
+the verified bundle. Neither extracting the archive nor running the Demo
+applies migrations. No Go SDK or source checkout is required for this
+numbered-schema rehearsal.
+
+On a **fresh, isolated disposable PostgreSQL instance only**, a DBA must
+provision the six existing restricted roles before running migrations
+0013, 0015, 0017, 0022, 0023 and 0024. These roles are cluster-wide; do not
+run the following statements on shared or production databases. The
+statements match the source README and set neither passwords nor role
+memberships. Runtime credentials must be provisioned separately.
+
+```sql
+CREATE ROLE ccp_provider_audit_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE ccp_host_identity_guard_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE ccp_host_session_guard_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE ccp_host_session_writer LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE ccp_kueue_job_binding LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE ccp_dra_receipt_ingest LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+```
+
+From the verified extracted bundle root, with the isolated database connection
+provided through a private DBA-controlled environment:
+
+```bash
+set -euo pipefail
+ccp_bundle="$(pwd -P)"
+export MIGRATIONS_DIR="$ccp_bundle/migrations"
+: "${DATABASE_URL:?set the authorized disposable migration connection}"
+"$ccp_bundle/bin/migrate"
+"$ccp_bundle/bin/migrate"
+unset DATABASE_URL
+```
+
+Expect the second run to report `applied=[]`. Do not echo the connection
+string, use CI fixture passwords, or pass the administrator connection to a
+runtime service. Use independently verified TLS for nonlocal databases.
+The runner records checksums and commits migrations individually; a later
+migration failure does not undo earlier committed migrations. On failure,
+stop, record the source SHA, migration name, and sanitized error; do not
+edit applied SQL or the migration ledger. There is no dry-run or down
+migration command. Existing databases require independent DBA review of
+roles, a backup and a tested restore procedure before upgrade.
+
+The Pool database preflight command checks already-provisioned candidate
+credentials only. Experimental Pool candidate SQL is deliberately **not**
+included in the archive or installed by the numbered migration runner.
+The archive-backed CI rehearsal appends candidate SQL only to an isolated
+temporary migration directory to exercise the prospective schema. That
+rehearsal is not a supported installation recipe for Pool. Do not manually
+promote candidate SQL or use administrator credentials as service credentials.
 
 Independent review, main-branch governance, physical GPU evidence, and
 production deployment acceptance remain separate gates.
