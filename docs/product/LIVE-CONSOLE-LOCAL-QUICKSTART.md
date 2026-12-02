@@ -202,6 +202,15 @@ the `-check-node-source` command suffix for the administrator; run it using the
 same configured launch arguments on the Console host, then retry the browser
 read. The browser never executes this CLI check or accepts cluster credentials.
 
+The Console observation response is bounded to 1,000 records and 1 MiB;
+a Node list may pass `-check-node-source` yet exceed this response limit
+(for example, many configured resource names per Node). Both item and byte
+limits return `OBSERVATION_TOO_LARGE` with no partial inventory. After the
+same session fence, the UI shows `清单超过 Console 显示上限` and `清单超限`
+rather than a Node connectivity or RBAC error. Verify that `-gpu-resources`
+contains only the resource names needed for the read. Do not broaden
+permissions or truncate responses to bypass this bound.
+
 The browser's ordinary resource views render Node.status observations. The
 GPUs page also offers an explicit **读取 GPU 引用** action for the separately
 enabled API in section 6. It rereads the Node snapshot and requests the optional

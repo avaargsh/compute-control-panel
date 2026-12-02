@@ -926,6 +926,7 @@ const liveRecoveryViews = {
   login: ["登录未确认", "确认 Console 服务和网络连接后，再重新登录。", "返回登录", "login"],
   "session-unconfirmed": ["Console 会话未确认", "本次会话未通过验证，Node 数据源状态未知。请重新读取；如果仍失败，请检查 Console 服务和浏览器会话，不要先修改 Kubernetes 凭据或 RBAC。", "重新读取", "refresh"],
   upstream: ["数据读取未完成", "先重新读取。如果仍失败，请管理员检查 Console 到 Kubernetes API 的连接、CA、凭据文件和 Node 读取权限。", "重新读取", "refresh"],
+  "response-limit": ["清单超过 Console 显示上限", "本次清单超过 1,000 条观察或 1 MiB 响应上限，未显示部分数据。请管理员核对启动参数 -gpu-resources 是否仅包含所需资源名。Node 在线预检成功不代表清单可显示；请勿扩大权限或绕过限制。调整后重新读取。", "重新读取", "refresh"],
   "source-credentials": ["集群凭据文件异常", "请管理员检查 Console 的 ServiceAccount Token 文件是否存在、可读且格式正确。修复文件后重新读取，无需在网页输入集群凭据。", "重新读取", "refresh"],
   "source-authentication": ["Kubernetes 身份验证失败", "请管理员核对 ServiceAccount Token 的有效期及 audience，按集群策略轮换凭据后重新读取。无需重新输入 Console 密码。", "重新读取", "refresh"],
   "source-permission": ["Kubernetes 读取权限不足", "请管理员核对当前 ServiceAccount 的 RBAC 绑定及 list Node 读取权限。不要扩大为集群管理员权限；修复后重新读取。", "重新读取", "refresh"],
@@ -962,6 +963,11 @@ function syncLiveConnectionChecks() {
     // The source diagnostic is only returned after the second session fence.
     update("session-check", "已校验", "verified");
     update("node-source-check", "读取失败", "error");
+  } else if (liveRecovery === "response-limit") {
+    // The bounded API response failed, not necessarily the Node source.
+    // The same session fence protects this diagnostic.
+    update("session-check", "已校验", "verified");
+    update("node-source-check", "清单超限", "error");
   } else if (!state.loaded) {
     update("session-check", "验证中", "waiting");
     update("node-source-check", "待验证", "waiting");
@@ -1136,7 +1142,9 @@ async function readObservationSnapshot(mode, fetcher = fetch, onSession = null, 
       if (mode === "live" && path === "/api/v1/observations" && response.status === 502) {
         try {
           const failure = await response.json();
-          if (failure?.code === "OBSERVATION_SOURCE_FAILED" && typeof failure.reason_code === "string" &&
+          if (failure?.code === "OBSERVATION_TOO_LARGE") {
+            recovery = "response-limit";
+          } else if (failure?.code === "OBSERVATION_SOURCE_FAILED" && typeof failure.reason_code === "string" &&
               Object.hasOwn(sourceRecoveryByReason, failure.reason_code)) {
             recovery = sourceRecoveryByReason[failure.reason_code];
           }

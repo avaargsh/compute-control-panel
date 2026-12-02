@@ -122,8 +122,13 @@ func (h *observationReadHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 		writeObservationSourceFailure(w, err)
 		return
 	}
-	if observation.ValidateMode(snapshot.DataMode) != nil || len(snapshot.Items) > maxObservationItems {
+	if observation.ValidateMode(snapshot.DataMode) != nil {
 		writeWorkloadAPIError(w, http.StatusBadGateway, "OBSERVATION_SOURCE_FAILED", "The observation source cannot be verified")
+		return
+	}
+	if len(snapshot.Items) > maxObservationItems {
+		// Match the existing encoded-response limit error; no partial rows.
+		writeWorkloadAPIError(w, http.StatusBadGateway, "OBSERVATION_TOO_LARGE", "The observation source cannot be verified")
 		return
 	}
 	now := h.deps.Now().UTC()

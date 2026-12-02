@@ -1640,6 +1640,30 @@ test("Live session fence failures never diagnose the Node source", async () => {
   }
 });
 
+test("Live response limit guidance requires the same session and never suggests Node preflight", async () => {
+  for (const replaceSession of [false, true]) {
+    const ui = await liveLifecycle(ctx => vm.runInNewContext(app, ctx, { filename: "app.js" }));
+    ui.selectClusters();
+    ui.failObservation(502, { code: "OBSERVATION_TOO_LARGE", message: "PRIVATE_UPSTREAM" });
+    const pending = ui.get("refresh").click();
+    for (let i = 0; i < 32 && ui.reads() < 2; i++) await Promise.resolve();
+    assert.equal(ui.reads(), 2);
+    if (replaceSession) ui.replaceSession();
+    ui.resolveRead();
+    await pending;
+    assert.ok(ui.view().includes(replaceSession ? "Console 会话未确认" : "清单超过 Console 显示上限"));
+    assert.equal(ui.get("session-check").textContent, replaceSession ? "未确认" : "已校验");
+    assert.equal(ui.get("node-source-check").textContent, replaceSession ? "未确认" : "清单超限");
+    assert.ok(!ui.view().includes("-check-node-source") && !ui.view().includes("PRIVATE_UPSTREAM"));
+    assert.ok(!ui.view().includes("current-node"));
+    if (!replaceSession) assert.ok(ui.view().some(value => value.includes("-gpu-resources")));
+    ui.failObservation(0);
+    await ui.click("重新读取");
+    assert.equal(ui.get("connection").textContent, "Live 数据已验证");
+    assert.equal(ui.get("node-source-check").textContent, "读取成功");
+  }
+});
+
 test("Live recovery displays only allowlisted source diagnoses and never raw error text", async () => {
   for (const [reason, title, code, status = 502] of [
     ["SOURCE_CREDENTIALS", "集群凭据文件异常"],
