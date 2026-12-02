@@ -43,6 +43,7 @@ async function preview(items) {
   class Clock extends Date {
     static now() { return Date.parse("2026-11-25T00:00:00Z"); }
   }
+  let reads = 0;
   const context = vm.createContext({
     Date: Clock,
     document: {
@@ -52,10 +53,10 @@ async function preview(items) {
       addEventListener() {},
     },
     Node: Element,
-    fetch: async () => ({
-      ok: true,
-      json: async () => ({ data_mode: "demo", items, generated_at: "2026-11-25T00:00:00Z" }),
-    }),
+    fetch: async () => {
+      reads++;
+      return { ok: true, json: async () => ({ data_mode: "demo", items, generated_at: "2026-11-25T00:00:00Z" }) };
+    },
     setTimeout: () => {},
     clearTimeout: () => {},
   });
@@ -65,7 +66,9 @@ async function preview(items) {
   clusters.click();
   const clusterRows = rows(get("view"));
   gpus.click();
-  return { dashboard, dashboardRows, clusterRows, gpus: text(get("view")), gpuRows: rows(get("view")), readSnapshot: vm.runInContext("readObservationSnapshot", context), login: vm.runInContext("liveLogin", context), logout: vm.runInContext("liveLogout", context) };
+  return { get, selectClusters: () => clusters.click(), selectGPUs: () => gpus.click(),
+    view: () => text(get("view")), rowTexts: () => rows(get("view")), readCount: () => reads,
+    dashboard, dashboardRows, clusterRows, gpus: text(get("view")), gpuRows: rows(get("view")), readSnapshot: vm.runInContext("readObservationSnapshot", context), login: vm.runInContext("liveLogin", context), logout: vm.runInContext("liveLogout", context) };
 }
 
 function quantity(capacity, allocatable = capacity, name = "example.com/gpu") {
@@ -226,6 +229,85 @@ test("diagnostics do not confuse stale observations with the original source rea
   assert.ok(byUID("uid-unknown").includes("来源返回未识别的诊断码；请检查源记录。"));
 });
 
+function query(ui, value) {
+  ui.get("record-query").value = value;
+  ui.get("record-query").input();
+}
+
+function statusFilter(ui, value) {
+  ui.get("record-status").value = value;
+  ui.get("record-status").change();
+}
+
+test("large node lists paginate and filter the raw details without changing authorized totals", async () => {
+  const items = Array.from({ length: 120 }, (_, i) => ({
+    ...nodeRecord("uid-" + i, i % 2 ? "DEGRADED" : "AVAILABLE", i % 2 ? "NODE_UNSCHEDULABLE" : ""),
+    resource: { ...nodeRecord("uid-" + i).resource, name: "worker-" + i, cluster_id: i < 60 ? "cluster-a" : "cluster-b" },
+  }));
+  const ui = await preview(items);
+  assert.equal(ui.dashboardRows.filter(row => row.includes("Node UID")).length, 50);
+  assert.equal(metric(ui.dashboard, "节点上报数量"), "120");
+  assert.ok(ui.dashboard.some(value => typeof value === "string" && value.includes("显示前 50 / 120 条")));
+  ui.selectClusters();
+  const visible = () => ui.rowTexts().filter(row => row.includes("Node UID"));
+  assert.equal(visible().length, 50);
+  assert.equal(ui.get("record-count").textContent, "匹配 120 / 120 · 显示 1–50");
+  assert.equal(metric(ui.view(), "节点总量"), "120");
+  assert.equal(ui.get("record-prev").disabled, true);
+  ui.get("record-next").click();
+  assert.equal(visible().length, 50);
+  assert.ok(visible().some(row => row.includes("worker-50")));
+  ui.get("record-next").click();
+  assert.equal(visible().length, 20);
+  assert.equal(ui.get("record-next").disabled, true);
+  assert.equal(ui.get("record-count").textContent, "匹配 120 / 120 · 显示 101–120");
+  query(ui, "  UID-119  ");
+  assert.equal(visible().length, 1);
+  assert.ok(visible()[0].includes("worker-119"));
+  assert.equal(ui.get("record-count").textContent, "匹配 1 / 120 · 显示 1–1");
+  assert.equal(metric(ui.view(), "节点总量"), "120");
+  assert.equal(metric(ui.view(), "Ready 节点"), "60");
+  statusFilter(ui, "AVAILABLE");
+  assert.equal(visible().length, 0);
+  assert.ok(ui.view().includes("没有符合筛选条件的记录"));
+  assert.equal(ui.get("record-count").textContent, "匹配 0 / 120");
+  ui.get("record-reset").click();
+  assert.equal(visible().length, 50);
+  assert.equal(ui.get("record-query").value, "");
+  assert.equal(ui.get("record-status").value, "ALL");
+  query(ui, "cluster-b");
+  statusFilter(ui, "DEGRADED");
+  assert.equal(visible().length, 30);
+  assert.equal(ui.readCount(), 1, "filtering and pagination are local only");
+});
+
+test("GPU filters do not change per-resource summaries or search a hidden device UID", async () => {
+  const records = [
+    { ...quantity("4", "3", "nvidia.com/gpu"), resource: { kind: "NodeGPUResource",
+      name: "worker-a/nvidia.com/gpu", cluster_id: "cluster-a", node_uid: "node-owner-a", uid: "hidden-device-a" } },
+    { ...quantity("8", "6", "nvidia.com/mig-1g.10gb"), resource: { kind: "NodeGPUResource",
+      name: "worker-b/nvidia.com/mig-1g.10gb", cluster_id: "cluster-b", node_uid: "node-owner-b" } },
+  ];
+  const ui = await preview([nodeRecord("node-owner-a"), ...records]);
+  const visible = () => ui.rowTexts().filter(row => row.includes("所属 Node UID（非设备 UID）"));
+  query(ui, "MIG");
+  assert.equal(visible().length, 1);
+  assert.ok(visible()[0].includes("worker-b"));
+  assert.equal(metric(ui.view(), "GPU 扩展资源类型"), "2");
+  assert.ok(ui.rowTexts().some(row => JSON.stringify(row) === JSON.stringify(["nvidia.com/gpu","1","4","3"])));
+  query(ui, "hidden-device-a");
+  assert.equal(visible().length, 0);
+  query(ui, "node-owner-a");
+  assert.equal(visible().length, 1);
+  ui.selectClusters();
+  assert.equal(ui.get("record-query").value, "");
+  query(ui, "worker-a");
+  ui.selectGPUs();
+  assert.equal(ui.get("record-query").value, "node-owner-a");
+  assert.equal(visible().length, 1);
+  assert.equal(ui.readCount(), 1);
+});
+
 async function transitions({ observedIn = 0, includeGPU = false } = {}) {
   let now = Date.parse("2026-11-25T00:00:00Z");
   let result = "success";
@@ -285,6 +367,7 @@ async function transitions({ observedIn = 0, includeGPU = false } = {}) {
 
   clusters.click();
   return {
+    get,
     view: () => text(get("view")),
     showGPUs: () => gpus.click(),
     readCount: () => reads,
@@ -314,6 +397,24 @@ test("healthy observation becomes stale at its expiry without an HTTP request", 
   assert.equal(ui.view().includes("观察过期"), true);
   assert.equal(ui.view().includes("观察已过期；刷新以获取最新状态。"), true);
   assert.equal(ui.readCount(), 1);
+});
+
+test("status filtering re-evaluates local expiry and resets on failed read", async () => {
+  const ui = await transitions();
+  statusFilter(ui, "STALE");
+  assert.equal(ui.view().includes("fixture-node"), false);
+  ui.advance(1000);
+  assert.equal(ui.view().includes("fixture-node"), true);
+  assert.equal(ui.get("record-count").textContent, "匹配 1 / 1 · 显示 1–1");
+  assert.equal(ui.readCount(), 1);
+  query(ui, "fixture-node");
+  await ui.refresh("failure");
+  assert.equal(ui.get("record-filter").hidden, true);
+  assert.equal(ui.get("record-query").value, "");
+  assert.equal(ui.get("record-status").value, "ALL");
+  await ui.refresh("success");
+  assert.equal(ui.view().includes("fixture-node"), true);
+  assert.equal(ui.get("record-query").value, "");
 });
 
 test("GPU summary expires automatically without a new request", async () => {
@@ -431,9 +532,11 @@ async function liveLifecycle(load) {
     if (!ids.has(id)) ids.set(id, new Element());
     return ids.get(id);
   };
+  const clusters = new Element();
+  clusters.dataset = { page: "clusters" };
   const doc = new Element();
   Object.assign(doc, { body: { dataset: { mode: "live" } }, visibilityState: "visible",
-    getElementById: get, createElement: () => new Element(), querySelectorAll: () => [] });
+    getElementById: get, createElement: () => new Element(), querySelectorAll: () => [clusters] });
   const win = new Element();
   const session = { authenticated: true, project_id: "project-a", csrf_token: "fixture-session" };
   const record = (name) => ({
@@ -466,7 +569,7 @@ async function liveLifecycle(load) {
   const ready = load({ document: doc, window: win, Node: Element, fetch: fetcher,
     setTimeout: () => 1, clearTimeout: () => {}, setInterval: fn => { interval = fn; } });
   await ready;
-  return { get, doc, win, reads: () => reads, resolveRead, tick: () => interval(),
+  return { get, doc, win, selectClusters: () => clusters.click(), reads: () => reads, resolveRead, tick: () => interval(),
     failLogout: () => { failLogout = true; },
     view: () => text(get("view")),
     hide: () => { doc.visibilityState = "hidden"; doc.visibilitychange(); },
@@ -493,5 +596,33 @@ test("Live returns from a hidden page with an in-flight read: discard old result
   ui.show();
   ui.tick();
   assert.equal(ui.reads(), reads);
+  assert.equal(ui.view().includes("current-node"), false);
+});
+
+test("Live filter stays during a normal refresh, but logout and hidden-page transitions clear it", async () => {
+  const ui = await liveLifecycle(ctx => vm.runInNewContext(app, ctx, { filename: "app.js" }));
+  ui.selectClusters();
+  query(ui, "current-node");
+  const pending = ui.get("refresh").click();
+  for (let i = 0; i < 32 && ui.reads() < 2; i++) await Promise.resolve();
+  assert.equal(ui.reads(), 2);
+  assert.equal(ui.get("record-query").value, "current-node");
+  assert.equal(ui.get("record-count").textContent, "正在读取…");
+  assert.ok(!ui.view().includes("current-node"));
+  ui.resolveRead();
+  await pending;
+  assert.equal(ui.get("record-query").value, "current-node");
+  assert.equal(ui.get("record-count").textContent, "匹配 0 / 1");
+  ui.hide();
+  assert.equal(ui.get("record-filter").hidden, true);
+  assert.equal(ui.get("record-query").value, "");
+  ui.show();
+  for (let i = 0; i < 32 && ui.get("record-count").textContent !== "匹配 1 / 1 · 显示 1–1"; i++) await Promise.resolve();
+  assert.equal(ui.get("record-query").value, "");
+  assert.equal(ui.get("record-count").textContent, "匹配 1 / 1 · 显示 1–1");
+  query(ui, "current-node");
+  await ui.get("logout").click();
+  assert.equal(ui.get("record-filter").hidden, true);
+  assert.equal(ui.get("record-query").value, "");
   assert.equal(ui.view().includes("current-node"), false);
 });

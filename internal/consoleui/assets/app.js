@@ -6,6 +6,22 @@ const $ = (id) => document.getElementById(id);
 const liveMode = document.body?.dataset?.mode === "live";
 const state = { page: "dashboard", items: [], generatedAt: "", loaded: false, failed: false };
 let freshnessTimer = null;
+const recordPageSize = 50;
+// Only local presentation choices. Never send filters to the API or persist
+// them in a URL, browser storage, or across a failed/hidden Live session.
+const recordFilters = { clusters: newRecordFilter(), gpus: newRecordFilter() };
+
+function newRecordFilter() {
+  return { query: "", status: "ALL", page: 0 };
+}
+
+function activeRecordFilter() {
+  return Object.hasOwn(recordFilters, state.page) ? recordFilters[state.page] : null;
+}
+
+function resetRecordFilters() {
+  for (const page of Object.keys(recordFilters)) recordFilters[page] = newRecordFilter();
+}
 const pages = {
   dashboard: ["Dashboard", "资源总览", "从可信来源和观察时间理解集群与 GPU 资源。"],
   clusters: ["Clusters", "集群与节点", "查看节点 Ready、UID、状态原因和观察时间。"],
@@ -142,7 +158,7 @@ function metric(title, value, hint) {
   return card;
 }
 
-function panel(title, subtitle, labels, rows) {
+function panel(title, subtitle, labels, rows, emptyText = "没有可显示的观察记录") {
   const box = node("section", "panel");
   const header = node("div", "panel-head");
   header.append(node("h2", "", title));
@@ -172,7 +188,7 @@ function panel(title, subtitle, labels, rows) {
   table.append(tbody);
   wrap.append(table);
   box.append(wrap);
-  if (rows.length === 0) box.append(node("div", "empty-state", "没有可显示的观察记录"));
+  if (rows.length === 0) box.append(node("div", "empty-state", emptyText));
   return box;
 }
 
@@ -254,6 +270,61 @@ function renderReportedGroups(root, groups, now) {
   }
 }
 
+function syncRecordControls() {
+  const filter = activeRecordFilter();
+  $("record-filter").hidden = !filter || state.failed;
+  // Avoid rewriting the unchanged input value: the toolbar is outside the
+  // re-rendered data section, so typing and focus survive ordinary refresh.
+  const query = filter?.query ?? "";
+  const status = filter?.status ?? "ALL";
+  if ($("record-query").value !== query) $("record-query").value = query;
+  if ($("record-status").value !== status) $("record-status").value = status;
+  $("record-prev").disabled = true;
+  $("record-next").disabled = true;
+  $("record-count").textContent = state.loaded && !state.failed ? "" : "正在读取…";
+  if (state.failed || !filter) $("record-count").textContent = "";
+}
+
+function recordMatches(item, filter) {
+  const status = effectiveStatus(item);
+  if (filter.status === "ATTENTION" && status === "AVAILABLE") return false;
+  if (filter.status !== "ALL" && filter.status !== "ATTENTION" && status !== filter.status) return false;
+  const query = filter.query.trim().toLowerCase();
+  if (!query) return true;
+  const resource = item.resource;
+  const fields = [
+    resource?.name, resource?.cluster_id, item.project_id,
+    resource?.kind === "NodeGPUResource" ? resource.node_uid : resource?.uid,
+    item.reported_quantity?.resource_name, item.reason_code,
+    resource?.resource_version, item.source_revision,
+  ];
+  return fields.some(value => typeof value === "string" && value.toLowerCase().includes(query));
+}
+
+function recordPage(items) {
+  const filter = activeRecordFilter();
+  const matched = items.filter(item => recordMatches(item, filter));
+  const lastPage = Math.max(0, Math.ceil(matched.length / recordPageSize) - 1);
+  filter.page = Math.max(0, Math.min(lastPage, filter.page));
+  const start = filter.page * recordPageSize;
+  const end = Math.min(start + recordPageSize, matched.length);
+  $("record-count").textContent = "匹配 " + matched.length + " / " + items.length +
+    (matched.length ? " · 显示 " + (start + 1) + "–" + end : "");
+  $("record-prev").disabled = filter.page === 0;
+  $("record-next").disabled = filter.page === lastPage;
+  return {
+    items: matched.slice(start, end),
+    emptyText: matched.length === 0 && items.length > 0 ? "没有符合筛选条件的记录" : "没有可显示的观察记录",
+  };
+}
+
+function changeRecordFilter(update) {
+  const filter = activeRecordFilter();
+  if (!filter || state.failed) return;
+  update(filter);
+  renderTimed();
+}
+
 function nodeRows(items) {
   return items.map((item) => [
     node("strong", "name", item.resource?.name ?? "未知节点"),
@@ -277,7 +348,9 @@ function renderDashboard(root) {
     "来自 Node.status.capacity · 不同资源名不相加；详情见 GPUs"));
   root.append(cards);
   renderReportedGroups(root, groups, now);
-  root.append(panel("节点状态", liveMode ? "观察来源：Kubernetes Node.status" : "观察来源：synthetic/demo", ["节点", "集群", "身份与来源", "状态", "诊断", "观察窗口"], nodeRows(nodes)));
+  const source = liveMode ? "观察来源：Kubernetes Node.status" : "观察来源：synthetic/demo";
+  const preview = nodes.length > recordPageSize ? " · 显示前 " + recordPageSize + " / " + nodes.length + " 条，完整明细见 Clusters" : "";
+  root.append(panel("节点状态", source + preview, ["节点", "集群", "身份与来源", "状态", "诊断", "观察窗口"], nodeRows(nodes.slice(0, recordPageSize))));
   root.append(note("注意：节点的 allocatable 是 Kubernetes 声明的可分配资源总量，不代表当前空闲 GPU；GPU 物理 UID、占用和释放状态需要独立证据。"));
 }
 
@@ -290,7 +363,8 @@ function renderClusters(root) {
   cards.append(metric("需关注 / 不可用", nodes.filter((item) => !["AVAILABLE"].includes(effectiveStatus(item))).length,
     "包含 DEGRADED、UNKNOWN 与 STALE"));
   root.append(cards);
-  root.append(panel("集群节点", "只读 · 不支持创建或修改", ["节点", "集群", "身份与来源", "状态", "诊断", "观察窗口"], nodeRows(nodes)));
+  const page = recordPage(nodes);
+  root.append(panel("集群节点", "只读 · 筛选仅影响明细", ["节点", "集群", "身份与来源", "状态", "诊断", "观察窗口"], nodeRows(page.items), page.emptyText));
   root.append(note("源数据缺失、过期或状态不明确时，界面会展示 UNKNOWN/STALE；不将未知状态默认渲染为正常。"));
 }
 
@@ -304,7 +378,8 @@ function renderGPUs(root) {
   cards.append(metric("Node 上报 Allocatable", aggregateReported(groups, "allocatable", now), "非空闲数 · 不扣除运行中 Pod"));
   root.append(cards);
   renderReportedGroups(root, groups, now);
-  const rows = items.map((item) => [
+  const page = recordPage(items);
+  const rows = page.items.map((item) => [
     node("strong", "name", reportedResourceName(item) ?? "资源名缺失或无效"),
     node("span", "mono", item.resource?.name?.split("/")[0] ?? "—"),
     identityEvidence(item),
@@ -314,7 +389,7 @@ function renderGPUs(root) {
     diagnosticCell(item),
     observationWindow(item),
   ]);
-  root.append(panel("GPU 资源记录", "原始上报含过期记录 · 不是设备清单或使用率", ["资源名", "节点", "身份与来源", "容量", "Allocatable", "状态", "诊断", "观察窗口"], rows));
+  root.append(panel("GPU 资源记录", "原始上报含过期记录 · 不是设备清单或使用率", ["资源名", "节点", "身份与来源", "容量", "Allocatable", "状态", "诊断", "观察窗口"], rows, page.emptyText));
   root.append(note("该视图不包含 PCIe 拓扑、HBM、GPU 使用率、物理设备 UID 或 GPU RELEASED。引入真实 DRA/HAMi 证据前，不得用于成本 FINAL。"));
 }
 
@@ -329,6 +404,7 @@ function render() {
     if (isActive) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   });
+  syncRecordControls();
   const root = $("view");
   clear(root);
   if (!state.loaded || state.failed) {
@@ -441,9 +517,10 @@ let liveEpoch = 0;
 let liveRefreshPending = false;
 
 function clearLive(message, failed = true) {
+  if (failed) resetRecordFilters();
   state.items = [];
   state.generatedAt = "";
-  state.loaded = true;
+  state.loaded = failed;
   state.failed = failed;
   $("connection").textContent = message;
   $("connection").classList.toggle("error", failed);
@@ -462,10 +539,9 @@ async function runLiveAction(action) {
   if (liveBusy) return;
   liveBusy = true;
   const epoch = ++liveEpoch;
-  clearLive("正在验证 Live 会话…", false);
+  if (action !== "refresh") resetRecordFilters();
   // A loading state must not render even empty success metrics.
-  state.loaded = false;
-  renderTimed();
+  clearLive("正在验证 Live 会话…", false);
   liveControls();
   try {
     if (action === "login") {
@@ -545,6 +621,7 @@ async function refresh() {
     $("observed").textContent = timeLabel(payload.generated_at);
   } catch {
     // Do not retain a green view after an error or silently reuse stale data.
+    resetRecordFilters();
     state.items = [];
     state.loaded = true;
     state.failed = true;
@@ -566,6 +643,20 @@ document.querySelectorAll("[data-page]").forEach((button) => {
     renderTimed();
   });
 });
+$("record-query").addEventListener("input", () => changeRecordFilter(filter => {
+  filter.query = $("record-query").value.slice(0, 256);
+  filter.page = 0;
+}));
+$("record-status").addEventListener("change", () => changeRecordFilter(filter => {
+  const status = $("record-status").value;
+  filter.status = statusValues.has(status) || status === "ATTENTION" ? status : "ALL";
+  filter.page = 0;
+}));
+$("record-reset").addEventListener("click", () => changeRecordFilter(filter => {
+  Object.assign(filter, newRecordFilter());
+}));
+$("record-prev").addEventListener("click", () => changeRecordFilter(filter => { filter.page--; }));
+$("record-next").addEventListener("click", () => changeRecordFilter(filter => { filter.page++; }));
 $("refresh").addEventListener("click", refresh);
 document.addEventListener("visibilitychange", () => {
   if (!liveMode) {

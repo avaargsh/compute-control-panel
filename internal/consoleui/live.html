@@ -56,6 +56,34 @@
           <span class="status-detail">数据源 <strong id="source">—</strong></span>
           <span class="status-detail">最后观察 <strong id="observed">—</strong></span>
         </div>
+        <section class="record-filter" id="record-filter" aria-label="观察明细筛选" hidden>
+          <div class="record-filter-fields">
+            <div class="record-filter-field">
+              <label for="record-query">检索明细</label>
+              <input id="record-query" type="search" maxlength="256" autocomplete="off" placeholder="节点 / UID / 集群 / 资源名 / 诊断码">
+            </div>
+            <div class="record-filter-field">
+              <label for="record-status">状态筛选</label>
+              <select id="record-status">
+                <option value="ALL">全部状态</option>
+                <option value="ATTENTION">全部需关注</option>
+                <option value="AVAILABLE">正常</option>
+                <option value="DEGRADED">需关注</option>
+                <option value="UNAVAILABLE">不可用</option>
+                <option value="UNKNOWN">未验证</option>
+                <option value="STALE">观察过期</option>
+              </select>
+            </div>
+            <button class="refresh-btn" id="record-reset" type="button">清除筛选</button>
+          </div>
+          <div class="record-filter-footer">
+            <div><span id="record-count" role="status" aria-live="polite"></span><span class="record-filter-hint">汇总指标按完整授权快照；筛选仅影响明细。</span></div>
+            <div class="record-pagination" aria-label="明细分页">
+              <button class="refresh-btn" id="record-prev" type="button" disabled>上一页</button>
+              <button class="refresh-btn" id="record-next" type="button" disabled>下一页</button>
+            </div>
+          </div>
+        </section>
         <section id="view" aria-label="当前页面数据">
           <div class="empty-state">正在加载资源观察数据…</div>
         </section>

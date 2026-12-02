@@ -39,6 +39,8 @@ Different extended resource names (for example NVIDIA whole GPUs, MIG slices and
 
 Node UID identifies the reported Node object, not a physical device. The GPU row uses only the returned owning Node UID; if the source omits it, the UI shows that it is unreported, without guessing an identity from a name. Local expiry produces an explicit diagnosis while retaining the original source reason code.
 
+Dashboard previews at most 50 Node rows; Clusters and GPUs display 50 matching raw records per page. Search is case-insensitive and matches Node name or owning Node UID, cluster/project, extended resource name, original diagnosis code and source/resource version. Combine it with a current status filter (including all records needing attention) and use Previous/Next or Clear filters. The matching count and the no-match message distinguish filtered-out records from a genuinely empty observation. Filtering changes only the detail table, not the full-snapshot metrics or per-resource totals. It uses no API query parameters or persistent browser storage and resets on failed reads.
+
 All views are powered by the same in-memory `observation.Snapshot`. There is no separate Demo JSON schema. The browser refuses a payload marked as `live` or containing any non-synthetic source, and shows a failure rather than retaining a false green status.
 
 ## Why the frontend has no dependencies
@@ -52,7 +54,7 @@ The product's planned `web/` implementation remains **React + TypeScript + Vite 
 The source-level commands and repository links below are for developers, not prerequisites for running an extracted candidate bundle.
 
 - Local Go tests exercise Demo/Live schema parity, project isolation, source provenance, timestamp validity, read-only route behavior and loopback-only binding.
-- GitHub CI runs gofmt, vet and the Go race suite. The separate Demo workflow checks `app.js` syntax and runs the rendering regressions. Run `node --test cmd/ccp-demo/app_test.cjs` to reproduce those regressions locally with Node.js 22 or newer, without installing npm packages. They simulate the DOM to verify missing versus reported-zero GPU quantities, incomplete and expired totals, exact integer sums and heterogeneous resource-name separation; they are not a full browser test.
+- GitHub CI runs gofmt, vet and the Go race suite. The separate Demo workflow checks `app.js` syntax and runs the rendering regressions. Run `node --test cmd/ccp-demo/app_test.cjs` to reproduce those regressions locally with Node.js 22 or newer, without installing npm packages. They simulate the DOM to verify missing versus reported-zero GPU quantities, incomplete and expired totals, exact integer sums, heterogeneous resource-name separation, detail pagination/filtering, and expiry/session transitions; they are not a full browser test.
 - Real kind/ServiceAccount L2 acceptance lives in [PR #141](https://github.com/avaargsh/compute-control-panel/pull/141).
 - This preview does **not** demonstrate physical GPU discovery, reliable allocation evidence, model deployment or production metering.
 

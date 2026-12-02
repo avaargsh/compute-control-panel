@@ -139,11 +139,30 @@ async function main() {
       assertProvenance(fields);
     }
     assert.ok((await view()).includes("仅上报资源总量；不能确认空闲或物理设备状态。"));
+    assert.equal(await evaluate('getComputedStyle(document.getElementById("record-filter")).display === "none"'), false);
+    assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 3 / 3 · 显示 1–3");
+    assert.equal(await evaluate(byID("record-prev") + ".disabled && " + byID("record-next") + ".disabled"), true);
+    await evaluate(byID("record-query") + '.focus();' + byID("record-query") + '.value="MIG";' +
+      byID("record-query") + '.dispatchEvent(new Event("input", {bubbles:true}))');
+    assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 1 / 3 · 显示 1–1");
+    assert.equal(await evaluate("document.activeElement.id"), "record-query");
+    assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("#view .panel:last-of-type tbody tr"), row => row.cells[0].textContent)'), ["nvidia.com/mig-1g.10gb"]);
+    assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("#view .metric-value"), e => e.textContent)'), metrics);
+    assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("#view .panel:first-of-type tbody tr"), row => Array.from(row.cells, cell => cell.textContent))'), rows);
+    await evaluate(byID("record-status") + '.value="AVAILABLE";' + byID("record-status") + '.dispatchEvent(new Event("change", {bubbles:true}))');
+    assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 0 / 3");
+    assert.ok((await view()).includes("没有符合筛选条件的记录"));
+    await evaluate(byID("record-reset") + ".click()");
+    assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 3 / 3 · 显示 1–3");
+    assert.equal((await evidence("#view .panel:last-of-type tbody tr")).length, 3);
+    await evaluate(byID("record-query") + '.value="uid-live";' + byID("record-query") + '.dispatchEvent(new Event("input", {bubbles:true}))');
     await evaluate(byID("refresh") + ".click()");
     await until(async () => (await connection())?.includes("Live 会话或数据读取失败"), "upstream denial");
     assert.ok(!(await view()).includes("nvidia.com/gpu"), "old resource retained");
     assert.ok(!(await view()).includes("browser-live-node"), "old node retained");
     assert.ok(!(await view()).includes("uid-live"), "old node identity retained");
+    assert.equal(await evaluate(byID("record-query") + ".value"), "");
+    assert.equal(await evaluate(byID("record-filter") + ".hidden"), true);
     assert.ok((await view()).includes("没有模拟数据回退"), "missing no-fallback warning");
     await evaluate(byID("logout") + ".click()");
     await until(async () => (await connection()) === "已退出登录", "logout");
