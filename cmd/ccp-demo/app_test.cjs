@@ -1036,6 +1036,8 @@ test("Live login form prevents native submission, clears credentials and seriali
   const pending = submit();
   assert.equal(ui.get("password").value, "");
   assert.equal(ui.get("login").disabled, true);
+  assert.equal(ui.get("username").disabled, true);
+  assert.equal(ui.get("password").disabled, true);
   await submit();
   assert.deepEqual(ui.loginAttempts(), [
     { username: "fixture-admin", password: "wrong-password" },
@@ -1046,6 +1048,48 @@ test("Live login form prevents native submission, clears credentials and seriali
   assert.equal(ui.get("connection").textContent, "Live 数据已验证");
   assert.equal(ui.get("login").disabled, false);
   assert.equal(ui.get("password").value, "");
+});
+
+test("Live periodic refresh leaves credential fields editable without submitting or retaining old data", async () => {
+  const ui = await liveLifecycle(ctx => vm.runInNewContext(app, ctx, { filename: "app.js" }));
+  ui.get("username").value = "draft-admin";
+  ui.get("password").value = "draft";
+  ui.tick();
+  for (let i = 0; i < 32 && ui.reads() < 2; i++) await Promise.resolve();
+  assert.equal(ui.reads(), 2);
+  assert.equal(ui.get("username").disabled, false);
+  assert.equal(ui.get("password").disabled, false);
+  assert.equal(ui.get("login").disabled, true);
+  assert.equal(ui.get("logout").disabled, true);
+  assert.equal(ui.get("refresh").disabled, true);
+  assert.ok(!ui.view().includes("current-node"));
+  ui.get("password").value += "-edited";
+  // Even a programmatically dispatched submit cannot race the read.
+  await ui.get("login-form").submit({ preventDefault() {} });
+  assert.deepEqual(ui.loginAttempts(), []);
+  ui.resolveRead();
+  for (let i = 0; i < 64 && ui.get("login").disabled; i++) await Promise.resolve();
+  assert.equal(ui.get("login").disabled, false);
+  assert.equal(ui.get("username").value, "draft-admin");
+  assert.equal(ui.get("password").value, "draft-edited");
+  assert.ok(ui.view().includes("invalidated-node"));
+  ui.hide();
+  assert.equal(ui.get("password").value, "");
+  assert.ok(!ui.view().includes("invalidated-node"));
+});
+
+test("Live logout clears an unsubmitted password even when the logout request fails", async () => {
+  const ui = await liveLifecycle(ctx => vm.runInNewContext(app, ctx, { filename: "app.js" }));
+  ui.get("password").value = "unsubmitted-draft";
+  ui.failLogout();
+  const pending = ui.get("logout").click();
+  assert.equal(ui.get("password").value, "");
+  assert.equal(ui.get("password").disabled, true);
+  await pending;
+  assert.match(ui.get("connection").textContent, /退出未确认/);
+  assert.equal(ui.get("password").disabled, false);
+  assert.equal(ui.get("password").value, "");
+  assert.ok(!ui.view().includes("current-node"));
 });
 
 test("Live returns from a hidden page with an in-flight read: discard old results and revalidate immediately", async () => {

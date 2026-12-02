@@ -883,9 +883,14 @@ function clearLive(message, failed = true) {
   renderTimed();
 }
 
-function liveControls() {
-  for (const id of ["login", "logout", "refresh", "username", "password"]) {
+function liveControls(action) {
+  for (const id of ["login", "logout", "refresh"]) {
     $(id).disabled = liveBusy;
+  }
+  // A periodic read must not blur a credential field or interrupt typing.
+  // Keep submissions serialized; only a real auth transition locks inputs.
+  for (const id of ["username", "password"]) {
+    $(id).disabled = liveBusy && action !== "refresh";
   }
 }
 
@@ -896,7 +901,7 @@ async function runLiveAction(action) {
   if (action !== "refresh") { resetRecordFilters(); resetDetails(); }
   // A loading state must not render even empty success metrics.
   clearLive("正在验证 Live 会话…", false);
-  liveControls();
+  liveControls(action);
   try {
     if (action === "login") {
       const username = $("username").value;
@@ -905,6 +910,7 @@ async function runLiveAction(action) {
       await liveLogin(username, password);
     }
     if (action === "logout") {
+      $("password").value = "";
       livePaused = true;
       await liveLogout();
       if (epoch === liveEpoch) clearLive("已退出登录");

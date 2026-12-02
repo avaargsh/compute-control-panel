@@ -256,9 +256,28 @@ async function main() {
     await evaluate(byID("record-query") + '.value="nvidia.com/gpu";' + byID("record-query") + '.dispatchEvent(new Event("input", {bubbles:true}))');
     await evaluate('document.querySelector("#view .node-detail-link").click()');
     assert.ok((await view()).includes("GPU 资源上报详情"));
-    await evaluate(byID("refresh") + ".click()");
+    // Inspect the pending read synchronously, before any network response
+    // can settle. This exposes disabled-input blur in the real browser.
+    const duringRead = await evaluate(`(() => {
+      const password = document.getElementById("password");
+      password.value = "draft";
+      password.focus({preventScroll:true});
+      password.setSelectionRange(5, 5);
+      document.getElementById("refresh").click();
+      return {
+        enabled: !password.disabled && !document.getElementById("username").disabled,
+        focused: document.activeElement === password,
+        cursor: password.selectionStart,
+        actionsLocked: ["login", "logout", "refresh"].every(id => document.getElementById(id).disabled),
+        dataCleared: !document.getElementById("view").textContent.includes("uid-live"),
+      };
+    })()`);
+    assert.deepEqual(duringRead, { enabled: true, focused: true, cursor: 5, actionsLocked: true, dataCleared: true });
+    await send("Input.insertText", { text: "-edited" });
     await until(async () => (await connection()) === "Live 数据已验证" &&
       (await evaluate(byID("record-count") + ".textContent")) === "匹配 51 / 53 · 显示 51–51", "verified refresh follows selected GPU to page two");
+    assert.equal(await evaluate("document.activeElement.id"), "password");
+    assert.equal(await evaluate(byID("password") + ".value"), "draft-edited");
     assert.equal(await evaluate(byID("record-query") + ".value"), "nvidia.com/gpu");
     const refreshed = await evidence("#view .gpu-detail");
     assert.equal(refreshed.length, 1);
@@ -279,6 +298,7 @@ async function main() {
     assert.ok((await view()).includes("没有模拟数据回退"), "missing no-fallback warning");
     await evaluate(byID("logout") + ".click()");
     await until(async () => (await connection()) === "已退出登录", "logout");
+    assert.equal(await evaluate(byID("password") + ".value"), "");
     assert.equal(await evaluate('fetch("/api/v1/console/session", {cache:"no-store"}).then(r=>r.status)'), 401);
     assert.equal(await evaluate("localStorage.length + sessionStorage.length"), 0);
     assert.deepEqual(exceptions, [], "uncaught browser exceptions");
