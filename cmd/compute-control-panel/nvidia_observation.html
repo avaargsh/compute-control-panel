@@ -16,6 +16,8 @@
     .notice{background:#fff6e4;border:1px solid #e2c885;border-radius:12px;padding:15px 18px;margin-bottom:18px;color:#634717}
     .notice p{margin-top:6px}.panel,.device{background:#fff;border:1px solid #dbe3ec;border-radius:12px;padding:18px;margin-bottom:16px}
     .summary-grid,.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px;margin-top:12px}
+    .reading-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:12px;margin-top:12px}
+    .reading-value{display:block;font-size:22px;font-variant-numeric:tabular-nums;font-weight:720;overflow-wrap:anywhere}
     .metric{border:1px solid #e0e7ee;background:#f8fafc;border-radius:9px;padding:12px;min-width:0}
     .label{display:block;color:#4b657b;font-size:12px;font-weight:650}.value{font-size:22px;font-weight:720;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
     .meta,.hint{font-size:12px;color:#4b657b;overflow-wrap:anywhere}.meta{margin-top:6px}.hint{margin-top:8px}
@@ -77,6 +79,19 @@
       <div><dt>NVML 采集区间（UTC）</dt><dd>{{utc .Comparison.NVML.StartedAt}}</dd><dd>{{utc .Comparison.NVML.FinishedAt}}</dd></div>
       <div><dt>nvidia-smi 采集区间（UTC）</dt><dd>{{utc .Comparison.SMI.StartedAt}}</dd><dd>{{utc .Comparison.SMI.FinishedAt}}</dd></div>
     </dl>
+  </section>
+  <section class="panel" id="reading-summary" aria-labelledby="reading-summary-title">
+    <h2 id="reading-summary-title">本次 NVML 读数摘要</h2>
+    <p class="hint">仅比较同一报告的设备读数。已测与未支持分别计数，0 是已测值；最大读数不代表告警、健康或空闲状态。</p>
+    <div class="reading-grid">
+      {{range .Readings}}<article class="metric reading-card" data-reading="{{.Key}}">
+        <h3>{{.Label}}</h3><span class="reading-value">{{.Value}}</span>
+        <p class="meta reading-coverage">已测 {{.Measured}} 条 · 未支持 {{.Unsupported}} 条</p>
+        {{if gt .Ties 1}}<p class="hint reading-ties">{{.Ties}} 条并列最高 · 定位其中一条</p>{{end}}
+        <p class="hint">{{.Hint}}</p>
+        {{if .UUID}}<a class="jump" href="#device-{{.UUID}}" aria-label="{{.Label}}：{{.LinkLabel}}">{{.LinkLabel}}</a>{{end}}
+      </article>{{end}}
+    </div>
   </section>
   <section class="panel" id="gpu-index" tabindex="-1" aria-labelledby="index-title">
     <h2 id="index-title">设备速览 · {{len .Devices}} 条记录</h2>

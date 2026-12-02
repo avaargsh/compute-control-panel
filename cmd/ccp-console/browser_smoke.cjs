@@ -148,6 +148,17 @@ async function main() {
         {uuid:first,values:["约 0.01%","67%","23%","42 °C","0"]},
         {uuid:second,values:["约 0.00%","未支持","未支持","0 °C","5"]}
       ]);
+      assert.deepEqual(await evaluate(`[...document.querySelectorAll(".reading-card")].map(card=>({
+        key:card.dataset.reading,value:card.querySelector(".reading-value").textContent,
+        coverage:card.querySelector(".reading-coverage").textContent,
+        target:card.querySelector("a")?.hash
+      }))`), [
+        {key:"framebuffer",value:"约 0.01%",coverage:"已测 2 条 · 未支持 0 条",target:"#device-"+first},
+        {key:"gpu",value:"67%",coverage:"已测 1 条 · 未支持 1 条",target:"#device-"+first},
+        {key:"memory-activity",value:"23%",coverage:"已测 1 条 · 未支持 1 条",target:"#device-"+first},
+        {key:"temperature",value:"42 °C",coverage:"已测 2 条 · 未支持 0 条",target:"#device-"+first},
+        {key:"ecc",value:"1 条",coverage:"已测 2 条 · 未支持 0 条",target:"#device-"+second}
+      ], "summary preserves raw maxima, zero-vs-unsupported coverage and nonzero ECC records");
       for (const [uuid, readings] of [[first,["1048576 / 8589934592 bytes","17 / 8192 MiB","约 1.00 MiB / 8.00 GiB"]],
                                       [second,["0 / 8589934592 bytes","2 / 8192 MiB","约 0 B / 8.00 GiB","未支持"]]]) {
         const text = await evaluate(byID("device-"+uuid)+".innerText");
@@ -187,7 +198,7 @@ async function main() {
         assert.equal(await evaluate('document.querySelectorAll(".reference-summary,.reference").length'), 0, "local report has no workload scope");
       }
       assert.equal(await evaluate('document.querySelectorAll("script,iframe,form,link,img,[src]").length'), 0);
-      assert.equal(await evaluate(`[...document.querySelectorAll("a")].length===${scopedReportMode ? 13 : 5} &&
+      assert.equal(await evaluate(`[...document.querySelectorAll("a")].length===${scopedReportMode ? 18 : 10} &&
         [...document.querySelectorAll("a")].every(a=>a.getAttribute("href").startsWith("#") &&
           document.getElementById(a.hash.slice(1)) && a.origin===location.origin && a.pathname===location.pathname)`),true);
       assert.ok((await evaluate('document.querySelector(\'meta[http-equiv="Content-Security-Policy"]\').content')).includes("default-src 'none'"));
@@ -222,6 +233,8 @@ async function main() {
       await activate("#device-index-action","gpu-index");
       await activate('.index-row a[href="#device-'+second+'"]',"device-"+second);
       await activate('#device-'+second+' a',"gpu-index");
+      await activate('[data-reading="gpu"] a',"device-"+first);
+      await activate('[data-reading="ecc"] a',"device-"+second);
       if (scopedReportMode) {
         await activate("#workload-index-action","workload-references");
         assert.equal(await evaluate(`(() => {

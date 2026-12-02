@@ -157,7 +157,14 @@ scripts/save-gpu-observation.sh --observe-nvidia --html "$reports/observation.ht
 
 Open `$reports/observation.html` locally in a browser. It displays the exact NVML bytes,
 approximate B/MiB/GiB and occupancy, separate GPU and memory activity, SMI memory,
-temperature, ECC and UTC sampling intervals. The first-screen device link opens
+temperature, ECC and UTC sampling intervals. A unit-preserving NVML reading
+summary shows the largest observed framebuffer ratio, GPU activity, memory
+access activity and temperature, along with the number of records with nonzero
+uncorrectable ECC counts. Measured/unsupported counts distinguish zero from
+missing readings. The detail links locate one representative maximum (exact
+framebuffer ratios are compared before display rounding; ties are shown) or
+the first nonzero ECC record. No thresholds, new-fault conclusions, availability
+or cross-device totals are inferred. The first-screen device link opens
 the compact device index, which compares
 readings across GPUs, distinguishes unsupported values from measured zero, and
 links each UUID to its detailed card using only local document fragments. It
