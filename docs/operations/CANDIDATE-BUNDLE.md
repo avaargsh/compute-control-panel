@@ -87,6 +87,55 @@ The five expected binaries are `ccp-demo`, `ccp-console`,
 reported commit with the source and CI run. Do not extract or run untrusted
 archives based only on a checksum delivered alongside them.
 
+## Explicit SemVer preview release packaging (maintainer only)
+
+The default package command and verifier continue to accept candidate archives
+only. A separate explicit release mode is available after the repository's
+governance, independent review, license/notice, vulnerability and supply-chain
+requirements are satisfied. The local preflight does not establish any of
+those requirements or prove that a fetched ref is current.
+
+Before invoking it, obtain the reviewed final main commit and authorized
+stable version from the release record, refresh the trusted remote main and
+tag, and check out that exact commit in a private clean checkout. The tag
+must already exist and point to that commit. Do not create or move a tag
+merely to satisfy the checker. A tracked, nonempty regular LICENSE and NOTICE
+are mandatory for release mode; their presence is not legal clearance.
+
+~~~bash
+# Set REVIEWED_MAIN_SHA and RELEASE_VERSION from the independent release record.
+# RELEASE_VERSION has form vMAJOR.MINOR.PATCH, e.g. v0.1.0.
+: "${REVIEWED_MAIN_SHA:?set reviewed full main SHA}"
+: "${RELEASE_VERSION:?set authorized version}"
+bash scripts/check-release-identity.sh "$RELEASE_VERSION" "$REVIEWED_MAIN_SHA"
+bash scripts/package-candidate.sh --release "$RELEASE_VERSION" "$REVIEWED_MAIN_SHA"
+archive="dist/ccp-release-$RELEASE_VERSION-$REVIEWED_MAIN_SHA-linux-$(go env GOARCH).tar.gz"
+python3 scripts/verify-candidate.py --expect-version "$RELEASE_VERSION" \
+  --expect-source "$REVIEWED_MAIN_SHA" "$archive"
+~~~
+
+Both modes require the same clean source and native Linux toolchain. Release
+mode checks the local identity again before archiving and includes LICENSE and
+NOTICE in the checksummed manifest. The release archive has a distinct
+filename and all five binary versions carry the explicit SemVer and source
+SHA. Use the same trusted verifier revision and supply both expected version
+and source when verifying/extracting a release archive. The verifier does not
+execute binaries; compare their version and embedded build metadata after
+verification and before installation.
+
+A successful release_bundle or release_verify marker still describes an
+unsigned local preview (production=false). It does not publish, sign, attest
+or authorize redistribution. Complete the independent release checklist,
+including actual SBOM validation, vulnerability policy, signature and
+provenance verification, and fresh final-main install evidence before any
+distribution. Never rename a candidate as a release.
+
+The Hosted release-contract job deliberately uses a derived temporary Git
+commit and local v0.0.0 tag with fixture-only license texts when needed. That
+job validates real compilation and packaging mechanics only; its archive is
+discarded, not published, and its SHA differs from the source being tested.
+Do not use rehearsal results as final release or license approval.
+
 ## Run a local preview
 
 No database or cluster is needed for the synthetic Demo:
