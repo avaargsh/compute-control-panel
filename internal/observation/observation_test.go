@@ -107,3 +107,28 @@ func TestProjectPreservesSourceUnknownReason(t *testing.T) {
 		t.Fatalf("source diagnosis lost: %+v", v)
 	}
 }
+
+func TestProjectNodeGPUQuantityCannotClaimAvailability(t *testing.T) {
+	r := sampleRecord()
+	r.Resource.Kind = "NodeGPUResource"
+	r.Resource.Name = "worker-a/nvidia.com/gpu"
+	r.Resource.UID = ""
+	r.Quantity = &Quantity{ResourceName: "nvidia.com/gpu", Capacity: "4", Allocatable: "3"}
+	r.Source = "kubernetes/core/v1/node.status"
+	for _, tt := range []struct {
+		name   string
+		now    time.Time
+		want   Status
+		reason string
+	}{
+		{"current", r.ObservedAt, StatusUnknown, "NODE_ALLOCATABLE_NOT_FREE_CAPACITY"},
+		{"expired", r.ExpiresAt, StatusStale, "OBSERVATION_EXPIRED"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			v, err := Project(r, tt.now)
+			if err != nil || v.Status != tt.want || v.ReasonCode != tt.reason || v.Quantity == nil || *v.Quantity != *r.Quantity {
+				t.Fatalf("wrong GPU quantity view: %+v err=%v", v, err)
+			}
+		})
+	}
+}

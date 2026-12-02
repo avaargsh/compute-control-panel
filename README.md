@@ -12,9 +12,11 @@ make demo
 
 That runs `go run ./cmd/ccp-demo -addr 127.0.0.1:8081`. Open `http://127.0.0.1:8081` on the same machine. See the [Demo Quickstart](docs/product/DEMO-CONSOLE-QUICKSTART.md) for verification and limitations. This is not an authenticated live Console; never expose the Demo publicly.
 
+Docker Engine on Linux, without a local Go toolchain, can run the same preview. See [Docker Demo](docs/operations/docker-demo.md). The container still binds only `127.0.0.1`, does not use PostgreSQL or Kubernetes, and does not show physical GPU readiness.
+
 ## Local checks
 
-From a checkout that contains the Makefile:
+From a checkout that contains the Makefile, select an installed Go SDK on PATH. These targets set `GOTOOLCHAIN=local` and do not download a different Go toolchain:
 
 ```bash
 make help
@@ -24,9 +26,46 @@ make build  # writes bin/ccp-demo, bin/compute-control-panel, bin/migrate, bin/k
 make clean  # deletes bin/ only; it does not clear the Go build cache
 ```
 
+`bin/compute-control-panel -version` prints `<binary> <version> (commit <sha>[, dirty], built <date>)` and exits. `make build` embeds those values with `-ldflags` (`VERSION` defaults to `git describe --tags --always --dirty`, or `dev` when git is unavailable; `DATE` is UTC and honors `SOURCE_DATE_EPOCH` as non-negative decimal Unix seconds; an invalid value stops the build before writing binaries). `ccp-demo`, `migrate`, and `kueue-observe` accept the same flag. From the repository root, install just the four user-facing binaries into a directory of your choice:
+
+```bash
+GOBIN="$(pwd)/bin" GOTOOLCHAIN=local go install ./cmd/ccp-demo ./cmd/compute-control-panel ./cmd/migrate ./cmd/kueue-observe
+```
+
+Checkout installs and `go run` builds leave the linker values unset and fall back to Go build info. For `migrate`, use `-h`/`--help` or `-version`/`--version` alone. All other arguments are rejected before any database access.
+
 `make lint` and `make test` do not start PostgreSQL or a kind cluster. Tests that need `DATABASE_URL` skip when it is unset, so a passing local `make test` is the race command from Go validation, not that whole job. The job also applies migrations, checks schema constraints, and repeats the SIGKILL recovery test. Kind workflows are separate and are not invoked by these targets.
 
-`bin/compute-control-panel` serves `GET /livez`, `GET /readyz`, and `GET /api/v1/meta`. It listens on `127.0.0.1:8080` unless `LISTEN_ADDR` is set. For a free local port, run `LISTEN_ADDR=127.0.0.1:0 bin/compute-control-panel` and use the address printed in the startup log. It does not mount workload, provider, host-session, or receipt handlers. `bin/migrate` applies SQL from `MIGRATIONS_DIR` (default `./migrations`) only when `DATABASE_URL` is set; running it is not part of `make build`. `bin/kueue-observe` is a one-shot read-only Kubernetes Job observer. With no flags it exits before contacting Kubernetes (`all Job identity and credential-path flags are required`). In-cluster execution was not verified.
+To run that PostgreSQL portion locally, follow [Local PostgreSQL validation](docs/operations/LOCAL-POSTGRES-VALIDATION.md). It starts disposable PostgreSQL 16, creates the roles the workflow provisions, applies migrations, checks schema constraints, and runs the same race and SIGKILL commands with `DATABASE_URL` set.
+
+`bin/compute-control-panel` serves `GET /livez`, `GET /readyz`, and `GET /api/v1/meta`. It listens on `127.0.0.1:8080` unless `LISTEN_ADDR` is set. For a free local port, run `LISTEN_ADDR=127.0.0.1:0 bin/compute-control-panel` and use the address printed in the startup log. It does not mount workload, provider, host-session, or receipt handlers. `bin/kueue-observe` is a one-shot read-only Kubernetes Job observer. With no flags it exits before contacting Kubernetes (`all Job identity and credential-path flags are required`). In-cluster execution was not verified.
+
+### Apply the database migrations
+
+The installed `migrate` binary requires **PostgreSQL 16 or newer** and rejects older servers before applying any migration. It does not include the SQL files. Use the `migrations/` directory from the **same checkout** used to build the binary.
+
+For a first run on a **fresh, disposable PostgreSQL instance**, provision the six restricted roles separately as a database administrator. PostgreSQL roles are cluster-wide; do not run these statements against a shared instance. These examples set no passwords or memberships and do not configure runtime service authentication. For an existing instance, ask its DBA to check any existing roles against the migration requirements rather than recreating or changing them.
+
+```sql
+CREATE ROLE ccp_provider_audit_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE ccp_host_identity_guard_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE ccp_host_session_guard_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE ccp_host_session_writer LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE ccp_kueue_job_binding LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE ccp_dra_receipt_ingest LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+```
+
+Then, from the checkout root, record the absolute paths for the database setup:
+
+```bash
+ccp_checkout="$(pwd)"
+export MIGRATIONS_DIR="$ccp_checkout/migrations"
+# Export DATABASE_URL with an administrator connection string for the disposable database.
+"$ccp_checkout/bin/migrate" --help
+"$ccp_checkout/bin/migrate"
+```
+
+With an absolute `MIGRATIONS_DIR` you can invoke the installed binary from any working directory. If unset, it looks for `./migrations` relative to your working directory. A missing directory, or one without SQL migrations, fails before contacting PostgreSQL. A second run with the same database and unmodified files reports no new migrations. There is no dry-run or rollback command; help and version do not validate database connectivity.
 
 ## Interview highlights
 
@@ -154,6 +193,8 @@ Older issue/PR descriptions are snapshots, not live status. Do not infer physica
 `gpu-compute-platform` is retired. All new Compute implementation, adapters, economics and release evidence belong here. See [migration matrix](docs/migration/GPU-COMPUTE-PLATFORM-CONSOLIDATION.md).
 
 ## Documentation
+
+Setup, local checks, and pull requests: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Start with the [documentation index](docs/README.md) for a map of architecture, contracts, operations and testing docs.
 
