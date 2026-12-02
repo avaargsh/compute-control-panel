@@ -191,7 +191,7 @@ func TestKindScopedPodResourcesDRAIdentity(t *testing.T) {
 		if err != nil || stderr != "" {
 			t.Fatalf("installed scoped HTML observation failed: %v", err)
 		}
-		for _, expected := range []string{node, uid, namespace, uuid, podUID, pod + " / " + want.Container, namespace + " / " + want.ClaimName, `class="reference claim-reference"`, "不映射到上方物理 UUID", "未签名 · 非容量权威", "default-src 'none'"} {
+		for _, expected := range []string{node, uid, namespace, uuid, podUID, pod + " / " + want.Container, namespace + " / " + want.ClaimName, `class="reference claim-reference"`, `id="workload-index-action"`, `class="workload-index-row"`, `class="workload-pod"`, "不映射到上方物理 UUID", "未签名 · 非容量权威", "default-src 'none'"} {
 			if !strings.Contains(string(html), expected) {
 				t.Fatal("installed scoped HTML omitted an expected fixture field or evidence warning")
 			}

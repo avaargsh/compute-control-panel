@@ -158,18 +158,36 @@ async function main() {
         assert.ok(text.includes(expected), expected);
       }
       if (scopedReportMode) {
-        assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".reference-summary .value"), e => e.textContent)'), ["1", "2", "1"]);
-        assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".plugin-reference dd:last-child"), e => e.textContent)'), ["opaque<script>", "opaque<script>"]);
-        assert.equal(await evaluate('document.querySelector(".pod-identity dd").textContent'), "pod-uid<&>");
-        assert.equal(await evaluate('document.querySelector(".claim-reference dd").textContent'), "team-scoped / test-claim");
-        for (const expected of ["worker-01", "team-scoped", "pod/7", "gpu-worker / trainer", "gpu-worker / sidecar", "不映射到上方物理 UUID", "不是 GPU 数量"]) {
+        assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".reference-summary .value"), e => e.textContent)'), ["3","3","2"]);
+        assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".plugin-reference dd:last-child"), e => e.textContent)'), ["opaque<script>","opaque<script>","opaque<script>"]);
+        const grouped = await evaluate(`[...document.querySelectorAll(".workload-pod")].map(card=>({
+          id:card.id, pod:card.querySelector("h3").textContent,
+          identity:[...card.querySelectorAll(".pod-identity dd")].map(e=>e.textContent),
+          plugins:[...card.querySelectorAll(".plugin-reference strong")].map(e=>e.textContent),
+          claims:[...card.querySelectorAll(".claim-reference dd")].map(e=>e.textContent)
+        }))`);
+        assert.deepEqual(grouped,[
+          {id:"pod-reference-1",pod:"dra-worker",identity:["dra-uid","pod/8"],plugins:[],claims:["team-scoped / dra-claim"]},
+          {id:"pod-reference-2",pod:"gpu-worker",identity:["pod-uid<&>","pod/7"],plugins:["gpu-worker / trainer","gpu-worker / sidecar"],claims:["team-scoped / test-claim"]},
+          {id:"pod-reference-3",pod:"inference",identity:["inference-uid","pod/9"],plugins:["inference / server"],claims:[]}
+        ]);
+        assert.deepEqual(await evaluate(`[...document.querySelectorAll(".workload-index-row")].map(row=>({
+          name:row.querySelector("a").textContent,
+          target:row.querySelector("a").hash,
+          counts:[...row.querySelectorAll(".index-value")].map(e=>e.textContent)
+        }))`),[
+          {name:"dra-worker",target:"#pod-reference-1",counts:["0","1"]},
+          {name:"gpu-worker",target:"#pod-reference-2",counts:["2","1"]},
+          {name:"inference",target:"#pod-reference-3",counts:["1","0"]}
+        ]);
+        for (const expected of ["worker-01","team-scoped","pod/7","gpu-worker / trainer","gpu-worker / sidecar","不映射到上方物理 UUID","不是 GPU 数量","不能推断设备未分配或已经释放","不能推断无 DRA 分配"]) {
           assert.ok(text.includes(expected), expected);
         }
       } else {
         assert.equal(await evaluate('document.querySelectorAll(".reference-summary,.reference").length'), 0, "local report has no workload scope");
       }
       assert.equal(await evaluate('document.querySelectorAll("script,iframe,form,link,img,[src]").length'), 0);
-      assert.equal(await evaluate(`[...document.querySelectorAll("a")].length===${scopedReportMode ? 7 : 5} &&
+      assert.equal(await evaluate(`[...document.querySelectorAll("a")].length===${scopedReportMode ? 13 : 5} &&
         [...document.querySelectorAll("a")].every(a=>a.getAttribute("href").startsWith("#") &&
           document.getElementById(a.hash.slice(1)) && a.origin===location.origin && a.pathname===location.pathname)`),true);
       assert.ok((await evaluate('document.querySelector(\'meta[http-equiv="Content-Security-Policy"]\').content')).includes("default-src 'none'"));
@@ -178,7 +196,7 @@ async function main() {
         await send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
         await until(async () => await evaluate(`innerWidth === ${width}`), "report viewport " + width);
         assert.equal(await evaluate(`document.documentElement.scrollWidth <= innerWidth &&
-          [...document.querySelectorAll(".device,.metric,.notice,.index-row,.index-sample,.jump,.reference")].every(e => e.getBoundingClientRect().left >= 0 && e.getBoundingClientRect().right <= innerWidth) &&
+          [...document.querySelectorAll(".device,.metric,.notice,.index-row,.index-sample,.jump,.reference,.workload-index-row,.workload-pod")].every(e => e.getBoundingClientRect().left >= 0 && e.getBoundingClientRect().right <= innerWidth) &&
           [...document.querySelectorAll(".jump")].every(e=>e.getBoundingClientRect().height>=44)`), true, "report fits " + width);
       }
       await send("Emulation.setDeviceMetricsOverride",{width:320,height:667,deviceScaleFactor:1,mobile:false});
@@ -188,6 +206,12 @@ async function main() {
         const box=document.getElementById("device-index-action").getBoundingClientRect();
         return box.top>=0 && box.bottom<=innerHeight && box.height>=44;
       })()`),true,"first-screen device index entry");
+      if (scopedReportMode) {
+        assert.equal(await evaluate(`(() => {
+          const box=document.getElementById("workload-index-action").getBoundingClientRect();
+          return box.top>=0 && box.bottom<=innerHeight && box.height>=44;
+        })()`),true,"first-screen scoped workload entry");
+      }
       async function activate(selector,target) {
         await evaluate(`document.querySelector(${JSON.stringify(selector)}).focus()`);
         await send("Input.dispatchKeyEvent",{type:"keyDown",key:"Enter",code:"Enter",windowsVirtualKeyCode:13});
@@ -199,13 +223,22 @@ async function main() {
       await activate('.index-row a[href="#device-'+second+'"]',"device-"+second);
       await activate('#device-'+second+' a',"gpu-index");
       if (scopedReportMode) {
-        await activate('a[href="#workload-references"]',"workload-references");
-        await activate('#workload-references a',"gpu-index");
+        await activate("#workload-index-action","workload-references");
+        assert.equal(await evaluate(`(() => {
+          const box=document.getElementById("workload-return-device").getBoundingClientRect();
+          return box.top>=0 && box.bottom<=innerHeight && box.height>=44;
+        })()`),true,"device return is visible on the first workload viewport");
+        await activate('.workload-index-row a[href="#pod-reference-2"]',"pod-reference-2");
+        await activate('#pod-reference-2 a[href="#workload-references"]',"workload-references");
+        await activate('.workload-index-row a[href="#pod-reference-1"]',"pod-reference-1");
+        await activate('#pod-reference-1 a[href="#workload-references"]',"workload-references");
+        await activate("#workload-return-device","gpu-index");
       }
       assert.equal(await evaluate('performance.getEntriesByType("resource").length'), 0);
       assert.equal(exceptions.length, 0);
       if (scopedReportMode) {
         console.log("scoped_nvidia_html_browser=PASS fixture=synthetic references=separate offline=verified responsive=320,390,768,1440 physical_gpu=false");
+        console.log("scoped_nvidia_html_pod_index=PASS grouping=verified mixed_owners=verified opaque_ids=preserved first_screen=320x667 return_visible=verified keyboard=verified zero_refs=not_free physical_gpu=false");
       } else {
         console.log("installed_nvidia_html_browser=PASS offline=verified responsive=320,390,768,1440 physical_gpu=false");
         console.log("installed_nvidia_html_index=PASS mixed_devices=verified uuid_join=verified keyboard=verified first_screen=320x667 fragments=local_only zero_vs_unsupported=verified physical_gpu=false");

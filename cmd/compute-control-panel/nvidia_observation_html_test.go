@@ -105,14 +105,22 @@ func TestScopedNVIDIAHTMLReport(t *testing.T) {
 		NodeName: "worker-01", Native: comparison,
 		References: gpuobservation.CorrelatedObservation{
 			NodeUID: "node-uid", NodeResourceVersion: "node/3", Namespace: "team-scoped",
-			Pods: []gpuobservation.PodIdentity{{Namespace: "team-scoped", Name: "gpu-worker", UID: "pod-uid<&>", ResourceVersion: "pod/7", NodeName: "worker-01"}},
+			Pods: []gpuobservation.PodIdentity{
+				{Namespace: "team-scoped", Name: "dra-worker", UID: "dra-uid", ResourceVersion: "pod/8", NodeName: "worker-01"},
+				{Namespace: "team-scoped", Name: "gpu-worker", UID: "pod-uid<&>", ResourceVersion: "pod/7", NodeName: "worker-01"},
+				{Namespace: "team-scoped", Name: "inference", UID: "inference-uid", ResourceVersion: "pod/9", NodeName: "worker-01"},
+			},
 			Snapshot: gpuobservation.PodResourceSnapshot{
 				StartedAt: start.Add(2 * time.Second), FinishedAt: start.Add(3 * time.Second),
 				PluginAssignments: []gpuobservation.PluginAssignment{
+					{Namespace: "team-scoped", Pod: "inference", Container: "server", ResourceName: "example.com/gpu", DeviceID: "opaque<script>"},
 					{Namespace: "team-scoped", Pod: "gpu-worker", Container: "trainer", ResourceName: "example.com/gpu", DeviceID: "opaque<script>"},
 					{Namespace: "team-scoped", Pod: "gpu-worker", Container: "sidecar", ResourceName: "example.com/gpu", DeviceID: "opaque<script>"},
 				},
-				ClaimReferences: []gpuobservation.ClaimAssignment{{Namespace: "team-scoped", Pod: "gpu-worker", Container: "trainer", ClaimNamespace: "team-scoped", ClaimName: "test-claim"}},
+				ClaimReferences: []gpuobservation.ClaimAssignment{
+					{Namespace: "team-scoped", Pod: "gpu-worker", Container: "trainer", ClaimNamespace: "team-scoped", ClaimName: "test-claim"},
+					{Namespace: "team-scoped", Pod: "dra-worker", Container: "worker", ClaimNamespace: "team-scoped", ClaimName: "dra-claim"},
+				},
 			},
 		},
 	}
@@ -126,8 +134,30 @@ func TestScopedNVIDIAHTMLReport(t *testing.T) {
 			t.Errorf("scoped report missing %q", want)
 		}
 	}
-	if strings.Contains(report, "<script") || strings.Contains(report, "无 Kubernetes Node 绑定") || strings.Contains(report, "Node 核对区间（UTC）") || strings.Count(report, `class="reference plugin-reference"`) != 2 || strings.Count(report, `class="reference claim-reference"`) != 1 || strings.Count(report, `class="reference pod-identity"`) != 1 {
+	if strings.Contains(report, "<script") || strings.Contains(report, "无 Kubernetes Node 绑定") || strings.Contains(report, "Node 核对区间（UTC）") || strings.Count(report, `class="reference plugin-reference"`) != 3 || strings.Count(report, `class="reference claim-reference"`) != 2 || strings.Count(report, `class="reference pod-identity"`) != 3 {
 		t.Fatal("scoped report mixed evidence or invented a scope/time")
+	}
+	// One card per correlated Pod, not one card per opaque ID; intentionally
+	// interleaved references and repeated IDs must stay with their own owner.
+	for _, tc := range []struct {
+		id, pod, uid    string
+		plugins, claims int
+	}{
+		{"pod-reference-1", "dra-worker", "dra-uid", 0, 1},
+		{"pod-reference-2", "gpu-worker", "pod-uid&lt;&amp;&gt;", 2, 1},
+		{"pod-reference-3", "inference", "inference-uid", 1, 0},
+	} {
+		_, rest, ok := strings.Cut(report, `id="`+tc.id+`"`)
+		card, _, closed := strings.Cut(rest, "</article>")
+		if !ok || !closed || !strings.Contains(card, tc.pod) || !strings.Contains(card, tc.uid) ||
+			strings.Count(card, `class="reference plugin-reference"`) != tc.plugins ||
+			strings.Count(card, `class="reference claim-reference"`) != tc.claims ||
+			!strings.Contains(report, `href="#`+tc.id+`"`) {
+			t.Errorf("missing or mis-grouped Pod %s", tc.pod)
+		}
+	}
+	if !strings.Contains(report, `id="workload-index-action"`) || strings.Count(report, `class="workload-index-row"`) != 3 {
+		t.Error("missing first-screen workload entry or Pod index")
 	}
 	// Hosted product smoke supplies Chromium. This checks the exact production
 	// renderer with explicit synthetic references, not a physical cluster.
@@ -144,6 +174,43 @@ func TestScopedNVIDIAHTMLReport(t *testing.T) {
 			t.Fatalf("scoped report browser: %v\n%s", err, log)
 		}
 		t.Log(string(log))
+	}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*gpuobservation.ScopedNodeGPUObservation)
+	}{
+		{"foreign pod", func(s *gpuobservation.ScopedNodeGPUObservation) { s.References.Pods[0].Namespace = "foreign" }},
+		{"duplicate pod", func(s *gpuobservation.ScopedNodeGPUObservation) {
+			s.References.Pods = append(s.References.Pods, s.References.Pods[0])
+		}},
+		{"wrong node", func(s *gpuobservation.ScopedNodeGPUObservation) { s.References.Pods[0].NodeName = "foreign" }},
+		{"orphan plugin", func(s *gpuobservation.ScopedNodeGPUObservation) {
+			s.References.Snapshot.PluginAssignments[0].Pod = "missing"
+		}},
+		{"foreign plugin", func(s *gpuobservation.ScopedNodeGPUObservation) {
+			s.References.Snapshot.PluginAssignments[0].Namespace = "foreign"
+		}},
+		{"orphan claim", func(s *gpuobservation.ScopedNodeGPUObservation) {
+			s.References.Snapshot.ClaimReferences[0].Pod = "missing"
+		}},
+		{"foreign claim", func(s *gpuobservation.ScopedNodeGPUObservation) {
+			s.References.Snapshot.ClaimReferences[0].ClaimNamespace = "foreign"
+		}},
+		{"unreferenced pod", func(s *gpuobservation.ScopedNodeGPUObservation) {
+			s.References.Pods = append(s.References.Pods, gpuobservation.PodIdentity{Namespace: "team-scoped", Name: "unreferenced", NodeName: "worker-01"})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bad := scoped
+			bad.References.Pods = append([]gpuobservation.PodIdentity(nil), scoped.References.Pods...)
+			bad.References.Snapshot.PluginAssignments = append([]gpuobservation.PluginAssignment(nil), scoped.References.Snapshot.PluginAssignments...)
+			bad.References.Snapshot.ClaimReferences = append([]gpuobservation.ClaimAssignment(nil), scoped.References.Snapshot.ClaimReferences...)
+			tc.mutate(&bad)
+			var rejected bytes.Buffer
+			if err := writeNVIDIAHTML(context.Background(), &rejected, comparison, nil, &bad); err == nil || rejected.Len() != 0 {
+				t.Fatal("inconsistent scoped observation must not produce a report")
+			}
+		})
 	}
 	out.Reset()
 	scoped.References.Pods = nil

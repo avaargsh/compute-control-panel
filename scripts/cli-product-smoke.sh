@@ -550,6 +550,7 @@ if [[ -n "${CCP_TEST_CHROME:-}" ]]; then
   scoped_report_log="$(go test -count=1 -v ./cmd/compute-control-panel -run '^TestScopedNVIDIAHTMLReport$')"
   printf '%s\n' "$scoped_report_log"
   grep -F 'scoped_nvidia_html_browser=PASS fixture=synthetic references=separate offline=verified responsive=320,390,768,1440 physical_gpu=false' <<<"$scoped_report_log"
+  grep -F 'scoped_nvidia_html_pod_index=PASS grouping=verified mixed_owners=verified opaque_ids=preserved first_screen=320x667 return_visible=verified keyboard=verified zero_refs=not_free physical_gpu=false' <<<"$scoped_report_log"
   browser_log="$(timeout 75s node cmd/ccp-console/browser_smoke.cjs "$CCP_TEST_CHROME" "$base" --demo)"
   printf '%s\n' "$browser_log"
   grep -Fx 'installed_demo_chromium=PASS data_mode=demo diagnostic_journey=verified mobile=verified physical_gpu=false' <<<"$browser_log"

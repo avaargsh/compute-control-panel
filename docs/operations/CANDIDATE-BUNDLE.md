@@ -199,9 +199,11 @@ configuration and identity checks:
 scripts/save-gpu-observation.sh --observe-node-gpu --html "$reports/scoped-node-gpu.html"
 ```
 
-Open the file locally. Physical-device samples and the separately observed
-namespace-scoped Pod identities, plugin IDs and DRA Claim names appear in
-distinct sections. Counts describe positive reference records, not GPUs or
+Open the file locally. The first-screen workload link opens a compact index
+of namespace-scoped correlated Pods. Select a Pod to see its UID and revision
+alongside separate plugin ID and DRA Claim name reference groups by container;
+return to the workload index or the distinct physical-device index. Counts
+describe positive reference records, not GPUs or
 allocations; even repeated device IDs are kept as separate references. Empty
 lists do not prove free capacity or release. The report includes the actual
 NVML, SMI and kubelet collection intervals; device activity is not attributed
