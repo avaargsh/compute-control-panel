@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -60,9 +61,23 @@ func TestPrepareConsoleDoesNotBindOrReadTheUpstream(t *testing.T) {
 	if _, handler, err := prepareConsole(addr, cert, key, cfg); err != nil || handler == nil {
 		t.Fatalf("valid local configuration rejected: %v", err)
 	}
+	if err := os.WriteFile(token, []byte("invalid local-preflight-fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, handler, err := prepareConsole(addr, cert, key, cfg); err == nil || handler != nil ||
+		!strings.Contains(err.Error(), "Kubernetes token file") || strings.Contains(err.Error(), "local-preflight-fixture") {
+		t.Fatalf("invalid token accepted or diagnostic not sanitized: %v", err)
+	}
+	if err := os.WriteFile(token, []byte("replacement-preflight-fixture\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, handler, err := prepareConsole(addr, cert, key, cfg); err != nil || handler == nil {
+		t.Fatalf("repaired local token rejected: %v", err)
+	}
 	cfg.Inventory.CAFile = key
-	if _, _, err := prepareConsole(addr, cert, key, cfg); err == nil {
-		t.Fatal("invalid upstream CA accepted in local preflight")
+	if _, _, err := prepareConsole(addr, cert, key, cfg); err == nil ||
+		!strings.Contains(err.Error(), "Kubernetes CA file") || strings.Contains(err.Error(), key) {
+		t.Fatalf("invalid upstream CA accepted or diagnostic not sanitized: %v", err)
 	}
 	if requests.Load() != 0 {
 		t.Fatal("local preflight contacted the upstream")

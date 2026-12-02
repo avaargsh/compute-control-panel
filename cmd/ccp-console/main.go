@@ -9,6 +9,7 @@ import (
 	"encoding/asn1"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -20,25 +21,46 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/avaargsh/compute-control-panel/internal/buildinfo"
 	"github.com/avaargsh/compute-control-panel/internal/consoleauth"
+	"github.com/avaargsh/compute-control-panel/internal/consoleui"
 	"github.com/avaargsh/compute-control-panel/internal/kubeinventory"
+	"github.com/avaargsh/compute-control-panel/internal/observation"
 )
 
 type liveConfig struct {
 	Auth      consoleauth.Config
 	Inventory kubeinventory.Config
+	Reference referenceConfig
+	UIEnabled bool
 }
 
 func newLiveHandler(cfg liveConfig) (http.Handler, error) {
 	if cfg.Auth.TenantID != cfg.Inventory.TenantID || cfg.Auth.ProjectID != cfg.Inventory.ProjectID {
 		return nil, errors.New("console session and inventory scope must match")
 	}
+	if err := cfg.Reference.validate(cfg.Inventory.TokenFile, cfg.Inventory.ResourceNames); err != nil {
+		return nil, err
+	}
 	cfg.Inventory.Now = cfg.Auth.Now
 	reader, err := kubeinventory.NewReader(cfg.Inventory)
 	if err != nil {
 		return nil, err
 	}
-	return consoleauth.NewHandler(cfg.Auth, reader)
+	var api http.Handler
+	if !cfg.Reference.Enabled {
+		api, err = consoleauth.NewHandler(cfg.Auth, reader)
+	} else {
+		references, sourceErr := newReferenceReader(cfg.Inventory, cfg.Reference)
+		if sourceErr != nil {
+			return nil, sourceErr
+		}
+		api, err = consoleauth.NewHandlerWithGPUReferences(cfg.Auth, reader, references, cfg.Reference.Resource)
+	}
+	if err != nil || !cfg.UIEnabled {
+		return api, err
+	}
+	return consoleui.LiveHandler(strings.TrimPrefix(cfg.Auth.Origin, "https://"), api)
 }
 
 const consoleHost = "127.0.0.1"
@@ -113,6 +135,45 @@ func prepareConsole(addr, certFile, keyFile string, cfg liveConfig) (tls.Certifi
 	return cert, h, nil
 }
 
+// checkNodeSource exercises the exact configured Node reader without binding
+// the Console or releasing any inventory identities. It does not verify the
+// browser session, optional GPU-reference source, or physical device state.
+func checkNodeSource(ctx context.Context, cfg liveConfig) (nodes, gpuReports int, err error) {
+	if cfg.Auth.Now == nil || cfg.Auth.TenantID != cfg.Inventory.TenantID || cfg.Auth.ProjectID != cfg.Inventory.ProjectID {
+		return 0, 0, observation.ErrSourceInvalid
+	}
+	cfg.Inventory.Now = cfg.Auth.Now
+	reader, err := kubeinventory.NewReader(cfg.Inventory)
+	if err != nil {
+		return 0, 0, err
+	}
+	snapshot, err := reader.ListObservations(ctx, cfg.Auth.TenantID, []string{cfg.Auth.ProjectID})
+	if err != nil {
+		return 0, 0, err
+	}
+	if snapshot.DataMode != observation.ModeLive {
+		return 0, 0, observation.ErrSourceInvalid
+	}
+	now := cfg.Auth.Now().UTC()
+	for _, record := range snapshot.Items {
+		if record.TenantID != cfg.Auth.TenantID || record.ProjectID != cfg.Auth.ProjectID {
+			return 0, 0, observation.ErrSourceInvalid
+		}
+		if _, err := observation.Project(record, now); err != nil {
+			return 0, 0, observation.ErrSourceInvalid
+		}
+		switch record.Resource.Kind {
+		case "Node":
+			nodes++
+		case "NodeGPUResource":
+			gpuReports++
+		default:
+			return 0, 0, observation.ErrSourceInvalid
+		}
+	}
+	return nodes, gpuReports, nil
+}
+
 func run(ctx context.Context, addr, certFile, keyFile string, cfg liveConfig, logger *slog.Logger) error {
 	cert, h, err := prepareConsole(addr, certFile, keyFile, cfg)
 	if err != nil {
@@ -179,6 +240,7 @@ func readAdminVerifier(path string) ([]byte, error) {
 }
 
 func main() {
+	flag.Bool("version", false, "print build identity and exit (standalone flag)")
 	addr := flag.String("addr", consoleHost+":8443", "explicit loopback HTTPS address")
 	cert := flag.String("tls-cert", "", "TLS certificate file")
 	key := flag.String("tls-key", "", "TLS private key file")
@@ -192,9 +254,32 @@ func main() {
 	token := flag.String("kube-token-file", "", "rotatable read-only ServiceAccount token file")
 	resources := flag.String("gpu-resources", "", "comma-separated explicit extended resource names")
 	checkConfig := flag.Bool("check-config", false, "validate local configuration without listening or contacting Kubernetes")
+	checkSource := flag.Bool("check-node-source", false, "verify configured Kubernetes Node inventory read without listening")
+	uiEnabled := flag.Bool("ui-enable", false, "explicitly enable local read-only Live browser UI")
+	reference := registerReferenceFlags(flag.CommandLine)
 	flag.Parse()
 	if flag.NArg() != 0 {
 		slog.Error("console does not accept positional arguments")
+		os.Exit(2)
+	}
+
+	versionSeen := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "version" {
+			versionSeen = true
+		}
+	})
+	if versionSeen {
+		if len(os.Args) != 2 || !buildinfo.VersionRequested(os.Args[1:]) {
+			slog.Error("console version requires a standalone -version or --version")
+			os.Exit(2)
+		}
+		fmt.Println(buildinfo.Line("ccp-console"))
+		return
+	}
+
+	if *checkConfig && *checkSource {
+		slog.Error("console -check-config and -check-node-source are mutually exclusive")
 		os.Exit(2)
 	}
 
@@ -210,22 +295,43 @@ func main() {
 			TenantID: *tenant, ProjectID: *project, Origin: "https://" + *addr,
 			SessionTTL: time.Hour, Now: time.Now,
 		},
+		Reference: *reference,
+		UIEnabled: *uiEnabled,
 		Inventory: kubeinventory.Config{
 			APIServer: *api, CAFile: *ca, TokenFile: *token, ClusterID: *cluster,
 			TenantID: *tenant, ProjectID: *project, ResourceNames: strings.Split(*resources, ","),
 			ObservationTTL: time.Minute, Timeout: 3 * time.Second,
 		},
 	}
-	if *checkConfig {
+	if *checkConfig || *checkSource {
 		if _, _, err := prepareConsole(*addr, *cert, *key, cfg); err != nil {
 			slog.Error("console configuration invalid", "error", err)
 			os.Exit(1)
 		}
-		slog.Info("console local configuration valid (no listener or Kubernetes request)")
-		return
+		if *checkConfig {
+			slog.Info("console local configuration valid (no listener or Kubernetes request)")
+			return
+		}
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	if *checkSource {
+		// Bound the whole operation, not only each paginated HTTP request.
+		checkCtx, stop := context.WithTimeout(ctx, 30*time.Second)
+		defer stop()
+		nodes, reports, err := checkNodeSource(checkCtx, cfg)
+		if err != nil {
+			reason := observation.SourceFailureReason(err)
+			if reason == "" {
+				reason = "SOURCE_INVALID"
+			}
+			slog.Error("console Node source read failed", "reason_code", reason)
+			os.Exit(1)
+		}
+		slog.Info("console Node source read verified (no listener)", "nodes", nodes,
+			"gpu_reports", reports, "physical_gpu_verified", false)
+		return
+	}
 	if err := run(ctx, *addr, *cert, *key, cfg, slog.Default()); err != nil {
 		slog.Error("console stopped", "error", err)
 		os.Exit(1)

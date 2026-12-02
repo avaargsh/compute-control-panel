@@ -4,34 +4,104 @@ on:
   push:
     branches: [main]
     paths:
+      - '**/*.go'
       - 'Makefile'
       - 'cmd/**'
       - 'internal/**'
       - 'go.mod'
       - 'go.sum'
       - 'migrations/**'
+      - 'native/nvml_probe/**'
       - 'scripts/build-date.sh'
       - 'scripts/cli-product-smoke.sh'
+      - 'scripts/installed-console-smoke.py'
+      - 'scripts/installed-node-nvidia-smoke.py'
+      - 'scripts/package-candidate.sh'
+      - 'scripts/check-release-identity.sh'
+      - 'scripts/test-release-identity.sh'
+      - 'scripts/test-release-bundle.py'
+      - 'scripts/collect-release-licenses.py'
+      - 'scripts/test-release-license.py'
+      - 'LICENSE'
+      - 'NOTICE'
+      - 'scripts/verify-candidate.py'
+      - 'scripts/test_verify_candidate.py'
+      - 'scripts/save-gpu-observation.sh'
+      - 'scripts/pool_migration_rehearsal_ci.sh'
+      - 'docs/operations/CANDIDATE-BUNDLE.md'
+      - 'docs/product/LIVE-CONSOLE-LOCAL-QUICKSTART.md'
+      - 'docs/product/DEMO-CONSOLE-QUICKSTART.md'
+      - 'docs/security/CONSOLE-SESSION-V0.md'
+      - '.gitignore'
       - '.github/workflows/cli-product.yml'
+      - '.github/workflows/release-security.yml'
   pull_request:
     paths:
+      - '**/*.go'
       - 'Makefile'
       - 'cmd/**'
       - 'internal/**'
       - 'go.mod'
       - 'go.sum'
       - 'migrations/**'
+      - 'native/nvml_probe/**'
       - 'scripts/build-date.sh'
       - 'scripts/cli-product-smoke.sh'
+      - 'scripts/installed-console-smoke.py'
+      - 'scripts/installed-node-nvidia-smoke.py'
+      - 'scripts/package-candidate.sh'
+      - 'scripts/check-release-identity.sh'
+      - 'scripts/test-release-identity.sh'
+      - 'scripts/test-release-bundle.py'
+      - 'scripts/collect-release-licenses.py'
+      - 'scripts/test-release-license.py'
+      - 'LICENSE'
+      - 'NOTICE'
+      - 'scripts/verify-candidate.py'
+      - 'scripts/test_verify_candidate.py'
+      - 'scripts/save-gpu-observation.sh'
+      - 'scripts/pool_migration_rehearsal_ci.sh'
+      - 'docs/operations/CANDIDATE-BUNDLE.md'
+      - 'docs/product/LIVE-CONSOLE-LOCAL-QUICKSTART.md'
+      - 'docs/product/DEMO-CONSOLE-QUICKSTART.md'
+      - 'docs/security/CONSOLE-SESSION-V0.md'
+      - '.gitignore'
       - '.github/workflows/cli-product.yml'
+      - '.github/workflows/release-security.yml'
 
 permissions:
   contents: read
 
 jobs:
+  release-security:
+    needs: build-and-smoke
+    uses: ./.github/workflows/release-security.yml
+    with:
+      artifact-id: ${{ needs.build-and-smoke.outputs.artifact-id }}
+      archive-sha256: ${{ needs.build-and-smoke.outputs.archive-sha256 }}
+    permissions:
+      contents: read
+
   build-and-smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    outputs:
+      artifact-id: ${{ steps.candidate-upload.outputs.artifact-id }}
+      archive-sha256: ${{ steps.candidate-digest.outputs.archive-sha256 }}
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: compute-ci
+          POSTGRES_USER: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -50,7 +120,152 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse --verify HEAD)" = "$EXPECTED_SOURCE_SHA"
           test "$(go env GOVERSION)" = go1.27.4
+          export CCP_TEST_CHROME="$(command -v google-chrome || command -v chromium)"
+          test -n "$CCP_TEST_CHROME"
+          "$CCP_TEST_CHROME" --version
+          node -e 'if (typeof WebSocket !== "function") process.exit(1)'
+          node --check cmd/ccp-console/browser_smoke.cjs
           bash scripts/cli-product-smoke.sh
+      - name: Checkout current main migration baseline
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 immutable commit
+        with:
+          ref: refs/heads/main
+          path: .pool-main-baseline
+          sparse-checkout: migrations
+          persist-credentials: false
+      - name: Provision dedicated database roles in disposable CI database
+        env:
+          PGPASSWORD: compute-ci
+        run: >-
+          psql --host=127.0.0.1 --username=postgres --dbname=postgres
+          --set=ON_ERROR_STOP=1
+          --command="CREATE ROLE ccp_provider_audit_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+          --command="CREATE ROLE ccp_host_identity_guard_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+          --command="CREATE ROLE ccp_host_session_guard_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+          --command="CREATE ROLE ccp_host_session_writer LOGIN PASSWORD 'host-session-ci-only' NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+          --command="CREATE ROLE ccp_kueue_job_binding LOGIN PASSWORD 'kueue-binding-ci-only' NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+          --command="CREATE ROLE ccp_dra_receipt_ingest LOGIN PASSWORD 'dra-ingest-ci-only' NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+      - name: Require actual candidate archive against disposable PostgreSQL
+        shell: bash
+        env:
+          EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          GOTOOLCHAIN: local
+          PGPASSWORD: compute-ci
+          CCP_POOL_REHEARSAL_DISPOSABLE_CI: '1'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse --verify HEAD)" = "$EXPECTED_SOURCE_SHA"
+          test "$(go env GOVERSION)" = go1.27.4
+          archive="dist/ccp-candidate-$EXPECTED_SOURCE_SHA-linux-$(go env GOARCH).tar.gz"
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          bash -n scripts/pool_migration_rehearsal_ci.sh
+          bash scripts/pool_migration_rehearsal_ci.sh .pool-main-baseline "$archive" | tee "$log"
+          grep -Fx "pool_bundle_install=PASS source_sha=$EXPECTED_SOURCE_SHA postgres=real paths=upgrade,fresh migrations=archive candidate_sql=source_only listener=none production=false" "$log"
+      - name: Bind validated candidate archive to downstream security scan
+        id: candidate-digest
+        shell: bash
+        env:
+          EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_SHA"
+          archive="dist/ccp-candidate-$EXPECTED_SOURCE_SHA-linux-$(go env GOARCH).tar.gz"
+          test -f "$archive" && test ! -L "$archive"
+          test -f "$archive.sha256" && test ! -L "$archive.sha256"
+          digest="$(sha256sum "$archive" | cut -d ' ' -f1)"
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+          printf 'archive-sha256=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+          printf 'validated_candidate_archive_sha256=%s source_sha=%s\n' "$digest" "$EXPECTED_SOURCE_SHA"
+      - name: Store validated candidate bundle (not a release)
+        id: candidate-upload
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 immutable commit
+        with:
+          name: ccp-candidate-${{ github.event.pull_request.head.sha || github.sha }}-linux
+          path: |
+            dist/ccp-candidate-*.tar.gz
+            dist/ccp-candidate-*.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  release-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Require release identity and archive regression tests
+        shell: bash
+        env:
+          EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_SHA"
+          for script in scripts/check-release-identity.sh scripts/test-release-identity.sh scripts/package-candidate.sh; do
+            bash -n "$script"
+          done
+          bash scripts/test-release-identity.sh
+          python3 scripts/test_verify_candidate.py
+          python3 scripts/test-release-license.py
+          python3 scripts/test-release-bundle.py
+          printf 'release_contract_tests=PASS source_sha=%s\n' "$EXPECTED_SOURCE_SHA"
+      - name: Rehearse real Go release packaging in isolated local Git fixture (not for distribution)
+        shell: bash
+        env:
+          EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          GOTOOLCHAIN: local
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_SHA"
+          test "$(go env GOVERSION)" = go1.27.4
+          work="$(mktemp -d)"
+          trap 'rm -rf -- "$work"' EXIT
+          git init -q "$work/source"
+          git -C "$work/source" fetch --no-tags --depth=1 "$GITHUB_WORKSPACE" "$EXPECTED_SOURCE_SHA"
+          cd "$work/source"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_SHA"
+          # Fixture-only texts in a derived local commit. Never publish these as
+          # project licensing or create a remote tag/ref or upload this archive.
+          for file in LICENSE NOTICE; do
+            if [[ ! -e "$file" && ! -L "$file" ]]; then
+              printf 'CI rehearsal fixture only; no redistribution permission.\n' > "$file"
+            fi
+            test -f "$file" && test ! -L "$file" && test -s "$file"
+          done
+          git add -- LICENSE NOTICE
+          git -c user.name=CI-fixture -c user.email=ci@example.invalid commit --allow-empty -qm 'Disposable release rehearsal; not authorized for distribution'
+          fixture_sha="$(git rev-parse HEAD)"
+          test "$(git rev-parse HEAD^)" = "$EXPECTED_SOURCE_SHA"
+          test "$fixture_sha" != "$EXPECTED_SOURCE_SHA"
+          git update-ref refs/remotes/origin/main "$fixture_sha"
+          git tag v0.0.0 "$fixture_sha"
+          bash scripts/package-candidate.sh --release v0.0.0 "$fixture_sha"
+          arch="$(go env GOARCH)"
+          archive="dist/ccp-release-v0.0.0-$fixture_sha-linux-$arch.tar.gz"
+          mkdir "$work/installed"
+          python3 scripts/verify-candidate.py --expect-version v0.0.0 --expect-source "$fixture_sha" --extract-to "$work/installed" "$archive"
+          installed="$work/installed/$(basename "$archive" .tar.gz)"
+          test -s "$installed/LICENSE" && test -s "$installed/NOTICE"
+          test -s "$installed/THIRD-PARTY-LICENSES.txt"
+          grep -F "Linked modules:" "$installed/THIRD-PARTY-LICENSES.txt"
+          for binary in ccp-demo ccp-console compute-control-panel migrate kueue-observe; do
+            output="$(env DATABASE_URL=not-used LISTEN_ADDR=invalid "$installed/bin/$binary" --version)"
+            [[ "$output" == "$binary v0.0.0 (commit $fixture_sha, built "*")" ]]
+            build_info="$(go version -m "$installed/bin/$binary")"
+            grep -F "vcs.revision=$fixture_sha" <<<"$build_info"
+            grep -F "vcs.modified=false" <<<"$build_info"
+          done
+          printf 'release_rehearsal=PASS source_sha=%s fixture_sha=%s binaries=5 distribution=false production=false\n' "$EXPECTED_SOURCE_SHA" "$fixture_sha"
 
   reject-postgres-15:
     runs-on: ubuntu-latest

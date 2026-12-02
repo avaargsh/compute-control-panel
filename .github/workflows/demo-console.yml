@@ -4,6 +4,11 @@ on:
   pull_request:
     paths:
       - 'cmd/ccp-demo/**'
+      - 'cmd/ccp-console/**'
+      - 'internal/consoleauth/**'
+      - 'internal/kubeinventory/**'
+      - 'internal/httpapi/**'
+      - 'internal/consoleui/**'
       - 'internal/demoinventory/**'
       - 'internal/observation/**'
       - '.github/workflows/demo-console.yml'
@@ -21,12 +26,47 @@ jobs:
       - name: Check browser JavaScript syntax without npm installs
         run: |
           node --version
-          node --check cmd/ccp-demo/assets/app.js
+          node --check internal/consoleui/assets/app.js
       - name: Run Demo rendering regressions without npm installs
         run: node --test cmd/ccp-demo/app_test.cjs
       - name: Verify permanent synthetic-only Demo banner
         run: |
-          grep -q '模拟数据 · 非真实 GPU 监控' cmd/ccp-demo/assets/index.html
-          grep -q 'payload.data_mode !== "demo"' cmd/ccp-demo/assets/app.js
+          grep -q '模拟数据 · 非真实 GPU 监控' internal/consoleui/assets/index.html
+          grep -Fq 'readObservationSnapshot("demo")' internal/consoleui/assets/app.js
           grep -q 'host != "127.0.0.1"' cmd/ccp-demo/main.go
           grep -q 'No production credentials' cmd/ccp-demo/main.go
+
+  live-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # pinned v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # pinned v6
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Verify exact integration and installed browser
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(go env GOVERSION)" = go1.27.4
+          node --version
+          node -e 'if (typeof WebSocket !== "function") process.exit(1)'
+          chrome="$(command -v google-chrome || command -v chromium)"
+          "$chrome" --version
+          echo "CCP_TEST_CHROME=$chrome" >> "$GITHUB_ENV"
+          node --check cmd/ccp-console/browser_smoke.cjs
+      - name: Require actual Live Chromium fixture acceptance
+        env:
+          CCP_TEST_BROWSER: '1'
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          go test -count=1 -timeout=90s -v ./cmd/ccp-console -run '^TestLiveConsoleChromium$' | tee "$log"
+          grep -Eq '^--- PASS: TestLiveConsoleChromium ' "$log"
+          grep -Fq 'live_console_chromium=PASS upstream=fixture physical_gpu=false' "$log"

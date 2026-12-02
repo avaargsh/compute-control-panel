@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"math/big"
 	"slices"
-	"sort"
 	"time"
 )
 
@@ -125,72 +124,23 @@ func VerifyTopology(now time.Time, e TopologyEvidence, p TopologyPolicy) (verifi
 	if now.IsZero() || !i.Complete || len(i.Devices) == 0 || len(i.Devices) > 65536 || len(f.CoveredIslands) > 1024 || len(f.Windows) == 0 || len(f.Windows) > 1024 || p.MinimumWindows <= 0 || len(f.Windows) < p.MinimumWindows || p.MinimumWindowMS <= 0 || p.MinimumHeadroomBytesPerSecond == 0 || bytes.Equal(p.Inventory.PublicKey, p.Fabric.PublicKey) || p.Inventory.KeyID == p.Fabric.KeyID || p.Inventory.AdapterID == p.Fabric.AdapterID {
 		return fail()
 	}
-	ib, err := InventorySigningBytes(i)
-	if err != nil || !validSource(now, i.Source, p.Inventory, ib, e.InventorySignature) {
+	inventory, err := VerifyInventory(now, i, e.InventorySignature, p.Inventory)
+	if err != nil {
 		return fail()
 	}
 	fb, err := FabricSigningBytes(f)
-	if err != nil || !validSource(now, f.Source, p.Fabric, fb, e.FabricSignature) || f.InventorySHA256 != hashBytes(ib) || !validID(f.BottleneckID) || i.Source.Scope != f.Source.Scope || i.Source.ClusterUID != f.Source.ClusterUID || i.Source.ProviderID != f.Source.ProviderID || i.Source.PoolRevision != f.Source.PoolRevision || i.Source.TopologyRevision != f.Source.TopologyRevision {
+	if err != nil || !validSource(now, f.Source, p.Fabric, fb, e.FabricSignature) || f.InventorySHA256 != inventory.ContentDigest() || !validID(f.BottleneckID) || i.Source.Scope != f.Source.Scope || i.Source.ClusterUID != f.Source.ClusterUID || i.Source.ProviderID != f.Source.ProviderID || i.Source.PoolRevision != f.Source.PoolRevision || i.Source.TopologyRevision != f.Source.TopologyRevision {
 		return fail()
 	}
-	t := Topology{Scope: i.Source.Scope, PoolRevision: i.Source.PoolRevision, TopologyRevision: i.Source.TopologyRevision, ObservedAtMillis: i.Source.ObservedAtMillis, Attested: true}
-	physical := map[string]bool{}
-	addresses := map[[3]string]bool{}
-	islands := map[string]int{}
-	nodes := map[string]string{}
-	slicesSeen := map[string][2]string{}
-	last := ""
-	for _, g := range i.Devices {
-		for _, id := range []string{g.PhysicalUID, g.Driver, g.Pool, g.Device, g.SliceUID, g.SliceResourceVersion, g.NodeUID, g.IslandID} {
-			if !validID(id) {
-				return fail()
-			}
-		}
-		address := [3]string{g.Driver, g.Pool, g.Device}
-		sliceIdentity := [2]string{g.SliceResourceVersion, g.NodeUID}
-		if g.PhysicalUID <= last || physical[g.PhysicalUID] || addresses[address] || !g.WholeDevice || !digest(g.OccupancySHA256) || !digest(g.HealthSHA256) || !digest(g.ConnectivitySHA256) {
-			return fail()
-		}
-		last = g.PhysicalUID
-		physical[g.PhysicalUID], addresses[address] = true, true
-		if old, ok := nodes[g.IslandID]; ok && old != g.NodeUID {
-			return fail()
-		}
-		if old, ok := slicesSeen[g.SliceUID]; ok && old != sliceIdentity {
-			return fail()
-		}
-		nodes[g.IslandID], slicesSeen[g.SliceUID] = g.NodeUID, sliceIdentity
-		if _, ok := islands[g.IslandID]; !ok {
-			islands[g.IslandID] = 0
-		}
-		switch g.State {
-		case "FREE":
-			if !g.Healthy {
-				return fail()
-			}
-			islands[g.IslandID]++
-			t.FreeGPUs++
-		case "RESERVED", "ACTIVE", "DRAINING", "UNKNOWN", "UNHEALTHY":
-			// No capacity from an uncertain or unavailable device.
-		default:
-			return fail()
-		}
+	t := inventory.topology
+	ids := make([]string, len(t.Islands))
+	for idx, island := range t.Islands {
+		ids[idx] = island.ID
 	}
-	if len(islands) > 1024 {
-		return fail()
-	}
-	var ids []string
-	for id := range islands {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
 	if !slices.Equal(ids, f.CoveredIslands) {
 		return fail()
 	}
-	for _, id := range ids {
-		t.Islands = append(t.Islands, Island{ID: id, FreeGPUs: islands[id]})
-		t.MaxGPUsPerReplica = max(t.MaxGPUsPerReplica, islands[id])
-	}
+	t.Attested = true
 	// A minimum across contiguous, non-overlapping observation windows is a
 	// conservative measured budget under this exact probe coverage, not a QoS guarantee.
 	lastEnd := int64(0)
@@ -221,8 +171,7 @@ func VerifyTopology(now time.Time, e TopologyEvidence, p TopologyPolicy) (verifi
 	if err != nil {
 		return fail()
 	}
-	expires := earlier(p.Inventory.ValidUntil, p.Fabric.ValidUntil)
-	expires = earlier(expires, time.UnixMilli(i.Source.ObservedAtMillis).Add(p.Inventory.MaxAge))
+	expires := earlier(inventory.ValidUntil(), p.Fabric.ValidUntil)
 	expires = earlier(expires, time.UnixMilli(f.Windows[0].StartMS).Add(p.Fabric.MaxAge))
 	if !now.Before(expires) {
 		return fail()

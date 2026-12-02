@@ -1,19 +1,19 @@
 # CCP Live Console — local HTTPS read-only preview
 
-**Status:** opt-in **draft** integration in [PR #183](https://github.com/avaargsh/compute-control-panel/pull/183), pending independent security review and production packaging. This is **not** the unauthenticated [synthetic Demo](DEMO-CONSOLE-QUICKSTART.md), not the default CCP service, and not approved for internet/LAN exposure or production use. No React UI is served by this command.
+**Status:** opt-in **draft** product stack, including the HTTPS Console ([#251](https://github.com/avaargsh/compute-control-panel/pull/251)), embedded Live browser UI ([#252](https://github.com/avaargsh/compute-control-panel/pull/252)) and subsequent query candidates. Use the integrated candidate checkout or its verified candidate bundle containing those changes; they are not a main-branch release. Independent review, [#166 governance](https://github.com/avaargsh/compute-control-panel/issues/166) and production packaging remain pending. This is **not** the unauthenticated [synthetic Demo](DEMO-CONSOLE-QUICKSTART.md), not the default CCP service, and not approved for internet/LAN exposure or production use.
 
-The separate `cmd/ccp-console` executable exposes only a **single-administrator** HTTPS API on explicit `127.0.0.1:<port>`. It reads Kubernetes Node `status.capacity` / `status.allocatable` through a scoped read-only ServiceAccount token and reports GPU quantities with **UNKNOWN** physical availability. It cannot allocate or release devices.
+The separate `cmd/ccp-console` executable exposes a **single-administrator** HTTPS API on explicit `127.0.0.1:<port>`. Its dependency-free embedded Live browser UI is disabled by default and enabled with `-ui-enable`. It reads Kubernetes Node `status.capacity` / `status.allocatable` through a scoped read-only ServiceAccount token and reports GPU quantities with **UNKNOWN** physical availability. It cannot allocate or release devices.
 
 ## Requirements and boundaries
 
-- Go matching `go.mod` (CI pins Go **1.27.4**), `openssl`, and `htpasswd` for creating an interactive bcrypt verifier. `curl` and `jq` are used to verify the API and logout without printing session secrets.
+- A verified extracted candidate bundle or Go matching `go.mod` to build from source (CI pins Go **1.27.4**). Use `openssl` and `htpasswd` for creating an interactive bcrypt verifier. `curl` and `jq` are used to verify the API and logout without printing session secrets.
 - An already reachable **HTTPS** Kubernetes API endpoint; its verified CA PEM; a **dedicated, time-bounded, rotatable ServiceAccount bearer-token file** that can only **list core/v1 Nodes**, not workloads or Secrets; and administrator-selected cluster, tenant and project IDs. Do not use cluster-admin credentials or a kubeconfig's client private key as the reader token.
 - A private workspace for the bcrypt verifier, TLS key, and session cookies (`umask 077`). Keep the verifier in a regular file containing the bcrypt hash (at most 256 bytes). Never add these files to Git, pass the password on a command line, or log them.
 - This preview requires direct TLS to the local server. No reverse proxy, port forwarding, shared host, public load balancer, ingress, wildcard listener, `X-Forwarded-Proto` trust, or persistent/HA browser sessions.
 
 ## 1. Create local-only development credentials
 
-From the repository root:
+From the repository root or extracted bundle root:
 
 ```bash
 umask 077
@@ -71,11 +71,26 @@ Obtain a short-lived token using the cluster administrator's approved procedure 
 
 ## 3. Install and start the opt-in HTTPS Console
 
-From the checkout containing this preview, install the separate binary into the private directory from step 1. This does not enable the Console in the default CCP service.
+From the integrated candidate checkout, build the user-facing binaries with the existing Make target and copy only the Live Console binary into the private directory from step 1. This does not enable the Console in the default CCP service. Record the embedded version before starting it.
 
 ```bash
-GOBIN="$work/bin" GOTOOLCHAIN=local go install ./cmd/ccp-console
+make build
+mkdir -p "$work/bin"
+install -m 0700 bin/ccp-console "$work/bin/ccp-console"
+"$work/bin/ccp-console" --version
 ```
+
+For an extracted candidate bundle, first verify `SHA256SUMS` as described
+in the bundle README, then run only the following from the bundle root
+instead of `make build`. This uses the packaged binary:
+
+```bash
+mkdir -p "$work/bin"
+install -m 0700 bin/ccp-console "$work/bin/ccp-console"
+"$work/bin/ccp-console" --version
+```
+
+When building from a source checkout, you can alternatively install directly with `GOBIN="$work/bin" GOTOOLCHAIN=local go install ./cmd/ccp-console`; that uses Go build metadata without the Make linker overrides.
 
 Replace only the example cluster endpoint and scoped identifiers with actual administrator-approved values:
 
@@ -95,9 +110,11 @@ KUBE_TOKEN_FILE="/secure/path/node-reader.token"
   -gpu-resources "nvidia.com/gpu"
 ```
 
-To validate local startup inputs first, append `-check-config` to that command. Supply options as flags only; the executable rejects unexpected positional arguments. The check exits without listening or contacting Kubernetes. It validates the local certificate, bcrypt verifier, scope, Kubernetes HTTPS origin and CA PEM, and token file path. It does not check whether the port is free, the API is reachable, or the token is authorized; still perform the authenticated read below.
+To validate local startup inputs first, append `-check-config` to that command. Supply options as flags only; the executable rejects unexpected positional arguments. The check exits without listening or contacting Kubernetes. It validates the local certificate, bcrypt verifier, scope, Kubernetes HTTPS origin, CA PEM and initial token file contents. A token must be a readable regular file of at most 8192 bytes containing one nonempty printable ASCII token (surrounding whitespace is trimmed); projected token symlinks remain supported. The same check runs at startup, and every inventory request rereads the credential so rotation does not require a restart. A CA failure and a token failure produce separate diagnostic messages without printing credential values or paths. This is a local check: it does not check whether the port is free, the API is reachable, or the token is authorized; still perform the authenticated read below.
 
-The API refuses non-loopback bind, missing/invalid certificate or key, unexpected certificate IP SAN, wrong Origin, invalid bcrypt hash, and mismatched tenant/project inventory scope. It does not start a browser UI. The `-gpu-resources` flag accepts explicit comma-separated extended-resource names. Ensure the local API port is available. After the port is bound, the server logs `console HTTPS listener bound` with the exact local URL. This is not a Kubernetes readiness check; verify the authenticated read in the next section.
+For an explicit **online Node-source preflight**, use the same launch arguments with `-check-node-source` instead of `-check-config`. It first validates local startup inputs, then uses the configured TLS CA, rotating ServiceAccount token and trusted project scope to perform the normal bounded read-only Node inventory collection, without binding the Console port or creating a browser session. Success reports only the Node and GPU resource-report counts and `physical_gpu_verified=false` (zero reports is a successful empty read, not a physical GPU count). Local configuration failures retain their local diagnostic; a failed upstream read exits 1 and prints only a stable reason code: `SOURCE_CREDENTIALS`, `SOURCE_AUTHENTICATION`, `SOURCE_PERMISSION`, `SOURCE_UNAVAILABLE`, or `SOURCE_INVALID`. An interrupted or timed-out response body is `SOURCE_UNAVAILABLE`; fully received malformed or oversized data is `SOURCE_INVALID`. Neither a preflight nor an authenticated read publishes a partial inventory when a later page fails. Do not paste secrets into commands or increase RBAC privileges. The modes are mutually exclusive. This only verifies the Node source, not Console API response limits, browser authentication, optional GPU-reference collection, physical devices, or GPU readiness; still perform the authenticated browser/API read below.
+
+The API refuses non-loopback bind, missing/invalid certificate or key, unexpected certificate IP SAN, wrong Origin, invalid bcrypt hash, and mismatched tenant/project inventory scope. The command above leaves the browser UI disabled (GET `/` returns 404). Append `-ui-enable` to the same launch command to enable the embedded UI; this does not change Kubernetes RBAC or enable mutation endpoints. The `-gpu-resources` flag accepts explicit comma-separated extended-resource names. Ensure the local API port is available. After the port is bound, the server logs `console HTTPS listener bound` with the exact local URL. This is not a Kubernetes readiness check; verify the authenticated read in the next section.
 
 ## 4. Verify anonymous denial, authenticated read, and logout
 
@@ -148,14 +165,148 @@ expect_status 401 -b "$work/cookies" "$origin/api/v1/observations"
 
 Do not log or share the session JSON, logout header file, login JSON, cookie jar or any private key.
 
-## 5. Repeatable test checks and cleanup
+## 5. Optional: use the embedded Live browser UI
+
+Stop the API-only process and restart the exact launch command from section 3
+with the additional `-ui-enable` flag. Keep the same loopback origin and
+verified TLS certificate. This serves the built-in HTML, CSS and JavaScript;
+no separate frontend build, npm install or reverse proxy is required.
+
+In a browser that trusts the intended local development certificate/CA through
+an approved, temporary trust configuration, navigate directly to
+`https://127.0.0.1:8443/` (or the exact configured port). Do not disable TLS
+verification or bypass browser certificate warnings. If browser trust cannot
+be configured safely, use the CA-pinned curl checks in section 4 instead.
+
+Expected manual acceptance:
+
+1. Before login, the Live page shows `未登录或会话已过期，请登录。` and no Node or GPU results; it does not repeatedly poll a denied session. Use **前往登录** to focus the credential form without sending a request. Invalid credentials or rate limiting give a distinct retry message. After a successful login, an upstream data failure instead shows a recovery panel with **重新读取**. Known source failures retain HTTP 502 and `OBSERVATION_SOURCE_FAILED` and include a fixed `reason_code` for local credential failure, upstream authentication, RBAC denial, unavailability or invalid evidence. The browser verifies the same session before displaying a source diagnosis and uses these codes only to select static guidance; unknown or unrecognized responses use the generic recovery panel, and raw server errors or credentials are never displayed. If logout is unconfirmed, **重试退出** retries logout without reading observations. No recovery action bypasses session verification.
+2. Sign in with the administrator credentials created in section 1. Confirm the password input clears and the status becomes `Live 数据已验证` for an authorized source.
+3. Open **Dashboard**, **Clusters**, and **GPUs**. Compare the displayed Node and reported GPU resource counts with the authenticated API response from section 4. Dashboard and GPUs group counters by their exact extended resource name: whole GPUs, MIG slices and other accelerator types are not added together. The summary names even a single reported type. Select **查看明细** in a summary row to open GPUs with that exact type (or missing/invalid name), clear previous search/status filters and details, and start on page 1 without changing the full-snapshot totals. Expired or invalid-time reports do not form a current total, although raw records remain visible with their status. A reported allocatable value is not an available/free GPU count. In Clusters and the raw rows in GPUs, verify the returned Node UID (owning Node UID for GPU counters; never a physical device UID), project, cluster, resourceVersion, source revision, and original observation/expiry timestamps. Unknown or expired evidence displays a readable diagnosis and the original source reason code. A cordoned Ready=True Node is shown as 需关注 (NODE_UNSCHEDULABLE); cordon does not hide Ready=False, unknown/missing/conflicting Ready evidence or termination. The Ready metric counts only current AVAILABLE Node observations, not cordoned nodes. Each render evaluates freshness at a single browser-clock instant for metrics, filters, rows and details; an expiry crossed during rendering schedules an immediate repaint without an additional API request. An omitted owner UID remains unreported rather than being inferred from a Node name.
+4. Dashboard previews at most 50 Node rows. Its first panel provides exact status drill-down to Clusters from any nonzero Node attention category (degraded, unavailable, unknown or stale). These counts use the complete verified snapshot and the same effective status as row filtering; zero categories are disabled and the breakdown is hidden when all observations are Ready. Pending or failed session/data reads withdraw the overview. Node Ready does not establish physical GPU availability. In Clusters and GPUs, search the raw rows by Node name/owning Node UID, cluster/project, extended resource name, source reason code or source/resource version. In Clusters, combine with the effective Node status selector (including all attention records); on GPUs, the same control instead offers **观察新鲜度** (current, time unverified, expired), with physical device status always explicitly unverified. Navigate pages of 50 matching records. When results span multiple pages, Previous/Next also appear below the raw table with the same matching range. Bottom navigation preserves filters and moves focus/scroll to the new page of records; single-page results do not show redundant controls. On GPUs, combine those filters with **精确资源类型** for an exact extended resource name or missing/invalid name, chosen only from the verified snapshot. During Live verification resource-type options are withdrawn. A selected type absent from the next snapshot matches nothing instead of broadening the filter; the selector shows a generic missing-type option until changed or reported again. Confirm the full authorized snapshot metrics and per-resource totals do not change, and that zero matches are distinct from an empty snapshot. Zero matches with existing data offer an inline **清除筛选** action that restores the list without another request. A verified empty Node/GPU snapshot instead explains the missing reports and offers **重新读取**; absence of reports never establishes zero physical GPUs. Filters remain local to the current browser session/page, are preserved during ordinary refresh of the same verified session, and reset on a failed read, logout, hidden-page session invalidation or a replacement session detected at the first session check (even for the same project); no query parameter or persistent browser storage is used.
+5. From Dashboard use **查看需关注节点**, or click a Node in Clusters. Inspect Node evidence and its associated GPU reports; click a report name to inspect the raw quantities, source/version, owning Node UID and observation interval. **查看所属节点** is shown only for a unique exact same-snapshot owner (project, cluster, Node UID, name, source, versions and observation interval all match). Cross-links locate the destination's page without an additional API call. Dashboard/Clusters Node lists and associated/raw GPU reports use a compact labelled layout at narrow widths. Node status and diagnosis precede source identity while preserving evidence; wide evidence tables scroll horizontally within their own focusable region; use Tab and arrow keys to inspect wide rows. Passive same-snapshot timestamp repaints preserve horizontal position and row focus, whereas a new or denied snapshot never transfers a row index to a different observation. Closing Node details returns to its visible row. Filtered-out records and explicit navigation away from the selected page close the detail. Ordinary authorized refresh within the same verified session follows a unique matching Node identity or scoped GPU counter to its new page if it still satisfies the same filters; a changed/missing identity, ambiguous records, denial, session replacement or session invalidation clears the selection. No old rows are displayed while Live refresh is pending. No physical GPU state or free capacity is asserted.
+6. Select **刷新数据**. Each browser request has a 35-second deadline (including response reading); a stalled request clears the pending state and allows recovery rather than locking the controls indefinitely. Login and logout are not automatically retried after a deadline; follow the explicit recovery guidance. A denied or unreachable upstream must clear previous results; the Live UI must not fall back to Demo data. A disposable-cluster administrator may deliberately revoke the reader's access to test this; restore only the original approved grant afterwards.
+7. Select **退出**. The page clears results, and the previously authenticated API session must return 401 when replayed. The optional reference route remains separately configured.
+
+"Console 会话" and "Node 清单读取" in the Live status strip report the
+current browser read separately. A successful fenced read (even an empty
+inventory) verifies both; a typed, session-fenced Kubernetes error verifies
+only the session and reports a failed Node read. Generic failures, session
+replacement, logout and invalidation withdraw any earlier positive check.
+A failed session endpoint (including transport, invalid response, or an
+identity change between fences) instead shows `Console 会话未确认`, leaves
+both checks unconfirmed, discards observations and source diagnoses, and
+offers a fresh read without suggesting Node preflight or RBAC changes.
+HTTP 401 still directs users to login. On a typed source error, the browser provides the allowlisted diagnostic code and
+the `-check-node-source` command suffix for the administrator; run it using the
+same configured launch arguments on the Console host, then retry the browser
+read. The browser never executes this CLI check or accepts cluster credentials.
+
+The Console observation response is bounded to 1,000 records and 1 MiB;
+a Node list may pass `-check-node-source` yet exceed this response limit
+(for example, many configured resource names per Node). Both item and byte
+limits return `OBSERVATION_TOO_LARGE` with no partial inventory. After the
+same session fence, the UI shows `清单超过 Console 显示上限` and `清单超限`
+rather than a Node connectivity or RBAC error. Verify that `-gpu-resources`
+contains only the resource names needed for the read. Do not broaden
+permissions or truncate responses to bypass this bound.
+
+The browser's ordinary resource views render Node.status observations. From the
+verified Live dashboard, **查看本机 GPU 引用（可选）** opens the GPUs page and
+focuses the explicit **读取 GPU 引用** action above the resource-name groups,
+even when the Node inventory is empty. Navigation alone does not query the
+separately enabled API in section 6. The explicit read rereads the Node snapshot and requests the optional
+summary within the same pre/post session fence. No automatic poll calls this
+endpoint. The panel shows disabled/failed, unknown, stale or conflicting evidence
+without counts; only a matched positive summary shows plugin-reference and
+namespace Claim-reference counts. It is not a device list or free-capacity
+calculation, and its scope is the operator-pinned binding, not a UI filter.
+Results clear at the next automatic or manual inventory refresh, session
+invalidation or logout. The panel explains that a new snapshot has not yet
+had its references read; use the explicit action again if needed.
+In a selected GPU report, **查看独立诊断入口** focuses the same optional read,
+without starting it or passing the selected identity or filter. **返回 GPU 上报详情**
+returns to the current verified selection only; a refresh that changes identity or
+session removes the return action. The panel includes an explicitly expandable administrator guide with two static private-report
+commands for an authorized NVIDIA host (Node-bound metrics or scoped Pod
+references). Configure the independent collector and read-only scope using the
+installed bundle README first; the Console never runs these commands, accepts
+host credentials, imports the report or asserts a physical-device/Pod mapping.
+The Compute Pool handler in the integrated
+candidate is deliberately **unmounted** until a production authority resolver
+is configured and verified. Do not treat `/api/v1/compute-pool` as a usable
+endpoint or promise a resource-management operation from this preview.
+
+Hosted Chromium tests exercise real browser/session/TLS behavior with a synthetic
+Kubernetes API fixture; they do not replace the manual authenticated read
+against your own authorized Kubernetes environment.
+
+## 6. Optional: check GPU references on the same Linux node
+
+The route is absent by default. Enable it only on the node being observed, with
+an administrator-approved local kubelet PodResources socket and protected parent
+directories. The current preview expects a root-owned kubelet socket peer. Do
+not expose the socket over the network or loosen its permissions to make a check
+pass.
+
+Provision a **separate** short-lived read-only ServiceAccount credential. Give
+it `get` on exactly the pinned Node (a ClusterRole using `resourceNames`), and
+`list` on Pods only in the one bound namespace (a Role there). Do not reuse the
+inventory token or copy it into a second file. Do not grant write, cluster-wide
+Pod listing, or node access beyond the pinned Node. Obtain the Node UID from the
+administrator-approved cluster context before startup, and recheck it after node
+replacement.
+
+Append these arguments to the launch command in section 3. Set the variables
+from the intended deployment; `GPU_REFERENCE_RESOURCE` must also be in
+`-gpu-resources`.
 
 ```bash
-go test -count=1 ./cmd/ccp-console ./internal/consoleauth ./internal/kubeinventory
+-gpu-reference-enable \
+-gpu-reference-node "$GPU_REFERENCE_NODE" \
+-gpu-reference-node-uid "$GPU_REFERENCE_NODE_UID" \
+-gpu-reference-namespace "$GPU_REFERENCE_NAMESPACE" \
+-gpu-reference-resource "$GPU_REFERENCE_RESOURCE" \
+-gpu-reference-token-file "$GPU_REFERENCE_TOKEN_FILE" \
+-gpu-reference-socket /var/lib/kubelet/pod-resources/kubelet.sock
+```
+
+With references disabled, expect HTTP 404 at `/api/v1/gpu-references`. With
+references enabled, use the same verified Console TLS origin and session from
+section 4: expect 401 before sign-in, then request the route using the session's
+cookie jar before logging out.
+
+```bash
+curl -fsS --cacert "$work/console.crt" -b "$work/cookies" \
+  "$origin/api/v1/gpu-references"
+```
+
+A successful response reports a state and only includes reference counts when
+the evidence matches. The GPUs page's optional reference panel displays this
+same bounded summary only after an explicit read; no physical GPU IDs, Pod
+identities or credentials are shown. An unreachable or denied source fails closed (502); an
+empty or uncertain result does not prove a device free. After logout, replaying
+the old cookie must return 401 while the route is enabled. This is a read-only
+reference view: it cannot grant capacity, schedule workloads or prove physical
+GPU readiness.
+
+## 7. Repeatable test checks and cleanup
+
+For source checkouts only (not needed to use the extracted bundle):
+
+```bash
+go test -count=1 ./cmd/ccp-console ./internal/consoleauth ./internal/kubeinventory ./internal/consoleui
 ```
 
 Source-level tests verify TLS 1.2 rejection, TLS 1.3 handshake, invalid TLS leaf, loopback-only listen, scoped Kubernetes reader behavior, login cookie, CSRF logout and revocation. **These tests do not establish a real cluster installation or independent security acceptance**; exact-head GitHub Go/race verification and a separate authorized reviewer are required before merge.
 
-Stop the Console process, revoke the disposable ServiceAccount token per cluster policy, and securely delete the private workspace. If a TLS certificate is untrusted, fix the certificate/CA chain; never work around it by disabling verification. If observations return `UNKNOWN`, inspect source provenance and Node condition rather than assuming device availability.
+Hosted CLI Product Smoke also launches the verified, extracted Console binary
+outside the source checkout against a disposable HTTPS Node-list fixture. A
+real Chromium session checks sign-in, resource evidence, upstream denial,
+withdrawal of old rows and details, manual refresh after atomic token
+replacement, and logout. The fixture is not a Kubernetes cluster; this check
+does not establish physical GPU readiness.
+
+Stop the Console process, revoke the disposable ServiceAccount token per cluster policy, remove temporary browser trust and test profile if configured, and securely delete the private workspace. If a TLS certificate is untrusted, fix the certificate/CA chain; never work around it by disabling verification. If observations return `UNKNOWN`, inspect source provenance and Node condition rather than assuming device availability.
 
 Refs: [Console session security boundary](../security/CONSOLE-SESSION-V0.md), [synthetic Demo quickstart](DEMO-CONSOLE-QUICKSTART.md), [Issue #143](https://github.com/avaargsh/compute-control-panel/issues/143).

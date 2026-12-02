@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"embed"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -20,12 +19,10 @@ import (
 	"time"
 
 	"github.com/avaargsh/compute-control-panel/internal/buildinfo"
+	"github.com/avaargsh/compute-control-panel/internal/consoleui"
 	"github.com/avaargsh/compute-control-panel/internal/demoinventory"
 	"github.com/avaargsh/compute-control-panel/internal/observation"
 )
-
-//go:embed assets/*
-var demoAssets embed.FS
 
 const demoTenantID = "demo-tenant"
 const demoProjectID = "demo-project"
@@ -35,7 +32,7 @@ func demoHandler(now func() time.Time) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	assets, err := fs.Sub(demoAssets, "assets")
+	assets, err := consoleui.Assets()
 	if err != nil {
 		return nil, err
 	}

@@ -1,0 +1,123 @@
+name: Go Release Vulnerability Gate
+
+on:
+  workflow_call:
+    inputs:
+      artifact-id:
+        required: true
+        type: string
+      archive-sha256:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  go-vulnerability-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      EXPECTED_ARTIFACT_ID: ${{ inputs.artifact-id }}
+      EXPECTED_ARCHIVE_SHA256: ${{ inputs.archive-sha256 }}
+      GOTOOLCHAIN: local
+      GOWORK: 'off'
+      CGO_ENABLED: '0'
+      GOFLAGS: '-mod=readonly -trimpath'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - name: Initialize evidence (not a release)
+        shell: bash
+        run: |
+          set -euo pipefail
+          REPORT_DIR="$RUNNER_TEMP/ccp-vulnerability-report"
+          mkdir -m 0700 "$REPORT_DIR"
+          printf 'REPORT_DIR=%s\n' "$REPORT_DIR" >> "$GITHUB_ENV"
+          [[ "$EXPECTED_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "$EXPECTED_ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          printf 'artifact_id=%s\nexpected_archive_sha256=%s\n' "$EXPECTED_ARTIFACT_ID" "$EXPECTED_ARCHIVE_SHA256" > "$REPORT_DIR/artifact-binding.txt"
+          printf 'source_sha=%s\nstarted_utc=%s\nscanner=golang.org/x/vuln/cmd/govulncheck@v1.10.0\ndatabase=https://vuln.go.dev\npolicy=all_scan_exit_codes_must_be_zero\nproduction=false\n' \
+            "$EXPECTED_SOURCE_SHA" "$(date -u +%FT%TZ)" > "$REPORT_DIR/context.txt"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Download the installation-validated candidate by artifact ID
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          artifact-ids: ${{ inputs.artifact-id }}
+          path: ${{ runner.temp }}/ccp-scan-download
+          merge-multiple: true
+      - name: Verify downloaded candidate; install pinned scanner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_SHA"
+          test "$(go env GOVERSION)" = go1.27.4
+          export GOBIN="$RUNNER_TEMP/ccp-scan-tools"
+          mkdir -p "$GOBIN"
+          GOFLAGS='' go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          go version -m "$GOBIN/govulncheck" | tee "$REPORT_DIR/scanner-build-info.txt"
+          grep -E 'mod[[:space:]]+golang.org/x/vuln[[:space:]]+v1\.10\.0([[:space:]]|$)' "$REPORT_DIR/scanner-build-info.txt"
+          sha256sum "$GOBIN/govulncheck" > "$REPORT_DIR/scanner.sha256"
+          download="$RUNNER_TEMP/ccp-scan-download"
+          archive="$download/ccp-candidate-$EXPECTED_SOURCE_SHA-linux-$(go env GOARCH).tar.gz"
+          test -f "$archive" && test ! -L "$archive"
+          test -f "$archive.sha256" && test ! -L "$archive.sha256"
+          test "$(find "$download" -mindepth 1 -maxdepth 1 -printf '.\n' | wc -l)" -eq 2
+          digest="$(sha256sum "$archive" | cut -d ' ' -f1)"
+          test "$digest" = "$EXPECTED_ARCHIVE_SHA256"
+          printf 'scanned_candidate_archive_sha256=%s artifact_id=%s source_sha=%s\n' "$digest" "$EXPECTED_ARTIFACT_ID" "$EXPECTED_SOURCE_SHA" | tee -a "$REPORT_DIR/artifact-binding.txt"
+          mkdir -m 0700 "$RUNNER_TEMP/ccp-scan-install"
+          python3 scripts/verify-candidate.py --expect-source "$EXPECTED_SOURCE_SHA" \
+            --extract-to "$RUNNER_TEMP/ccp-scan-install" "$archive" | tee "$REPORT_DIR/archive-verification.txt"
+          sha256sum "$archive" > "$REPORT_DIR/archive.sha256"
+          installed="$RUNNER_TEMP/ccp-scan-install/$(basename "$archive" .tar.gz)"
+          printf 'CCP_SCAN_INSTALL=%s\nCCP_SCANNER=%s\n' "$installed" "$GOBIN/govulncheck" >> "$GITHUB_ENV"
+      - name: Scan Go source and all five installed binaries; fail closed
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_SHA"
+          test -x "$CCP_SCANNER"
+          status=0
+          printf 'target\texit_code\n' > "$REPORT_DIR/status.tsv"
+          scan() {
+            local target="$1" rc=0
+            shift
+            # Text mode is intentional: JSON/SARIF can exit zero on findings.
+            "$CCP_SCANNER" -db https://vuln.go.dev -show verbose "$@" > "$REPORT_DIR/$target.txt" 2>&1 || rc=$?
+            cat "$REPORT_DIR/$target.txt"
+            printf '%s\t%s\n' "$target" "$rc" >> "$REPORT_DIR/status.tsv"
+            if [[ "$rc" -ne 0 ]]; then status=1; fi
+          }
+          scan source ./...
+          for binary in ccp-demo ccp-console compute-control-panel migrate kueue-observe; do
+            file="$CCP_SCAN_INSTALL/bin/$binary"
+            test -f "$file" && test ! -L "$file"
+            go version -m "$file" > "$REPORT_DIR/$binary-build-info.txt"
+            grep -F "vcs.revision=$EXPECTED_SOURCE_SHA" "$REPORT_DIR/$binary-build-info.txt"
+            grep -F 'vcs.modified=false' "$REPORT_DIR/$binary-build-info.txt"
+            sha256sum "$file" > "$REPORT_DIR/$binary.sha256"
+            scan "$binary" -mode binary "$file"
+          done
+          test "$(wc -l < "$REPORT_DIR/status.tsv")" -eq 7
+          printf 'finished_utc=%s\n' "$(date -u +%FT%TZ)" >> "$REPORT_DIR/context.txt"
+          if [[ "$status" -ne 0 ]]; then
+            echo 'go_vulnerability_gate=FAIL (finding or scan error; inspect reports)'
+            exit 1
+          fi
+          printf 'go_vulnerability_gate=PASS source_sha=%s source_scans=1 binary_scans=5 production=false\n' "$EXPECTED_SOURCE_SHA"
+      - name: Retain raw scan evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ccp-go-vulnerability-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ runner.temp }}/ccp-vulnerability-report/
+          if-no-files-found: error
+          retention-days: 7

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -162,6 +163,70 @@ func TestReaderRequiresVerifiedTLSConfiguration(t *testing.T) {
 	}
 }
 
+func TestReaderRejectsMalformedInitialTokenAndRecoversAfterReplacement(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Header.Get("Authorization") != "Bearer replacement-token" {
+			t.Error("unexpected upstream authorization")
+		}
+		_, _ = fmt.Fprint(w, `{"metadata":{"resourceVersion":"1"},"items":[]}`)
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	caFile, tokenFile := filepath.Join(dir, "ca.pem"), filepath.Join(dir, "token")
+	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{
+		APIServer: server.URL, CAFile: caFile, TokenFile: tokenFile,
+		ClusterID: "c", TenantID: "t", ProjectID: "p", ResourceNames: []string{"nvidia.com/gpu"},
+		ObservationTTL: time.Minute,
+	}
+	writeToken := func(contents string) {
+		t.Helper()
+		if err := os.WriteFile(tokenFile, []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct{ name, contents string }{
+		{"empty", "\n"}, {"embedded space", "fixture-sensitive-value with spaces"},
+		{"control byte", "fixture-sensitive-value\x00"}, {"oversized", strings.Repeat("x", maxTokenSize+1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeToken(tc.contents)
+			_, err := NewReader(cfg)
+			if !errors.Is(err, ErrCredentials) || !strings.Contains(err.Error(), "token file") ||
+				strings.Contains(err.Error(), "fixture-sensitive-value") || strings.Contains(err.Error(), tokenFile) {
+				t.Fatalf("expected a sanitized token file diagnostic, got %v", err)
+			}
+		})
+	}
+	writeToken("initial-token\n")
+	// Projected credential symlinks are supported, and rotation must be read
+	// per request rather than caching the credential validated at startup.
+	link := filepath.Join(dir, "projected-token")
+	if err := os.Symlink(tokenFile, link); err != nil {
+		t.Fatal(err)
+	}
+	cfg.TokenFile = link
+	r, err := NewReader(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeToken("invalid token")
+	if _, err := r.ListObservations(context.Background(), "t", []string{"p"}); !errors.Is(err, ErrCredentials) {
+		t.Fatalf("invalid rotated token was not denied: %v", err)
+	}
+	if calls.Load() != 0 {
+		t.Fatal("offline validation or malformed rotation contacted upstream")
+	}
+	writeToken("replacement-token\n")
+	if _, err := r.ListObservations(context.Background(), "t", []string{"p"}); err != nil || calls.Load() != 1 {
+		t.Fatalf("valid rotated token did not recover: calls=%d err=%v", calls.Load(), err)
+	}
+}
+
 func TestKubernetesRBACFailureIsSanitized(t *testing.T) {
 	reader, tokenFile := fixtureReader(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
@@ -188,6 +253,84 @@ func TestPaginationRepetitionFailsClosed(t *testing.T) {
 	_, err := reader.ListObservations(context.Background(), "tenant-a", []string{"project-a"})
 	if !errors.Is(err, ErrInvalidResponse) {
 		t.Fatalf("repeated continuation should fail: %v", err)
+	}
+}
+
+// A transport failure on a later page must not turn the earlier page into
+// an inventory result, or be misreported as malformed source data.
+func TestNodeBodyReadFailureClassification(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want error
+	}{
+		{"truncated", ErrUnavailable},
+		{"timeout", ErrUnavailable},
+		{"malformed", ErrInvalidResponse},
+		{"oversized", ErrInvalidResponse},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var recovered atomic.Bool
+			bodyFlushed := make(chan struct{})
+			releaseBody := make(chan struct{})
+			reader, _ := fixtureReader(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Query().Get("continue") == "" {
+					_, _ = fmt.Fprint(w, `{"metadata":{"continue":"page-2","resourceVersion":"777"},"items":[{"metadata":{"name":"worker-a","uid":"node-uid-a","resourceVersion":"700"}}]}`)
+					return
+				}
+				if r.URL.Query().Get("continue") != "page-2" {
+					t.Error("unexpected continuation")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if recovered.Load() {
+					_, _ = fmt.Fprint(w, `{"metadata":{"resourceVersion":"777"},"items":[{"metadata":{"name":"worker-b","uid":"node-uid-b","resourceVersion":"701"}}]}`)
+					return
+				}
+				switch tc.name {
+				case "truncated":
+					w.Header().Set("Content-Length", "128")
+					_, _ = fmt.Fprint(w, "PRIVATE_UPSTREAM_MARKER")
+				case "timeout":
+					// Keep the HTTP body incomplete until the client read
+					// returns. Returning on r.Context cancellation races the
+					// client's timer with a valid final chunk (malformed JSON,
+					// rather than an interrupted transfer).
+					_, _ = fmt.Fprint(w, "PRIVATE_UPSTREAM_MARKER")
+					if err := http.NewResponseController(w).Flush(); err != nil {
+						t.Errorf("flush partial response: %v", err)
+					}
+					close(bodyFlushed)
+					<-releaseBody
+				case "malformed":
+					_, _ = fmt.Fprint(w, "PRIVATE_UPSTREAM_MARKER")
+				case "oversized":
+					_, _ = fmt.Fprint(w, strings.Repeat("x", maxResponseSize+1))
+				}
+			})
+			// Release before fixtureReader's server.Close cleanup, even if
+			// an assertion fails. No handler waits on client cancellation.
+			t.Cleanup(func() { close(releaseBody) })
+			if tc.name == "timeout" {
+				reader.client.Timeout = time.Second
+			}
+			got, err := reader.ListObservations(context.Background(), "tenant-a", []string{"project-a"})
+			if tc.name == "timeout" {
+				select {
+				case <-bodyFlushed:
+				default:
+					t.Fatal("timeout occurred before the partial HTTP response was flushed")
+				}
+			}
+			if !errors.Is(err, tc.want) || len(got.Items) != 0 || got.DataMode != "" || strings.Contains(err.Error(), "PRIVATE_UPSTREAM_MARKER") {
+				t.Fatalf("expected redacted %v and no partial inventory: mode=%q items=%d err=%v", tc.want, got.DataMode, len(got.Items), err)
+			}
+			recovered.Store(true)
+			got, err = reader.ListObservations(context.Background(), "tenant-a", []string{"project-a"})
+			if err != nil || got.DataMode != observation.ModeLive || len(got.Items) != 2 {
+				t.Fatalf("recovered source: mode=%q items=%d err=%v", got.DataMode, len(got.Items), err)
+			}
+		})
 	}
 }
 

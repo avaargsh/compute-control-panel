@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avaargsh/compute-control-panel/internal/hostidentity"
 	"github.com/avaargsh/compute-control-panel/internal/observation"
 )
 
@@ -33,6 +34,7 @@ type nodeLeaseSourceObservation struct {
 	LeaseUID             string
 	LeaseResourceVersion string
 	ObservedAt           time.Time
+	CollectionExpiresAt  time.Time
 	Assessment           nodeLeaseAssessment
 }
 
@@ -129,7 +131,7 @@ func (r *Reader) observeNodeLease(
 	return nodeLeaseSourceObservation{
 		NodeUID: expectedNodeUID, NodeResourceVersion: before.Metadata.ResourceVersion,
 		LeaseUID: lease.Metadata.UID, LeaseResourceVersion: lease.Metadata.ResourceVersion,
-		ObservedAt: now, Assessment: assessment,
+		ObservedAt: now, CollectionExpiresAt: started.Add(r.ttl), Assessment: assessment,
 	}, nil
 }
 
@@ -187,4 +189,34 @@ func (r *Reader) getNodeLease(ctx context.Context, nodeName string) (nodeLease, 
 		return nodeLease{}, ErrLeaseInvalid
 	}
 	return result, nil
+}
+
+// ObserveBoundNodeLease uses a trusted, already-authorized HostIdentity route.
+// This adapter never resolves provider authority from a Node name. Only
+// identically named cluster scopes are supported here; aliases require an
+// independently provisioned route. No extra Kubernetes permissions are added.
+func (r *Reader) ObserveBoundNodeLease(ctx context.Context, scope hostidentity.ObservationScope, projects []string, nodeName string, maxAge time.Duration) (hostidentity.NodeLeaseEvidence, error) {
+	var zero hostidentity.NodeLeaseEvidence
+	if ctx == nil || r == nil || !scope.Valid() || scope.TenantID != r.tenantID || scope.ClusterScope != r.clusterID {
+		return zero, ErrScope
+	}
+	snapshot, err := r.observeNodeLease(ctx, scope.TenantID, projects, nodeName, scope.NodeUID, maxAge)
+	if err != nil {
+		return zero, err
+	}
+	if snapshot.Assessment.State != nodeLeaseFresh || snapshot.NodeUID != scope.NodeUID {
+		return zero, nil
+	}
+	expiry := snapshot.Assessment.ExpiresAt
+	if snapshot.CollectionExpiresAt.Before(expiry) {
+		expiry = snapshot.CollectionExpiresAt
+	}
+	if !snapshot.ObservedAt.Before(expiry) {
+		return zero, nil
+	}
+	return hostidentity.NodeLeaseEvidence{
+		Scope: scope, ObservedAt: snapshot.ObservedAt, ExpiresAt: expiry,
+		NodeResourceVersion: snapshot.NodeResourceVersion, LeaseUID: snapshot.LeaseUID,
+		LeaseResourceVersion: snapshot.LeaseResourceVersion, Fresh: true,
+	}, nil
 }

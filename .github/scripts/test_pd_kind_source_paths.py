@@ -12,6 +12,24 @@ from pathlib import Path
 WORKFLOW = Path(__file__).resolve().parents[1] / "workflows" / "kueue-kind-smoke.yml"
 PD_SOURCE_PATHS = (
     "internal/pdstaging/stage.go",
+    "cmd/compute-control-panel/node_nvidia_observation.go",
+    "cmd/compute-control-panel/scoped_node_gpu_linux.go",
+    "internal/gpuobservation/scoped_node_gpu.go",
+    "internal/gpuobservation/scoped_node_gpu_linux_test.go",
+    "internal/gpuobservation/node_nvidia_comparison.go",
+    "internal/provider/podresources_identity.go",
+    "internal/provider/podresources_identity_kind_linux_test.go",
+    "internal/kubeinventory/reference_reader.go",
+    "internal/provider/podresources_identity_dra_kind_linux_test.go",
+    "internal/provider/podresources_identity_console_kind_linux_test.go",
+    "cmd/ccp-console/main.go",
+    "cmd/ccp-console/reference_source_linux.go",
+    "cmd/ccp-console/reference_config.go",
+    "cmd/ccp-console/reference_flags.go",
+    "internal/provider/podresources_identity_installed_console_kind_linux_test.go",
+    "internal/consoleauth/handler.go",
+    "internal/httpapi/gpu_reference_read.go",
+    "scripts/podresources_identity_kind_smoke.sh",
     "internal/provider/pd_jobset_adapter.go",
     "internal/store/postgres/pd_staging_write_fence.go",
     "cmd/pd-jobset-provider-smoke/main.go",
@@ -50,7 +68,13 @@ class PDKueueKindSourceCoverageTests(unittest.TestCase):
         cls.workflow = WORKFLOW.read_text(encoding="utf-8")
 
     def test_pd_source_changes_run_controller_smoke_on_pr_and_main(self):
-        self.assertIn("  pull_request:\n    branches: [main]", self.workflow)
+        pr = self.workflow.split("  pull_request:\n", 1)[1].split("  push:\n", 1)[0]
+        branch_lines = [line.removeprefix("    branches: ") for line in pr.splitlines()
+                        if line.startswith("    branches: ")]
+        self.assertEqual(len(branch_lines), 1, "PR gate must declare its target branches")
+        branches = branch_lines[0]
+        self.assertTrue(branches.startswith("[") and branches.endswith("]"))
+        self.assertIn("main", [part.strip().strip("'\"") for part in branches[1:-1].split(",")])
         self.assertFalse(event_paths(self.workflow, "pull_request"), "PR gate must always report")
         for event in ("push",):
             with self.subTest(event=event):
@@ -87,6 +111,52 @@ class PDKueueKindSourceCoverageTests(unittest.TestCase):
                            text.index("bash scripts/pd_jobset_activation_gate_kind_smoke.sh"))
         self.assertGreater(text.index("bash scripts/pd_jobset_pg_kind_golden_smoke.sh"),
                            text.index("bash scripts/pd_jobset_provider_kind_smoke.sh"))
+
+    def test_installed_console_smoke_is_built_invoked_and_required(self):
+        runner = WORKFLOW.parents[2] / "scripts" / "podresources_identity_kind_smoke.sh"
+        source = runner.read_text(encoding="utf-8")
+        for required in (
+            'go build -o "$dir/ccp-console" ./cmd/ccp-console',
+            "artifacts+=(ccp-console inventory.token)",
+            'CCP_IDENTITY_CONSOLE="$stage/ccp-console"',
+            "TestKindInstalledConsoleGPUReferences)",
+            "^--- PASS: TestKindInstalledConsoleGPUReferences ",
+            "installed_console_gpu_references=PASS podresources=real-kubelet dra=simulated no_capacity_authority=true",
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required, source)
+        self.assertLess(source.index('go build -o "$dir/ccp-console"'),
+                        source.index('tar -C "$dir" -cf -'))
+
+    def test_installed_node_observer_is_built_invoked_and_required(self):
+        runner = WORKFLOW.parents[2] / "scripts" / "podresources_identity_kind_smoke.sh"
+        source = runner.read_text(encoding="utf-8")
+        for required in (
+            'go build -o "$dir/compute-control-panel" ./cmd/compute-control-panel',
+            "artifacts+=(compute-control-panel)",
+            'CCP_IDENTITY_CONTROL_PLANE="$stage/compute-control-panel"',
+            "PASS: TestKindScopedPodResourcesIdentity/PinnedNodeNVIDIA ",
+            "installed_node_nvidia_observation=PASS node_api=real-kind native_fixture=cpu host_attested=false capacity_authority=false",
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required, source)
+        test = WORKFLOW.parents[2] / "internal" / "provider" / "podresources_identity_kind_linux_test.go"
+        self.assertIn('exec.CommandContext(ctx, binary, "--observe-node-nvidia")', test.read_text(encoding="utf-8"))
+
+    def test_installed_joint_observer_is_built_invoked_and_required(self):
+        runner = WORKFLOW.parents[2] / "scripts" / "podresources_identity_kind_smoke.sh"
+        source = runner.read_text(encoding="utf-8")
+        for required in (
+            'TMPDIR="$stage" "$stage/probe" -test.v',
+            "PASS: TestKindScopedPodResourcesDRAIdentity/InstalledScopedNodeGPU ",
+            "installed_scoped_node_gpu=PASS node_api=real-kind podresources=real-kubelet dra=simulated native_fixture=cpu host_attested=false capacity_authority=false",
+            "installed_scoped_node_gpu_html=PASS node_api=real-kind podresources=real-kubelet dra=simulated native_fixture=cpu scope_denial=verified socket_denial=verified physical_gpu=false",
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required, source)
+        test = WORKFLOW.parents[2] / "internal" / "provider" / "podresources_identity_dra_kind_linux_test.go"
+        self.assertIn('exec.CommandContext(ctx, binary, "--observe-node-gpu")', test.read_text(encoding="utf-8"))
+        self.assertIn('exec.CommandContext(ctx, binary, "--observe-node-gpu", "--html")', test.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

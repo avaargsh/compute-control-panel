@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -152,6 +153,46 @@ func TestObservationReadFailsClosedForUnauthorizedOrMixedScope(t *testing.T) {
 		})
 	}
 }
+
+func TestObservationSourceFailureAddsOnlyKnownRedactedReason(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		code string
+	}{
+		{observation.ErrSourceCredentials, "SOURCE_CREDENTIALS"},
+		{observation.ErrSourceAuthentication, "SOURCE_AUTHENTICATION"},
+		{observation.ErrSourcePermission, "SOURCE_PERMISSION"},
+		{observation.ErrSourceUnavailable, "SOURCE_UNAVAILABLE"},
+		{observation.ErrSourceInvalid, "SOURCE_INVALID"},
+		{errors.New("SOURCE_PERMISSION"), ""},
+	} {
+		t.Run(tc.err.Error(), func(t *testing.T) {
+			deps, src, authz := observationFixture()
+			src.err = fmt.Errorf("PRIVATE_TOKEN_AND_ENDPOINT: %w", tc.err)
+			h, err := NewObservationReadHandler(deps)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := observationRequest(h, http.MethodGet, observationReadPath)
+			var body map[string]string
+			expectedFields := 2
+			if tc.code != "" {
+				expectedFields++
+			}
+			if w.Code != 502 || w.Header().Get("Cache-Control") != "no-store" ||
+				json.Unmarshal(w.Body.Bytes(), &body) != nil || len(body) != expectedFields ||
+				body["code"] != "OBSERVATION_SOURCE_FAILED" || body["message"] != "The observation source cannot be verified" ||
+				body["reason_code"] != tc.code || strings.Contains(w.Body.String(), "PRIVATE_TOKEN_AND_ENDPOINT") {
+				t.Fatalf("unsafe or incompatible source error: %d %s", w.Code, w.Body.String())
+			}
+			authz.err = errors.New("denied")
+			w = observationRequest(h, http.MethodGet, observationReadPath)
+			if w.Code != 403 || strings.Contains(w.Body.String(), "reason_code") || src.calls != 1 {
+				t.Fatalf("denied caller saw a source diagnostic: %d %s", w.Code, w.Body.String())
+			}
+		})
+	}
+}
 func TestObservationReadShowsStaleNotGreen(t *testing.T) {
 	deps, src, _ := observationFixture()
 	deps.Now = func() time.Time { return src.snapshot.Items[0].ExpiresAt }
@@ -236,6 +277,34 @@ func TestObservationReadRejectsDuplicateLogicalResource(t *testing.T) {
 	}
 }
 
+func TestObservationReadItemLimitReportsBoundedFailure(t *testing.T) {
+	deps, src, _ := observationFixture()
+	record := src.snapshot.Items[0]
+	src.snapshot.Items = make([]observation.Record, maxObservationItems+1)
+	for i := range src.snapshot.Items {
+		item := record
+		item.Resource.Name = fmt.Sprintf("node-%04d/gpu", i)
+		src.snapshot.Items[i] = item
+	}
+	h, err := NewObservationReadHandler(deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := observationRequest(h, http.MethodGet, observationReadPath)
+	var failure map[string]string
+	if w.Code != http.StatusBadGateway || json.Unmarshal(w.Body.Bytes(), &failure) != nil ||
+		failure["code"] != "OBSERVATION_TOO_LARGE" || len(failure) != 2 ||
+		strings.Contains(w.Body.String(), "node-0000") || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("unsafe or ambiguous item cap failure: status=%d body=%s", w.Code, w.Body.String())
+	}
+	src.snapshot.Items = src.snapshot.Items[:maxObservationItems]
+	w = observationRequest(h, http.MethodGet, observationReadPath)
+	var result struct{ Items []observation.View }
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || len(result.Items) != maxObservationItems {
+		t.Fatalf("exact item cap rejected: status=%d items=%d", w.Code, len(result.Items))
+	}
+}
+
 func TestObservationReadRejectsOversizedResponseWithoutPartialPayload(t *testing.T) {
 	deps, src, _ := observationFixture()
 	src.snapshot.Items[0].Message = strings.Repeat("private-observation-payload", 60000)
@@ -245,7 +314,7 @@ func TestObservationReadRejectsOversizedResponseWithoutPartialPayload(t *testing
 	}
 	w := observationRequest(h, http.MethodGet, "/api/v1/observations")
 	if w.Code != http.StatusBadGateway || strings.Contains(w.Body.String(), "private-observation-payload") ||
-		w.Body.Len() > 1<<20 {
+		w.Body.Len() > 1<<20 || !strings.Contains(w.Body.String(), `"code":"OBSERVATION_TOO_LARGE"`) {
 		t.Fatalf("oversized response leaked or escaped bounded failure: status=%d bytes=%d", w.Code, w.Body.Len())
 	}
 }

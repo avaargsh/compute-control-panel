@@ -2,7 +2,8 @@ name: Kueue real-controller kind smoke (no GPU readiness claim)
 
 on:
   pull_request:
-    branches: [main]
+    # Preserve the reviewed identity, Live Console and Pool candidate targets.
+    branches: [main, "feat/native-gpu-observation-20261201", "integration/product-stack-20261201", "integration/gpu-reference-session-20261201", "staging/pool-kind-acceptance-20261202"]
     types: [opened, synchronize, reopened, ready_for_review, edited]
   push:
     branches: [main]
@@ -19,11 +20,20 @@ on:
       - 'scripts/kueue_preemption_kind_smoke.sh'
       - 'scripts/kueue_cohort_kind_smoke.sh'
       - 'cmd/kueue-observe/**'
+      - 'cmd/compute-control-panel/**'
       - 'cmd/kueue-provider-smoke/**'
       - 'internal/provider/kueue_*.go'
       - 'internal/provider/dra_*.go'
       - 'internal/provider/pd_*.go'
       - 'internal/pdstaging/**'
+      - 'internal/gpuobservation/**'
+      - 'internal/kubeinventory/reference_reader*.go'
+      - 'internal/provider/podresources_identity.go'
+      - 'internal/provider/podresources_identity_*.go'
+      - 'internal/consoleauth/**'
+      - 'cmd/ccp-console/**'
+      - 'internal/httpapi/gpu_reference_read*.go'
+      - 'scripts/podresources_identity_kind_smoke.sh'
       - 'internal/store/postgres/pd_*.go'
       - 'cmd/pd-jobset-provider-smoke/**'
   workflow_dispatch:
@@ -96,6 +106,7 @@ jobs:
       - name: Check shell syntax before starting Docker
         run: |
           bash -n scripts/kueue_kind_smoke.sh
+          bash -n scripts/podresources_identity_kind_smoke.sh
           bash -n scripts/dra_example_kind_smoke.sh
           bash -n scripts/kueue_dra_quota_kind_smoke.sh
           bash -n scripts/pd_jobset_dra_kind_smoke.sh

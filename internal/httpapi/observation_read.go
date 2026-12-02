@@ -60,6 +60,23 @@ type ObservationReadDependencies struct {
 
 type observationReadHandler struct{ deps ObservationReadDependencies }
 
+// Preserve the existing HTTP status, code and message for API clients.
+// Only typed source errors known to this boundary may add a diagnostic code;
+// never serialize the error object, raw upstream response, or credentials.
+func writeObservationSourceFailure(w http.ResponseWriter, err error) {
+	reason := observation.SourceFailureReason(err)
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusBadGateway)
+	_ = json.NewEncoder(w).Encode(struct {
+		workloadAPIError
+		ReasonCode string `json:"reason_code,omitempty"`
+	}{
+		workloadAPIError: workloadAPIError{Code: "OBSERVATION_SOURCE_FAILED", Message: "The observation source cannot be verified"},
+		ReasonCode:       reason,
+	})
+}
+
 // NewObservationReadHandler is deliberately NOT wired to the default service.
 // An authenticated identity directory and project-granted reader must be
 // provisioned before a production HTTP server may mount this endpoint.
@@ -101,8 +118,17 @@ func (h *observationReadHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 	}
 	// A cloned project list protects against readers mutating caller grants.
 	snapshot, err := h.deps.Reader.ListObservations(r.Context(), principal.TenantID, append([]string(nil), principal.ProjectIDs...))
-	if err != nil || observation.ValidateMode(snapshot.DataMode) != nil || len(snapshot.Items) > maxObservationItems {
+	if err != nil {
+		writeObservationSourceFailure(w, err)
+		return
+	}
+	if observation.ValidateMode(snapshot.DataMode) != nil {
 		writeWorkloadAPIError(w, http.StatusBadGateway, "OBSERVATION_SOURCE_FAILED", "The observation source cannot be verified")
+		return
+	}
+	if len(snapshot.Items) > maxObservationItems {
+		// Match the existing encoded-response limit error; no partial rows.
+		writeWorkloadAPIError(w, http.StatusBadGateway, "OBSERVATION_TOO_LARGE", "The observation source cannot be verified")
 		return
 	}
 	now := h.deps.Now().UTC()

@@ -16,6 +16,7 @@ func TestDefaultHandlerDoesNotMountConsoleRoutes(t *testing.T) {
 	// feature has been registered on the wrong listener.
 	for _, route := range []struct{ method, path string }{
 		{http.MethodGet, "/api/v1/observations"},
+		{http.MethodGet, "/api/v1/compute-pool"},
 		{http.MethodGet, "/api/v1/console/session"},
 		{http.MethodPost, "/api/v1/console/login"},
 		{http.MethodPost, "/api/v1/console/logout"},

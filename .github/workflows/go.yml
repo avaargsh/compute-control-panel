@@ -107,12 +107,172 @@ jobs:
         env:
           PGPASSWORD: compute-ci
         run: psql --host=127.0.0.1 --username=postgres --dbname=postgres --set=ON_ERROR_STOP=1 --file=migrations/tests/0001_compute_core_constraints.sql
+      - name: Require rollback-only versioned resource candidate PostgreSQL contract
+        shell: bash
+        env:
+          PGPASSWORD: compute-ci
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          psql --host=127.0.0.1 --username=postgres --dbname=postgres --set=ON_ERROR_STOP=1 --file=migrations/tests/versioned_compute_resources_candidate.sql | tee "$log"
+          grep -Fx 'versioned_pool_candidate=PASS postgres=real schema=rolled_back production_grant=false' "$log"
+          grep -Fx 'pool_grant_candidate=PASS postgres=real schema=rolled_back production_grant=false' "$log"
+      - name: Require real concurrent versioned resource publication (disposable database)
+        shell: bash
+        env:
+          PGPASSWORD: compute-ci
+          CCP_VERSIONED_POOL_CI_DSN: postgres://postgres:compute-ci@127.0.0.1:5432/ccp_versioned_pool_ci?sslmode=disable
+        run: |
+          set -euo pipefail
+          createdb --host=127.0.0.1 --username=postgres ccp_versioned_pool_ci
+          log="$(mktemp)"
+          trap 'rm -f "$log"; dropdb --host=127.0.0.1 --username=postgres --force ccp_versioned_pool_ci' EXIT
+          psql --host=127.0.0.1 --username=postgres --dbname=ccp_versioned_pool_ci --set=ON_ERROR_STOP=1 --single-transaction --file=migrations/candidates/versioned_compute_resources.sql
+          go test -race -count=1 -v -run '^TestVersionedPoolCandidateConcurrency$' ./internal/store/postgres | tee "$log"
+          grep -F 'versioned_pool_concurrency=PASS postgres=real lock=observed restricted_login=denied production_grant=false' "$log"
+          grep -Eq '^--- PASS: TestVersionedPoolCandidateConcurrency ' "$log"
+          if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
+      - name: Require Go pool grant reader PostgreSQL contract (no skip)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          go test -race -count=1 -v -run '^TestPoolGrantCandidateReaderPostgres$' ./internal/store/postgres | tee "$log"
+          grep -F 'pool_grant_go_reader=PASS postgres=real schema=rolled_back production_grant=false' "$log"
+          grep -Eq '^--- PASS: TestPoolGrantCandidateReaderPostgres ' "$log"
+          if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
+      - name: Require isolated two-database Pool role split (no production grants)
+        shell: bash
+        env:
+          PGPASSWORD: compute-ci
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          bash scripts/pool_role_split_ci.sh | tee "$log"
+          grep -Fx 'pool_role_split=PASS postgres=real databases=2 missing=denied drift=denied rollback=verified roles=shared' "$log"
+      - name: Checkout current main migration baseline
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 immutable commit
+        with:
+          ref: refs/heads/main
+          path: .pool-main-baseline
+          sparse-checkout: migrations
+          persist-credentials: false
+      - name: Require checksummed atomic Pool migration upgrade rehearsal
+        shell: bash
+        env:
+          PGPASSWORD: compute-ci
+          CCP_POOL_REHEARSAL_DISPOSABLE_CI: '1'
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          bash -n scripts/pool_migration_rehearsal_ci.sh
+          bash scripts/pool_migration_rehearsal_ci.sh .pool-main-baseline | tee "$log"
+          grep -Ex 'pool_migration_main_baseline_sha=[a-f0-9]{40}' "$log"
+          grep -Fx 'pool_migration_rehearsal=PASS postgres=real runner=existing current_main=verified fresh=verified rollback=verified history=preserved replay=noop checksum_drift=denied host_routes=installed production=false' "$log"
+          grep -Fx 'pool_full_install_cli=PASS postgres=real paths=upgrade,fresh host_routes=required listener=none production=false' "$log"
+      - name: Require real mTLS Pool HTTP and independent PostgreSQL logins
+        shell: bash
+        env:
+          PGPASSWORD: compute-ci
+          CCP_POOL_HTTP_CI_DSN: postgres://postgres:compute-ci@127.0.0.1:5432/ccp_pool_http_ci?sslmode=disable
+        run: |
+          set -euo pipefail
+          createdb --host=127.0.0.1 --username=postgres ccp_pool_http_ci
+          work="$(mktemp -d)"
+          log="$work/test.log"
+          cleanup() {
+            rm -rf "$work"
+            dropdb --host=127.0.0.1 --username=postgres --force ccp_pool_http_ci
+            psql --host=127.0.0.1 --username=postgres --dbname=postgres --set=ON_ERROR_STOP=1 --command="DROP ROLE IF EXISTS ccp_pool_http_identity_ci, ccp_pool_http_reader_ci, ccp_pool_grant_reader, ccp_pool_grant_owner"
+          }
+          trap cleanup EXIT
+          psql --host=127.0.0.1 --username=postgres --dbname=ccp_pool_http_ci --set=ON_ERROR_STOP=1 --single-transaction \
+            --file=migrations/0004_workload_service_identity_directory.sql --file=migrations/0005_provider_registry_drain.sql \
+            --file=migrations/candidates/versioned_compute_resources.sql --file=migrations/candidates/compute_pool_roles.sql --file=migrations/candidates/compute_pool_read_grants.sql \
+            --file=migrations/candidates/compute_pool_source_policies.sql \
+            --file=migrations/tests/fixtures/versioned_pool_grant_seed.sql \
+            --command="CREATE ROLE ccp_pool_http_identity_ci LOGIN PASSWORD 'pool-http-ci-only' NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS" \
+            --command="CREATE ROLE ccp_pool_http_reader_ci LOGIN PASSWORD 'pool-http-ci-only' NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS" \
+            --command="GRANT USAGE ON SCHEMA public TO ccp_pool_http_identity_ci; GRANT SELECT ON public.compute_service_identities,public.compute_service_project_grants TO ccp_pool_http_identity_ci" \
+            --command="GRANT ccp_pool_grant_reader TO ccp_pool_http_reader_ci WITH INHERIT TRUE, SET FALSE"
+          # Exercise the compiled command from outside the source checkout.
+          # The test-only DSNs live in separate credential files.
+          umask 077
+          printf '%s\n' 'postgres://ccp_pool_http_identity_ci:pool-http-ci-only@127.0.0.1:5432/ccp_pool_http_ci?sslmode=disable' > "$work/identity.dsn"
+          printf '%s\n' 'postgres://ccp_pool_http_reader_ci:pool-http-ci-only@127.0.0.1:5432/ccp_pool_http_ci?sslmode=disable' > "$work/reader.dsn"
+          go build -o "$work/compute-control-panel" ./cmd/compute-control-panel
+          export CCP_POOL_IDENTITY_DSN_FILE="$work/identity.dsn" CCP_POOL_READER_DSN_FILE="$work/reader.dsn"
+          export CCP_POOL_IDENTITY_LOGIN=ccp_pool_http_identity_ci CCP_POOL_READER_LOGIN=ccp_pool_http_reader_ci
+          export CCP_POOL_DATABASE=ccp_pool_http_ci CCP_POOL_HOST_ROUTES=not-required
+          (
+            cd "$work"
+            LISTEN_ADDR=invalid ./compute-control-panel --check-pool-database | tee check.log
+            grep -Fx 'pool_database_preflight=PASS mode=read-only host_routes=not-required listener=false' check.log
+            # This fixture has not installed host routes; requiring them must fail.
+            if CCP_POOL_HOST_ROUTES=required LISTEN_ADDR=invalid ./compute-control-panel --check-pool-database > denied.log 2>&1; then
+              echo 'missing host routes unexpectedly accepted' >&2; exit 1
+            fi
+            grep -F 'pool database preflight: database connection or authority denied' denied.log
+            if CCP_POOL_READER_DSN_FILE="$CCP_POOL_IDENTITY_DSN_FILE" LISTEN_ADDR=invalid ./compute-control-panel --check-pool-database > denied.log 2>&1; then
+              echo 'reused identity credential unexpectedly accepted' >&2; exit 1
+            fi
+            grep -F 'pool database preflight: invalid configuration or credential file' denied.log
+            # A grant on an unrelated public relation is still a deployment
+            # boundary violation. Verify the standalone CLI fails and recovers.
+            psql --host=127.0.0.1 --username=postgres --dbname=ccp_pool_http_ci --set=ON_ERROR_STOP=1 --command="GRANT SELECT ON public.compute_identity_directory_audit TO ccp_pool_http_reader_ci"
+            if LISTEN_ADDR=invalid ./compute-control-panel --check-pool-database > denied.log 2>&1; then
+              echo 'unrelated raw audit access unexpectedly accepted' >&2; exit 1
+            fi
+            grep -F 'pool database preflight: database connection or authority denied' denied.log
+            if grep -F 'pool-http-ci-only' denied.log; then exit 1; fi
+            psql --host=127.0.0.1 --username=postgres --dbname=ccp_pool_http_ci --set=ON_ERROR_STOP=1 --command="REVOKE SELECT ON public.compute_identity_directory_audit FROM ccp_pool_http_reader_ci"
+            LISTEN_ADDR=invalid ./compute-control-panel --check-pool-database | tee check.log
+            grep -Fx 'pool_database_preflight=PASS mode=read-only host_routes=not-required listener=false' check.log
+            echo 'pool_database_cli_relation_drift=PASS postgres=real audit_access=denied restored=accepted listener=none'
+            echo 'pool_database_cli=PASS binary=installed postgres=real listener=none host_routes_missing=denied reused_credential=denied'
+          )
+          go test -race -count=1 -v -run '^TestComputePoolRestrictedLoginPostgres$' ./internal/httpapi | tee "$log"
+          grep -F 'pool_http_restricted_login=PASS mtls=real postgres=real gpu_inventory=fixture host_coverage=none physical_capacity=false' "$log"
+          grep -F 'pool_source_authority=PASS postgres=real missing=denied overlap=denied revocation=denied gpu_inventory=fixture' "$log"
+          grep -F 'pool_http_file_source=PASS mtls=real postgres=real file=real missing=denied malformed=denied tamper=denied atomic_replace=accepted gpu_inventory=fixture' "$log"
+          grep -F 'pool_http_acl_catalog=PASS postgres=real raw_table=denied column=denied function=isolated sqlstate=42501' "$log"
+          grep -F 'pool_reader_preflight=PASS postgres=real admin=denied identity=denied column_drift=denied public_execute=denied restored=accepted' "$log"
+          grep -F 'pool_reader_relation_drift=PASS postgres=real audit=denied future_table=denied inherited_column=denied public_view=denied sequence=denied restored=accepted' "$log"
+          grep -F 'pool_identity_preflight=PASS postgres=real paired_logins=verified admin=denied swapped=denied reused=denied column_write=denied delegate=denied audit_read=denied pool_execute=denied membership=denied missing_read=denied restored=accepted' "$log"
+          grep -Eq '^--- PASS: TestComputePoolRestrictedLoginPostgres ' "$log"
+          if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
       - name: Static analysis
         run: go vet ./...
       - name: Race-enabled tests
         env:
           DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
         run: go test -race -count=1 ./...
+      - name: Require durable Allocation GPU lineage PostgreSQL test (no skip)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          go test -race -count=1 -v -run '^TestReadAllocationGPUCreateLineagePostgres$' ./internal/store/postgres | tee "$log"
+          grep -Eq '^--- PASS: TestReadAllocationGPUCreateLineagePostgres ' "$log"
+          if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
+      - name: Require native NVML CPU stub fixture (no skip)
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          bash native/nvml_probe/test_fixture.sh | tee "$log"
+          grep -Eq '^--- PASS: TestNVMLNativeFixture ' "$log"
+          if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
       - name: SIGKILL recovery repeatability
         env:
           DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
@@ -244,8 +404,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          go test -count=1 -v -run '^(TestHostSessionAuthenticatedStartHeartbeatAndGrantRevocation|TestHostSessionSubjectGrantRevocationFencesConcurrentHeartbeat|TestHostSessionSubjectGrantRevocationFencesConcurrentStart|TestAuthenticatedHostHeartbeatGrantExpiresWhileWaitingForProvider|TestHostSessionWriterCanOnlyInvokeAuthenticatedFunctions|TestAuthenticatedHostSessionCannotOutliveGrant|TestAuthenticatedHostSessionGrantExpiresWhileWaitingForProvider|TestHostSessionSubjectGrantCannotBeSharedAcrossHostBindings)$' ./internal/store/postgres | tee authenticated-host-session-pg.log
-          for test in TestHostSessionAuthenticatedStartHeartbeatAndGrantRevocation TestHostSessionSubjectGrantRevocationFencesConcurrentHeartbeat TestHostSessionSubjectGrantRevocationFencesConcurrentStart TestAuthenticatedHostHeartbeatGrantExpiresWhileWaitingForProvider TestHostSessionWriterCanOnlyInvokeAuthenticatedFunctions TestAuthenticatedHostSessionCannotOutliveGrant TestAuthenticatedHostSessionGrantExpiresWhileWaitingForProvider TestHostSessionSubjectGrantCannotBeSharedAcrossHostBindings; do
+          go test -count=1 -v -run '^(TestHostSessionAuthenticatedStartHeartbeatAndGrantRevocation|TestHostSessionSubjectGrantRevocationFencesConcurrentHeartbeat|TestHostSessionSubjectGrantRevocationFencesConcurrentStart|TestAuthenticatedHostHeartbeatGrantExpiresWhileWaitingForProvider|TestHostSessionWriterCanOnlyInvokeAuthenticatedFunctions|TestAuthenticatedHostSessionCannotOutliveGrant|TestAuthenticatedHostSessionGrantExpiresWhileWaitingForProvider|TestHostSessionSubjectGrantCannotBeSharedAcrossHostBindings|TestHostSessionFreshnessPostgres|TestHostObserverCandidateRestrictedRead)$' ./internal/store/postgres | tee authenticated-host-session-pg.log
+          for test in TestHostSessionAuthenticatedStartHeartbeatAndGrantRevocation TestHostSessionSubjectGrantRevocationFencesConcurrentHeartbeat TestHostSessionSubjectGrantRevocationFencesConcurrentStart TestAuthenticatedHostHeartbeatGrantExpiresWhileWaitingForProvider TestHostSessionWriterCanOnlyInvokeAuthenticatedFunctions TestAuthenticatedHostSessionCannotOutliveGrant TestAuthenticatedHostSessionGrantExpiresWhileWaitingForProvider TestHostSessionSubjectGrantCannotBeSharedAcrossHostBindings TestHostSessionFreshnessPostgres TestHostObserverCandidateRestrictedRead; do
             grep -F -- "--- PASS: $test" authenticated-host-session-pg.log
           done
           if grep -F -- '--- SKIP:' authenticated-host-session-pg.log; then

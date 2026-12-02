@@ -24,7 +24,8 @@ class ScopeTest(unittest.TestCase):
 
     def test_relevant_paths_and_unfamiliar_paths_require_kind(self):
         for path in (b"internal/provider/kueue_adapter.go", b".github/workflows/kueue-kind-smoke.yml",
-                     b"go.mod", b"unknown-binary\nartifact"):
+                     b"go.mod", b"cmd/compute-control-panel/node_nvidia_observation.go",
+                     b"internal/provider/podresources_identity.go", b"unknown-binary\nartifact"):
             with self.subTest(path=path), patch.object(kueue_kind_gate, "git", side_effect=[
                 HEAD.encode(), MERGE.encode(), b"docs/quickstart.md\0" + path + b"\0"
             ]):
@@ -53,6 +54,16 @@ class WorkflowTriggerTest(unittest.TestCase):
             "types: [opened, synchronize, reopened, ready_for_review, edited]",
             source,
         )
+
+
+    def test_stacked_identity_console_and_pool_targets_without_widening_push(self):
+        source = WORKFLOW.read_text(encoding="utf-8")
+        pr = source.split("  pull_request:\n", 1)[1].split("  push:\n", 1)[0]
+        push = source.split("  push:\n", 1)[1].split("  workflow_dispatch:", 1)[0]
+        self.assertIn(
+            '    branches: [main, "feat/native-gpu-observation-20261201", "integration/product-stack-20261201", "integration/gpu-reference-session-20261201", "staging/pool-kind-acceptance-20261202"]\n', pr
+        )
+        self.assertIn("    branches: [main]\n", push)
 
 
 class WorkflowVerdictTest(unittest.TestCase):
