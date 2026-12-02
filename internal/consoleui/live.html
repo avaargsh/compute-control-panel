@@ -38,14 +38,25 @@
           <span class="demo-pill">LIVE</span>
           <div><strong>真实 Kubernetes 观察 · 非物理 GPU 可用性证明</strong><p>资源仅来自当前授权项目的 Node.status，未验证的物理容量不得用于分配、释放或成本决策。</p></div>
         </section>
-        <section class="panel" aria-label="管理员会话">
+        <section class="panel session-panel" aria-label="管理员会话">
           <div class="panel-head"><h2>管理员登录</h2></div>
-          <label for="username">用户名</label>
-          <input id="username" autocomplete="username" maxlength="256">
-          <label for="password">密码</label>
-          <input id="password" type="password" autocomplete="current-password" maxlength="72">
-          <button class="refresh-btn" id="login" type="button">登录</button>
-          <button class="refresh-btn" id="logout" type="button">退出</button>
+          <form class="session-form" id="login-form" method="post" aria-describedby="session-hint">
+            <p class="session-hint" id="session-hint">使用管理员账号访问授权项目。登录后仅展示已验证的观察数据。</p>
+            <div class="session-fields">
+              <div class="session-field">
+                <label for="username">用户名</label>
+                <input id="username" autocomplete="username" maxlength="256" required>
+              </div>
+              <div class="session-field">
+                <label for="password">密码</label>
+                <input id="password" type="password" autocomplete="current-password" maxlength="72" required>
+              </div>
+              <div class="session-actions">
+                <button class="refresh-btn session-primary" id="login" type="submit">登录</button>
+                <button class="refresh-btn" id="logout" type="button">退出</button>
+              </div>
+            </div>
+          </form>
         </section>
         <div class="page-heading">
           <div><p class="eyebrow">COMPUTE / OBSERVABILITY</p><h1 id="page-title">资源总览</h1><p id="page-desc">查看集群和节点上报的 GPU 资源信息。</p></div>

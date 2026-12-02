@@ -107,8 +107,32 @@ async function main() {
     await until(async () => (await connection())?.includes("Live 会话或数据读取失败"), "anonymous denied");
     assert.equal(await evaluate("document.body.dataset.mode"), "live");
     assert.ok(!(await view()).includes("browser-live-node"));
-    await evaluate(byID("username") + '.value="admin";' + byID("password") + '.value="browser-fixture-password";' + byID("login") + ".click()");
+    await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+    await until(() => evaluate("innerWidth === 390"), "narrow login viewport");
+    assert.equal(await evaluate(`(() => {
+      const form = document.getElementById("login-form");
+      const username = document.getElementById("username");
+      const password = document.getElementById("password");
+      const login = document.getElementById("login");
+      const logout = document.getElementById("logout");
+      const box = form.getBoundingClientRect();
+      return form.method === "post" && !form.checkValidity() &&
+        login.type === "submit" && logout.type === "button" &&
+        [username, password, login, logout].every(control => {
+          const rect = control.getBoundingClientRect();
+          return rect.left >= box.left && rect.right <= box.right && rect.height >= 38;
+        }) && username.getBoundingClientRect().bottom < password.getBoundingClientRect().top &&
+        document.documentElement.scrollWidth <= innerWidth;
+    })()`), true, "mobile login form keeps labeled controls within the viewport");
+    await evaluate(byID("username") + '.value="admin";' + byID("password") + '.value="browser-fixture-password";' + byID("password") + ".focus()");
+    // Send real browser keyboard input so the native submit behavior, not a
+    // synthetic click or submit event, is subject to the acceptance check.
+    const enter = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 };
+    await send("Input.dispatchKeyEvent", { ...enter, type: "keyDown", text: "\r", unmodifiedText: "\r" });
+    await send("Input.dispatchKeyEvent", { ...enter, type: "keyUp" });
     await until(async () => (await connection()) === "Live 数据已验证", "authenticated live observation");
+    assert.equal(await evaluate("location.href"), origin + "/", "login must not navigate");
+    await send("Emulation.clearDeviceMetricsOverride");
     assert.equal(await evaluate(byID("password") + ".value"), "");
     assert.ok((await view()).includes("browser-live-node"));
     assert.ok((await view()).includes("按资源名查看"), "dashboard must not sum different resource units");

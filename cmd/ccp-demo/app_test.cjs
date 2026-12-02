@@ -978,11 +978,14 @@ async function liveLifecycle(load, snapshot = (n, record) => record(n === 2 ? "i
       return [owner, linkedQuantity(owner, "example.com/gpu")];
     })(),
   });
-  let resolveRead, reads = 0, authenticated = true, failLogout = false, interval;
+  let resolveRead, reads = 0, authenticated = true, failLogout = false, failLogin = false, interval;
+  const loginAttempts = [];
   const gate = new Promise(resolve => { resolveRead = resolve; });
-  const fetcher = async (path) => {
+  const fetcher = async (path, options) => {
     if (path.endsWith("/session")) return { ok: authenticated, json: async () => session };
     if (path.endsWith("/login")) {
+      loginAttempts.push(JSON.parse(options.body));
+      if (failLogin) return { ok: false };
       authenticated = true;
       return { ok: true, json: async () => ({ authenticated: true }) };
     }
@@ -1003,11 +1006,47 @@ async function liveLifecycle(load, snapshot = (n, record) => record(n === 2 ? "i
   await ready;
   return { get, doc, win, selectClusters: () => clusters.click(), reads: () => reads, resolveRead, tick: () => interval(),
     failLogout: () => { failLogout = true; },
+    failLogin: (value) => { failLogin = value; },
+    loginAttempts: () => loginAttempts,
     view: () => text(get("view")),
     click: (label) => clickViewButton(get("view"), label),
     hide: () => { doc.visibilityState = "hidden"; doc.visibilitychange(); },
     show: () => { doc.visibilityState = "visible"; doc.visibilitychange(); } };
 }
+
+test("Live login form prevents native submission, clears credentials and serializes retries", async () => {
+  const ui = await liveLifecycle(ctx => vm.runInNewContext(app, ctx, { filename: "app.js" }));
+  await ui.get("logout").click();
+  const submit = () => {
+    let prevented = false;
+    const pending = ui.get("login-form").submit({ preventDefault() { prevented = true; } });
+    assert.equal(prevented, true);
+    return pending;
+  };
+  ui.get("username").value = "fixture-admin";
+  ui.get("password").value = "wrong-password";
+  ui.failLogin(true);
+  await submit();
+  assert.equal(ui.get("password").value, "");
+  assert.match(ui.get("connection").textContent, /请登录或刷新/);
+  assert.equal(ui.get("login").disabled, false);
+  assert.ok(!ui.view().includes("current-node"));
+  ui.failLogin(false);
+  ui.get("password").value = "fixture-password";
+  const pending = submit();
+  assert.equal(ui.get("password").value, "");
+  assert.equal(ui.get("login").disabled, true);
+  await submit();
+  assert.deepEqual(ui.loginAttempts(), [
+    { username: "fixture-admin", password: "wrong-password" },
+    { username: "fixture-admin", password: "fixture-password" },
+  ]);
+  ui.resolveRead();
+  await pending;
+  assert.equal(ui.get("connection").textContent, "Live 数据已验证");
+  assert.equal(ui.get("login").disabled, false);
+  assert.equal(ui.get("password").value, "");
+});
 
 test("Live returns from a hidden page with an in-flight read: discard old results and revalidate immediately", async () => {
   const ui = await liveLifecycle(ctx => vm.runInNewContext(app, ctx, { filename: "app.js" }));

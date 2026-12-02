@@ -1023,7 +1023,10 @@ document.addEventListener("visibilitychange", () => {
   else void resumeLive();
 });
 if (liveMode) {
-  $("login").addEventListener("click", () => {
+  $("login-form").addEventListener("submit", (event) => {
+    // Keep native validation and Enter submission, but never navigate or
+    // serialize credentials into a form request. CSP also forbids form actions.
+    event.preventDefault();
     if (liveBusy) return;
     livePaused = false;
     return runLiveAction("login");

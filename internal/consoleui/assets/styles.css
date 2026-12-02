@@ -44,6 +44,15 @@ h1 { font-size: 25px; margin: 0; letter-spacing: -.8px; font-weight: 750; }
 #page-desc { color: #79879b; font-size: 12px; margin: 9px 0 0; }
 .refresh-btn { white-space: nowrap; padding: 10px 14px; border: 1px solid #d7e1ec; border-radius: 8px; background: white; color: #425570; font-size: 12px; font-weight: 600; }
 .refresh-btn:hover { background: #f0f5fa; }
+.session-form { padding: 16px 21px 20px; }
+.session-hint { margin: 0 0 14px; color: #526982; font-size: 12px; line-height: 1.5; }
+.session-fields { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 12px; }
+.session-field { flex: 1 1 180px; min-width: 0; }
+.session-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.session-actions .refresh-btn { min-height: 38px; }
+.session-primary { background: #244b55; color: #fff; border-color: #244b55; }
+.session-primary:hover:not(:disabled) { background: #193b45; }
+.session-panel :disabled { opacity: .55; cursor: not-allowed; }
 .status-strip { display: flex; flex-wrap: wrap; gap: 12px 28px; align-items: center; background: #eaf2f7; border: 1px solid #dae6ee; padding: 12px 15px; border-radius: 9px; margin-bottom: 22px; font-size: 11px; color: #62758a; }
 .status-label { font-weight: 700; color: #256d54; }
 .status-label.error { color: #b04538; }
@@ -54,9 +63,9 @@ h1 { font-size: 25px; margin: 0; letter-spacing: -.8px; font-weight: 750; }
 .record-filter-fields { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
 .record-filter-field { flex: 1 1 220px; min-width: 0; }
 .record-filter-field:nth-child(2) { flex: 0 1 164px; }
-.record-filter-field label { display: block; color: #425570; font-size: 12px; font-weight: 650; margin-bottom: 6px; }
-.record-filter-field input, .record-filter-field select { display: block; width: 100%; min-height: 38px; padding: 8px 10px; border: 1px solid #d7e1ec; border-radius: 8px; background: #fff; color: #31465d; font: inherit; font-size: 12px; }
-.record-filter-field input:focus-visible, .record-filter-field select:focus-visible { outline: 3px solid #2d8dca; outline-offset: 2px; }
+.record-filter-field label, .session-field label { display: block; color: #425570; font-size: 12px; font-weight: 650; margin-bottom: 6px; }
+.record-filter-field input, .record-filter-field select, .session-field input { display: block; width: 100%; min-height: 38px; padding: 8px 10px; border: 1px solid #d7e1ec; border-radius: 8px; background: #fff; color: #31465d; font: inherit; font-size: 12px; }
+.record-filter-field input:focus-visible, .record-filter-field select:focus-visible, .session-field input:focus-visible { outline: 3px solid #2d8dca; outline-offset: 2px; }
 .record-filter-footer { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-top: 14px; color: #425570; font-size: 12px; }
 .record-filter-hint { display: block; margin-top: 4px; font-size: 11px; color: #61758a; }
 .record-pagination { display: flex; gap: 8px; }
@@ -126,6 +135,10 @@ tbody tr:hover { background: #fafdfd; }
   .metric-card { padding: 16px; }
   .metric-value { font-size: 27px; margin: 8px 0 3px; }
   .demo-banner { padding: 11px; }
+  .session-form { padding: 14px 16px 16px; }
+  .session-field { flex-basis: 100%; }
+  .session-actions { flex: 1 1 100%; }
+  .session-actions .refresh-btn { flex: 1; min-height: 44px; }
   .table-scroll-hint { display: block; padding: 7px 12px; }
   .panel-compact table, .panel-compact tbody { display: block; }
   .panel-compact thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
