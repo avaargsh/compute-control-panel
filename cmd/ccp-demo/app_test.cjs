@@ -37,7 +37,10 @@ function text(element) {
 
 function rows(element) {
   return [
-    ...(element.tag === "tr" ? [text(element)] : []),
+    ...(element.tag === "tr" ? [element.children.flatMap(cell =>
+      cell.children.some(child => child.className === "compact-label")
+        ? cell.children.filter(child => child.className !== "compact-label").flatMap(text)
+        : text(cell))] : []),
     ...element.children.flatMap(rows),
   ];
 }

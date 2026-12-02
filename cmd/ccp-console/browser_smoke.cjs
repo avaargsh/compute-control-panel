@@ -121,10 +121,10 @@ async function main() {
     assert.ok((await view()).includes("来源报告节点 Ready；不证明 GPU 可用。"));
     await evaluate('document.querySelector(\'[data-page="gpus"]\').click()');
     const gpu = await view();
-    assert.ok(gpu.includes("nvidia.com/gpu") && gpu.includes("Allocatable") && gpu.includes("非空闲数"), "GPU resource rendering");
+    assert.ok(gpu.includes("nvidia.com/gpu") && gpu.includes("Allocatable") && gpu.includes("不代表空闲 GPU"), "GPU resource rendering");
     const metrics = await evaluate('Array.from(document.querySelectorAll("#view .metric-value"), e => e.textContent)');
     assert.deepEqual(metrics, ["3", "按资源名查看", "按资源名查看"], "three distinct resource types, no cross-unit sum");
-    const rows = await evaluate('Array.from(document.querySelectorAll("#view .panel:first-of-type tbody tr"), row => Array.from(row.cells, cell => cell.textContent))');
+    const rows = await evaluate('Array.from(document.querySelectorAll("#view .panel:first-of-type tbody tr"), row => Array.from(row.cells, cell => cell.lastElementChild.textContent))');
     assert.deepEqual(rows, [
       ["huawei.com/Ascend910", "1", "2", "1"],
       ["nvidia.com/gpu", "1", "4", "3"],
@@ -140,15 +140,30 @@ async function main() {
     }
     assert.ok((await view()).includes("仅上报资源总量；不能确认空闲或物理设备状态。"));
     assert.equal(await evaluate('getComputedStyle(document.getElementById("record-filter")).display === "none"'), false);
+    await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+    await until(() => evaluate("innerWidth === 390"), "narrow GPU viewport");
+    const narrow = await evaluate(`(() => {
+      const tables = [...document.querySelectorAll("#view .table-wrap")];
+      const detail = tables.at(-1);
+      return {
+        noHorizontalScroll: tables.length === 2 && tables.every(table => table.scrollWidth <= table.clientWidth),
+        visibleLabels: [...detail.querySelectorAll("tbody tr:first-child .compact-label")]
+          .filter(label => getComputedStyle(label).display !== "none").map(label => label.textContent),
+      };
+    })()`);
+    assert.deepEqual(narrow, {
+      noHorizontalScroll: true,
+      visibleLabels: ["资源名", "节点", "身份与来源", "容量", "Allocatable", "状态", "诊断", "观察窗口"],
+    }, "GPU provenance and diagnostics must fit the narrow viewport");
     assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 3 / 3 · 显示 1–3");
     assert.equal(await evaluate(byID("record-prev") + ".disabled && " + byID("record-next") + ".disabled"), true);
     await evaluate(byID("record-query") + '.focus();' + byID("record-query") + '.value="MIG";' +
       byID("record-query") + '.dispatchEvent(new Event("input", {bubbles:true}))');
     assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 1 / 3 · 显示 1–1");
     assert.equal(await evaluate("document.activeElement.id"), "record-query");
-    assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("#view .panel:last-of-type tbody tr"), row => row.cells[0].textContent)'), ["nvidia.com/mig-1g.10gb"]);
+    assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("#view .panel:last-of-type tbody tr"), row => row.cells[0].lastElementChild.textContent)'), ["nvidia.com/mig-1g.10gb"]);
     assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("#view .metric-value"), e => e.textContent)'), metrics);
-    assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("#view .panel:first-of-type tbody tr"), row => Array.from(row.cells, cell => cell.textContent))'), rows);
+    assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("#view .panel:first-of-type tbody tr"), row => Array.from(row.cells, cell => cell.lastElementChild.textContent))'), rows);
     await evaluate(byID("record-status") + '.value="AVAILABLE";' + byID("record-status") + '.dispatchEvent(new Event("change", {bubbles:true}))');
     assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 0 / 3");
     assert.ok((await view()).includes("没有符合筛选条件的记录"));

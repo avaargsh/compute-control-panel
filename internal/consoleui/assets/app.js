@@ -158,8 +158,8 @@ function metric(title, value, hint) {
   return card;
 }
 
-function panel(title, subtitle, labels, rows, emptyText = "没有可显示的观察记录") {
-  const box = node("section", "panel");
+function panel(title, subtitle, labels, rows, emptyText = "没有可显示的观察记录", compact = false) {
+  const box = node("section", compact ? "panel panel-compact" : "panel");
   const header = node("div", "panel-head");
   header.append(node("h2", "", title));
   header.append(node("span", "", subtitle));
@@ -168,16 +168,36 @@ function panel(title, subtitle, labels, rows, emptyText = "没有可显示的观
   const table = node("table");
   const thead = node("thead");
   const tr = node("tr");
-  for (const label of labels) tr.append(node("th", "", label));
+  if (compact) {
+    for (const [element, role] of [[table, "table"], [thead, "rowgroup"], [tr, "row"]]) {
+      element.setAttribute("role", role);
+    }
+    table.setAttribute("aria-label", title);
+  }
+  for (const label of labels) {
+    const th = node("th", "", label);
+    th.setAttribute("scope", "col");
+    if (compact) th.setAttribute("role", "columnheader");
+    tr.append(th);
+  }
   thead.append(tr);
   table.append(thead);
   const tbody = node("tbody");
+  if (compact) tbody.setAttribute("role", "rowgroup");
   for (const row of rows) {
     const line = node("tr");
-    for (const cell of row) {
+    if (compact) line.setAttribute("role", "row");
+    for (const [index, cell] of row.entries()) {
       const td = node("td");
+      if (compact) {
+        td.setAttribute("role", "cell");
+        const label = node("span", "compact-label", labels[index]);
+        label.setAttribute("aria-hidden", "true");
+        td.append(label);
+      }
       if (typeof cell === "string" || typeof cell === "number") {
-        td.textContent = String(cell);
+        if (compact) td.append(node("span", "", String(cell)));
+        else td.textContent = String(cell);
       } else if (cell instanceof Node) {
         td.append(cell);
       }
@@ -266,7 +286,7 @@ function reportedGroupRows(groups, now) {
 function renderReportedGroups(root, groups, now) {
   if (groups.size > 1 || groups.has(null)) {
     root.append(panel("按资源名汇总", "不同资源单位不相加 · 过期或无效记录不计为当前总量",
-      ["扩展资源名", "上报记录数", "Capacity", "Allocatable"], reportedGroupRows(groups, now)));
+      ["扩展资源名", "上报记录数", "Capacity", "Allocatable"], reportedGroupRows(groups, now), undefined, true));
   }
 }
 
@@ -639,7 +659,7 @@ function renderGPUs(root) {
   const cards = node("div", "card-grid");
   cards.append(metric("GPU 扩展资源类型", groups.has(null) ? "数据不完整" : groups.size, "按扩展资源名称去重"));
   cards.append(metric("Node 上报 Capacity", aggregateReported(groups, "capacity", now), "节点声明总量 · 非可用卡数"));
-  cards.append(metric("Node 上报 Allocatable", aggregateReported(groups, "allocatable", now), "非空闲数 · 不扣除运行中 Pod"));
+  cards.append(metric("Node 上报 Allocatable", aggregateReported(groups, "allocatable", now), "不代表空闲 GPU · 未扣除运行中 Pod 的占用"));
   root.append(cards);
   renderReportedGroups(root, groups, now);
   const page = recordPage(items);
@@ -659,7 +679,7 @@ function renderGPUs(root) {
     diagnosticCell(item),
     observationWindow(item),
   ]);
-  root.append(panel("GPU 资源记录", "原始上报含过期记录 · 不是设备清单或使用率", ["资源名", "节点", "身份与来源", "容量", "Allocatable", "状态", "诊断", "观察窗口"], rows, page.emptyText));
+  root.append(panel("GPU 资源记录", "原始上报含过期记录 · 不是设备清单或使用率", ["资源名", "节点", "身份与来源", "容量", "Allocatable", "状态", "诊断", "观察窗口"], rows, page.emptyText, true));
   root.append(note("该视图不包含 PCIe 拓扑、HBM、GPU 使用率、物理设备 UID 或 GPU RELEASED。引入真实 DRA/HAMi 证据前，不得用于成本 FINAL。"));
 }
 
