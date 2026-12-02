@@ -124,6 +124,42 @@ deny_observation "$uuid" late-fail 8192
 deny_observation "$uuid" normal 8190
 printf '%s\n' 'installed_nvidia_observation=PASS cpu_fixture=true physical_gpu=false signed=false capacity_authority=false mismatch=denied listener=none'
 
+# The installed scoped observation CLI must fail before reading credentials
+# or opening a listener if the operator's identity/socket inputs are invalid.
+scoped_binary="$bundle/bin/compute-control-panel"
+scoped_env=(env -i PATH="$PATH" LISTEN_ADDR=invalid DATABASE_URL=not-used)
+scoped_identity=(CCP_GPU_NODE_NAME=node CCP_GPU_NODE_UID=node-uid CCP_GPU_NAMESPACE=ns)
+deny_scoped() {
+  local status=0 expected="$1"
+  shift
+  "$@" > "$run_dir/scoped-denied.json" 2> "$run_dir/scoped-denied.log" || status=$?
+  test "$status" -eq 1
+  test ! -s "$run_dir/scoped-denied.json"
+  grep -F 'Scoped Node GPU observation failed' "$run_dir/scoped-denied.log" >/dev/null
+  grep -F "$expected" "$run_dir/scoped-denied.log" >/dev/null
+  if grep -F 'control plane listening' "$run_dir/scoped-denied.log"; then exit 1; fi
+}
+"$scoped_binary" --help | grep -F -- '--observe-node-gpu'
+deny_scoped 'requires fixed identity and clean absolute socket path' \
+  "${scoped_env[@]}" "$scoped_binary" --observe-node-gpu
+deny_scoped 'requires fixed identity and clean absolute socket path' \
+  "${scoped_env[@]}" "${scoped_identity[@]}" CCP_GPU_PODRESOURCES_SOCKET=relative.sock "$scoped_binary" --observe-node-gpu
+deny_scoped 'PodResources endpoint is not a filesystem socket' \
+  "${scoped_env[@]}" "${scoped_identity[@]}" CCP_GPU_PODRESOURCES_SOCKET="$run_dir/missing.sock" "$scoped_binary" --observe-node-gpu
+touch "$run_dir/regular.sock"
+deny_scoped 'PodResources endpoint is not a filesystem socket' \
+  "${scoped_env[@]}" "${scoped_identity[@]}" CCP_GPU_PODRESOURCES_SOCKET="$run_dir/regular.sock" "$scoped_binary" --observe-node-gpu
+ln -s "$run_dir/regular.sock" "$run_dir/link.sock"
+deny_scoped 'PodResources endpoint is not a filesystem socket' \
+  "${scoped_env[@]}" "${scoped_identity[@]}" CCP_GPU_PODRESOURCES_SOCKET="$run_dir/link.sock" "$scoped_binary" --observe-node-gpu
+status=0
+"${scoped_env[@]}" "$scoped_binary" --observe-node-gpu --observe-nvidia > "$run_dir/scoped-denied.json" 2> "$run_dir/scoped-denied.log" || status=$?
+test "$status" -eq 2
+test ! -s "$run_dir/scoped-denied.json"
+grep -F 'unsupported arguments' "$run_dir/scoped-denied.log" >/dev/null
+if grep -F 'control plane listening' "$run_dir/scoped-denied.log"; then exit 1; fi
+printf '%s\n' 'installed_scoped_gpu_denial=PASS missing=denied relative=denied absent_socket=denied regular_file=denied symlink=denied mixed_flags=denied stdout=empty listener=none'
+
 # Live Console is now part of the local install, but requires credentials.
 "$bundle/bin/ccp-console" --help 2>&1 | grep -F 'validate local configuration without listening or contacting Kubernetes'
 status=0
