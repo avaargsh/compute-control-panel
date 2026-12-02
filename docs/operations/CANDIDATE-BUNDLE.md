@@ -2,10 +2,11 @@
 
 This is an **unsigned, non-production candidate**, not a GitHub Release.
 It contains five native Linux binaries, only the numbered SQL migrations from
-the same source revision, the local Console preview guides, and a checksum
-manifest. No experimental Pool candidate SQL, test fixtures, credential files,
-private keys, or source tree
-are included. A build SHA and checksum identify bytes; neither is a signature,
+the same source revision, the local Console preview guides, the optional CCP
+native NVML probe source and build guide, and a checksum manifest. No NVIDIA
+header/library, prebuilt NVML helper, experimental Pool candidate SQL, test
+fixtures, credential files, private keys, or full source tree are included.
+A build SHA and checksum identify bytes; neither is a signature,
 a complete software supply-chain attestation, or proof of production acceptance.
 
 ## Build from the integrated candidate source
@@ -68,9 +69,12 @@ SDK and source checkout are not needed to run the installed preview.
 ## Collect a local NVIDIA observation
 
 On an independently authorized physical GPU host, build the optional native
-helper using the official NVML development files as documented in
-`native/nvml_probe/README.md` at the exact source revision. It is not included
-in this package. Configure trusted clean absolute executable paths and an
+helper from the verified bundle using the official NVML development files as
+documented in the bundled [native probe guide](native/nvml_probe/README.md).
+The CCP source `native/nvml_probe/main.c` is included; the NVIDIA header,
+driver-compatible library and C compiler must be supplied separately by the
+operator. No Go SDK or CCP source checkout is required for the installed
+one-shot command. Configure trusted clean absolute executable paths and an
 independently recorded space-separated set of expected GPU UUIDs (not derived
 from the two collectors). Under a private output directory:
 

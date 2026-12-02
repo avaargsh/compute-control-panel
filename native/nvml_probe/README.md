@@ -1,8 +1,10 @@
 # Native NVML probe (optional, read-only)
 
-This helper is a one-shot raw observation source. Build on a trusted NVIDIA
-development host with the official NVML header and driver-compatible library.
-For example:
+This helper is a one-shot raw observation source. Build from the repository
+root or the verified extracted candidate bundle root on a trusted NVIDIA host
+with a C compiler, official NVML header and driver-compatible library. The
+bundle includes this guide and `main.c`, not NVIDIA development files, a
+prebuilt helper or test fixtures. For example:
 
     cc -std=c11 -Wall -Wextra -I /trusted/nvidia/include \
       native/nvml_probe/main.c -L /trusted/nvidia/lib -lnvidia-ml \
@@ -16,7 +18,7 @@ for the last two fields. Any other error rejects the complete snapshot.
 No capacity, health classification, allocation, release, MIG or signed
 evidence is established. Empty output is not FREE.
 
-CPU test: run bash native/nvml_probe/test_fixture.sh. Its private test header
+Source-checkout-only CPU test: run bash native/nvml_probe/test_fixture.sh. Its private test header
 and fake driver are not NVIDIA's header or library and must never be used
 for physical observations. Before hardware acceptance, compile against the
 official header/library and compare UUID and memory with the existing SMI
@@ -32,7 +34,9 @@ driver, change GPU settings, allocate a device or submit a workload.
 Before running:
 
 - Check out the exact reviewed candidate and record its full Git SHA and
-  whether the working tree is clean. Record the installed Go SDK, driver
+  whether the working tree is clean, or verify the candidate archive's
+  SHA256SUMS and BUILD-INFO.txt as documented in its root README. Record the
+  installed Go SDK (source-checkout test only), driver
   version, official header/library provenance, executable hashes, and GPU
   visibility (including MIG configuration). Record the independently
   verified Kubernetes Node UID if this host belongs to a cluster.
@@ -42,7 +46,8 @@ Before running:
   maintained host inventory. Do not derive it from either collector being
   compared. Restricted visibility or an incomplete inventory is not a PASS.
 
-From the exact checkout root, with the installed SDK matching go.mod:
+For the source-checkout test, from the exact checkout root with the installed
+SDK matching go.mod:
 
 ```bash
 set -euo pipefail

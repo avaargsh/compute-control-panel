@@ -71,6 +71,14 @@ for guide in docs/product/LIVE-CONSOLE-LOCAL-QUICKSTART.md \
   git ls-files --error-unmatch -- "$guide" >/dev/null
   install -D -m 0644 "$guide" "$payload/$guide"
 done
+# The optional native probe must be built on the authorized NVIDIA host
+# against its official header/library. Ship only our reviewed source and
+# guide, never the CPU fake driver, fixture header or a prebuilt driver helper.
+for file in native/nvml_probe/main.c native/nvml_probe/README.md; do
+  test -f "$file" && test ! -L "$file"
+  git ls-files --error-unmatch -- "$file" >/dev/null
+  install -D -m 0644 "$file" "$payload/$file"
+done
 {
   printf 'source_sha=%s\nversion=%s\nbuild_date=%s\nos=%s\narch=%s\n' \
     "$revision" "$version" "$build_date" "$os" "$arch"

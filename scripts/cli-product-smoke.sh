@@ -54,6 +54,13 @@ for guide in docs/product/LIVE-CONSOLE-LOCAL-QUICKSTART.md \
   grep -F "  ./$guide" "$bundle/SHA256SUMS"
 done
 test "$(find "$bundle/docs" -type f | wc -l)" -eq 3
+for file in native/nvml_probe/main.c native/nvml_probe/README.md; do
+  cmp "$file" "$bundle/$file"
+  grep -F "  ./$file" "$bundle/SHA256SUMS"
+done
+test "$(find "$bundle/native" -type f | wc -l)" -eq 2
+test ! -e "$bundle/native/nvml_probe/testdata"
+test ! -e "$bundle/native/nvml_probe/test_fixture.sh"
 grep -F 'docs/product/LIVE-CONSOLE-LOCAL-QUICKSTART.md' "$bundle/README.md"
 grep -F 'For an extracted candidate bundle' "$bundle/docs/product/LIVE-CONSOLE-LOCAL-QUICKSTART.md"
 for migration in migrations/[0-9][0-9][0-9][0-9]_*.sql; do
@@ -85,10 +92,12 @@ done
 printf 'candidate_build_date=PASS source_sha=%s source_commit_epoch=%s build_date=%s binaries=5 epoch_zero_fixture=verified\n' \
   "$revision" "$commit_epoch" "$expected_build_date"
 
-# CPU-only native C driver fixture + fixed-query SMI fixture. Exercise the
-# unpacked control-plane binary; neither helper is included in the archive.
+# Compile the extracted native C source with the repository's CPU-only
+# fixture and exercise the unpacked control-plane binary. Neither test
+# helper nor fake driver/header is included in the archive.
 cc -std=c11 -Wall -Wextra -Werror -I native/nvml_probe/testdata \
-  native/nvml_probe/main.c native/nvml_probe/testdata/fake_nvml.c -o "$run_dir/nvml-fixture"
+  "$bundle/native/nvml_probe/main.c" native/nvml_probe/testdata/fake_nvml.c -o "$run_dir/nvml-fixture"
+printf '%s\n' 'candidate_native_probe_source=PASS source=archive compiled=cpu_fixture vendor_driver=false fixture_packaged=false'
 cat > "$run_dir/smi-fixture" <<'EOF'
 #!/bin/sh
 set -eu
