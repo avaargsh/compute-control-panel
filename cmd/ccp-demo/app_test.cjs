@@ -88,6 +88,7 @@ async function preview(items) {
   gpus.click();
   return { get, selectDashboard: () => dashboardNav.click(), selectClusters: () => clusters.click(), selectGPUs: () => gpus.click(),
     click: (label) => clickViewButton(get("view"), label),
+    emptyAction: name => findViewButton(get("view"), name, "record-empty-" + name),
     bottomAction: direction => findViewButton(get("view"), direction, "record-bottom-" + direction),
     groupAction: name => findViewButton(get("view"), "查看明细", "gpu-group-" + (name === null ? "!invalid" : encodeURIComponent(name))),
     replaceItems: async (next) => { items = next; await get("refresh").click(); },
@@ -334,7 +335,7 @@ test("large node lists paginate and filter the raw details without changing auth
   assert.equal(visible().length, 0);
   assert.ok(ui.view().includes("没有符合筛选条件的记录"));
   assert.equal(ui.get("record-count").textContent, "匹配 0 / 120");
-  ui.get("record-reset").click();
+  ui.emptyAction("reset").click();
   assert.equal(visible().length, 50);
   assert.equal(ui.get("record-query").value, "");
   assert.equal(ui.get("record-status").value, "ALL");
@@ -342,6 +343,43 @@ test("large node lists paginate and filter the raw details without changing auth
   statusFilter(ui, "DEGRADED");
   assert.equal(visible().length, 30);
   assert.equal(ui.readCount(), 1, "filtering and pagination are local only");
+});
+
+test("empty filter results restore all records locally and stale reset cannot widen a new snapshot", async () => {
+  const items = [quantity("4", "3", "nvidia.com/gpu"), quantity("8", "6", "example.com/slice")];
+  const ui = await preview(items);
+  resourceFilter(ui, "nvidia.com/gpu");
+  statusFilter(ui, "AVAILABLE");
+  query(ui, "not-found");
+  assert.equal(ui.get("record-count").textContent, "匹配 0 / 2");
+  const stale = ui.emptyAction("reset");
+  stale.click();
+  assert.equal(ui.get("record-count").textContent, "匹配 2 / 2 · 显示 1–2");
+  assert.deepEqual([ui.get("record-resource").value, ui.get("record-status").value, ui.get("record-query").value], ["", "ALL", ""]);
+  assert.equal(ui.readCount(), 1);
+  await ui.replaceItems(items.slice(1));
+  query(ui, "no-match");
+  stale.click();
+  assert.equal(ui.get("record-count").textContent, "匹配 0 / 1");
+  assert.equal(ui.readCount(), 2);
+});
+
+test("verified empty snapshots explain absent reports without clearing filters or claiming zero devices", async () => {
+  const ui = await preview([]);
+  assert.ok(ui.dashboard.includes("本次快照没有节点上报"));
+  assert.ok(ui.view().includes("本次快照没有 GPU 资源上报"));
+  assert.ok(ui.view().some(value => value.includes("未上报不代表物理 GPU 为零")));
+  assert.equal(ui.get("record-count").textContent, "匹配 0 / 0");
+  assert.ok(!ui.view().includes("清除筛选"));
+  await ui.emptyAction("refresh").click();
+  assert.equal(ui.readCount(), 2);
+  ui.selectClusters();
+  assert.ok(ui.view().includes("本次快照没有节点上报"));
+  const stale = ui.emptyAction("refresh");
+  await ui.replaceItems([nodeRecord("new-node")]);
+  stale.click();
+  assert.equal(ui.get("record-count").textContent, "匹配 1 / 1 · 显示 1–1");
+  assert.equal(ui.readCount(), 3);
 });
 
 test("GPU bottom pagination follows exact filters and rejects an action from a replaced snapshot", async () => {

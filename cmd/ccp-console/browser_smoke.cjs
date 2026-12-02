@@ -206,6 +206,14 @@ async function main() {
       assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 1 / 2 · 显示 1–1");
       await evaluate(byID("record-reset") + ".click()");
       assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 2 / 2 · 显示 1–2");
+      await evaluate(byID("record-query") + '.value="no-such-resource";' +
+        byID("record-query") + '.dispatchEvent(new Event("input", {bubbles:true}))');
+      assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 0 / 2");
+      assert.equal(await evaluate(byID("record-empty-reset") + ".getBoundingClientRect().height >= 44"), true);
+      await evaluate(byID("record-empty-reset") + ".click()");
+      assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 2 / 2 · 显示 1–2");
+      assert.equal(await evaluate("document.activeElement.id"), "record-table-GPU-资源记录");
+      console.log("installed_demo_empty_reset=PASS local_filter=verified focus=verified mobile=verified");
       assert.equal(await evaluate('document.querySelector(".demo-banner").innerText.includes("模拟数据 · 非真实 GPU 监控")'), true);
       assert.equal(await evaluate("localStorage.length + sessionStorage.length"), 0);
       assert.equal(await evaluate("location.href"), origin + "/");
@@ -469,7 +477,13 @@ async function main() {
     await evaluate(byID("record-status") + '.value="AVAILABLE";' + byID("record-status") + '.dispatchEvent(new Event("change", {bubbles:true}))');
     assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 0 / 3");
     assert.ok((await view()).includes("没有符合筛选条件的记录"));
-    await evaluate(byID("record-reset") + ".click()");
+    assert.equal(await evaluate(byID("record-empty-refresh") + " === null"), true);
+    await evaluate(byID("record-empty-reset") + ".focus();renderTimed(true)");
+    assert.equal(await evaluate("document.activeElement.id"), "record-empty-reset");
+    await evaluate(byID("record-empty-reset") + ".click()");
+    assert.equal(await evaluate("document.activeElement.id"), "record-table-GPU-资源记录");
+    assert.equal(await evaluate(byID("record-query") + ".value"), "");
+    assert.equal(await evaluate(byID("record-status") + ".value"), "ALL");
     assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 3 / 3 · 显示 1–3");
     assert.equal(await evaluate(byID("record-resource") + ".value"), "");
     assert.equal((await evidence("#view .panel:last-of-type tbody tr")).length, 3);
@@ -635,6 +649,24 @@ async function main() {
     assert.equal(await evaluate(byID("record-resource-field") + ".hidden"), true);
     assert.equal(await evaluate(byID("record-filter") + ".hidden"), true);
     assert.ok((await view()).includes("没有模拟数据回退"), "missing no-fallback warning");
+    await evaluate(byID("live-recovery-action") + ".click()");
+    await until(async () => (await connection()) === "Live 数据已验证" &&
+      (await evaluate(byID("record-count") + ".textContent")) === "匹配 0 / 0", "verified empty inventory after upstream recovery");
+    assert.ok((await view()).includes("本次快照没有 GPU 资源上报"));
+    assert.ok((await view()).includes("未上报不代表物理 GPU 为零"));
+    assert.equal(await evaluate(byID("record-empty-reset") + " === null"), true);
+    assert.equal(await evaluate(byID("record-empty-refresh") + ".getBoundingClientRect().height >= 44"), true);
+    await evaluate('document.querySelector(\'[data-page="dashboard"]\').click()');
+    assert.ok((await view()).includes("本次快照没有节点上报"));
+    await evaluate('document.querySelector(\'[data-page="clusters"]\').click()');
+    assert.ok((await view()).includes("本次快照没有节点上报"));
+    await evaluate('document.querySelector(\'[data-page="gpus"]\').click()');
+    await evaluate(byID("record-empty-refresh") + ".click()");
+    await until(async () => (await connection()) === "Live 数据已验证" &&
+      (await evaluate(byID("record-count") + ".textContent")) === "匹配 3 / 3 · 显示 1–3", "empty-state retry reads new evidence");
+    assert.equal(await evaluate(byID("record-empty-refresh") + " === null"), true);
+    assert.ok((await view()).includes("uid-live"));
+    console.log("live_console_empty_recovery=PASS filtered=verified empty=verified retry=verified");
     await evaluate(byID("logout") + ".click()");
     await until(async () => (await connection()) === "已退出登录", "logout");
     assert.equal(await evaluate(byID("connection") + '.classList.contains("waiting") && !' + byID("connection") + '.classList.contains("error")'), true);

@@ -122,6 +122,11 @@ tbody tr:hover { background: #fafdfd; }
 .pill.UNKNOWN { color: #67738c; background: #edf0f6; }
 .note { border: 1px solid #d9e5f1; color: #526982; background: #f2f7fd; padding: 14px 18px; border-radius: 9px; font-size: 11px; line-height: 1.8; margin-bottom: 18px; }
 .empty-state { text-align: center; color: #7b8b9c; border: 1px dashed #d0dae5; padding: 65px 20px; border-radius: 10px; background: #fff; font-size: 13px; }
+.record-empty { border: 0; border-top: 1px solid #e3e9f0; padding: 30px 20px; }
+.record-empty-title { font-weight: 700; color: #344862; margin: 0 0 8px; }
+.record-empty-hint { max-width: 52ch; margin: 0 auto 16px; color: #526982; line-height: 1.6; }
+.record-empty button { min-height: 44px; }
+.record-empty button:disabled { opacity: .5; cursor: not-allowed; }
 .recovery-panel { background: #fff; border: 1px solid #d7e1ec; border-radius: 12px; padding: 24px; }
 .recovery-panel h2 { margin: 0 0 9px; font-size: 18px; line-height: 1.4; }
 .recovery-panel p { max-width: 68ch; margin: 0 0 12px; font-size: 13px; line-height: 1.65; overflow-wrap: anywhere; }

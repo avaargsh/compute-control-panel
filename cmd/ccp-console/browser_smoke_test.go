@@ -40,13 +40,17 @@ func TestLiveConsoleChromium(t *testing.T) {
 			return
 		}
 		call := calls.Add(1)
-		if call > 3 {
+		if call == 4 || call > 6 {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		liveNode := `{"metadata":{"name":"browser-live-node","uid":"uid-live","resourceVersion":"42"},"status":{"conditions":[{"type":"Ready","status":"True"}],"capacity":{"nvidia.com/gpu":"4","nvidia.com/mig-1g.10gb":"8","huawei.com/Ascend910":"2"},"allocatable":{"nvidia.com/gpu":"3","nvidia.com/mig-1g.10gb":"6","huawei.com/Ascend910":"1"}}}`
 		nodes := []string{liveNode}
+		if call == 5 {
+			// A verified empty Node list is not an upstream failure.
+			nodes = nil
+		}
 		if call == 2 {
 			// Insert 50 earlier records; the original GPU moves to page two.
 			nodes = make([]string, 0, 51)
@@ -108,8 +112,12 @@ func TestLiveConsoleChromium(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Chromium UI test failed: %v\n%s", err, output)
 	}
-	if !strings.Contains(string(output), "live_console_chromium=PASS upstream=fixture physical_gpu=false") || calls.Load() < 4 {
+	if !strings.Contains(string(output), "live_console_chromium=PASS upstream=fixture physical_gpu=false") || calls.Load() < 6 {
 		t.Fatalf("missing browser or source acceptance evidence: calls=%d output=%s", calls.Load(), output)
 	}
+	if !strings.Contains(string(output), "live_console_empty_recovery=PASS filtered=verified empty=verified retry=verified") {
+		t.Fatalf("missing empty-result recovery evidence: %s", output)
+	}
+	t.Log("live_console_empty_recovery=PASS filtered=verified empty=verified retry=verified")
 	t.Log("live_console_chromium=PASS upstream=fixture physical_gpu=false")
 }

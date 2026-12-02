@@ -163,7 +163,7 @@ function metric(title, value, hint) {
   return card;
 }
 
-function panel(title, subtitle, labels, rows, emptyText = "没有可显示的观察记录", compact = false) {
+function panel(title, subtitle, labels, rows, emptyContent = "没有可显示的观察记录", compact = false) {
   const box = node("section", compact ? "panel panel-compact" : "panel");
   const header = node("div", "panel-head");
   header.append(node("h2", "", title));
@@ -218,7 +218,7 @@ function panel(title, subtitle, labels, rows, emptyText = "没有可显示的观
   table.append(tbody);
   wrap.append(table);
   box.append(wrap);
-  if (rows.length === 0) box.append(node("div", "empty-state", emptyText));
+  if (rows.length === 0) box.append(emptyContent instanceof Node ? emptyContent : node("div", "empty-state", emptyContent));
   return box;
 }
 
@@ -411,9 +411,45 @@ function recordPage(items, now) {
   $("record-next").disabled = !hasNext;
   return {
     items: matched.slice(start, end),
-    count, hasPrevious, hasNext,
-    emptyText: matched.length === 0 && items.length > 0 ? "没有符合筛选条件的记录" : "没有可显示的观察记录",
+    count, hasPrevious, hasNext, hasRecords: items.length > 0,
   };
+}
+
+// Empty results are distinct from a failed read or from a physical absence.
+// Actions operate only on the verified snapshot that rendered the panel.
+function recordEmptyState(hasRecords, kind, title) {
+  const snapshot = state.items;
+  const viewPage = state.page;
+  const empty = node("div", "empty-state record-empty");
+  const label = hasRecords ? "没有符合筛选条件的记录" :
+    kind === "gpu" ? "本次快照没有 GPU 资源上报" : "本次快照没有节点上报";
+  const hint = hasRecords ? "当前快照有其他记录；清除筛选即可查看全部明细。" :
+    kind === "gpu" ? "未上报不代表物理 GPU 为零。核对节点资源上报与资源名称配置后重新读取。" :
+      "当前读取成功，但没有节点观察。核对授权项目及数据源配置后重新读取。";
+  empty.append(node("p", "record-empty-title", label));
+  empty.append(node("p", "record-empty-hint", hint));
+  const action = node("button", "refresh-btn", hasRecords ? "清除筛选" : "重新读取");
+  action.type = "button";
+  action.id = hasRecords ? "record-empty-reset" : "record-empty-refresh";
+  action.addEventListener("click", async () => {
+    if (!state.loaded || state.failed || action.disabled || action.isConnected === false ||
+        state.page !== viewPage || state.items !== snapshot || document.visibilityState === "hidden") return;
+    if (hasRecords) {
+      changeRecordFilter(filter => Object.assign(filter, newRecordFilter()));
+      const region = $("record-table-" + title.replace(/\s+/g, "-"));
+      region?.focus({ preventScroll: true });
+      region?.scrollIntoView?.({ block: "start" });
+      return;
+    }
+    if ($("refresh").disabled) return;
+    action.disabled = true;
+    await refresh();
+    if (state.page === viewPage && document.visibilityState !== "hidden" && document.activeElement === document.body) {
+      ($("record-empty-refresh") ?? $("live-recovery-action") ?? $("refresh"))?.focus();
+    }
+  });
+  empty.append(action);
+  return empty;
 }
 
 // Keep the same filter and page as the toolbar; the bottom controls are
@@ -771,7 +807,7 @@ function renderDashboard(root, now) {
   renderReportedGroups(root, groups, now);
   const source = liveMode ? "观察来源：Kubernetes Node.status" : "观察来源：synthetic/demo";
   const preview = nodes.length > recordPageSize ? " · 显示前 " + recordPageSize + " / " + nodes.length + " 条，完整明细见 Clusters" : "";
-  root.append(panel("节点状态", source + preview, nodeRecordLabels, nodeRows(nodes.slice(0, recordPageSize), now), undefined, true));
+  root.append(panel("节点状态", source + preview, nodeRecordLabels, nodeRows(nodes.slice(0, recordPageSize), now), nodes.length ? undefined : recordEmptyState(false, "node", "节点状态"), true));
   root.append(note("注意：节点的 allocatable 是 Kubernetes 声明的可分配资源总量，不代表当前空闲 GPU；GPU 物理 UID、占用和释放状态需要独立证据。"));
 }
 
@@ -789,7 +825,7 @@ function renderClusters(root, now) {
     if (matching.length === 1 && page.items.includes(matching[0])) root.append(renderNodeDetail(matching[0], now));
     else state.selectedNode = null;
   }
-  const table = panel("集群节点", "只读 · 筛选仅影响明细", nodeRecordLabels, nodeRows(page.items, now), page.emptyText, true);
+  const table = panel("集群节点", "只读 · 筛选仅影响明细", nodeRecordLabels, nodeRows(page.items, now), page.items.length ? undefined : recordEmptyState(page.hasRecords, "node", "集群节点"), true);
   appendRecordPageFooter(table, page, "集群节点");
   root.append(table);
   root.append(note("源数据缺失、过期或状态不明确时，界面会展示 UNKNOWN/STALE；不将未知状态默认渲染为正常。"));
@@ -821,7 +857,7 @@ function renderGPUs(root, now) {
     diagnosticCell(item, now),
     observationWindow(item),
   ]);
-  const table = panel("GPU 资源记录", "原始上报含过期记录 · 不是设备清单或使用率", ["资源名", "节点", "身份与来源", "容量", "Allocatable", "状态", "诊断", "观察窗口"], rows, page.emptyText, true);
+  const table = panel("GPU 资源记录", "原始上报含过期记录 · 不是设备清单或使用率", ["资源名", "节点", "身份与来源", "容量", "Allocatable", "状态", "诊断", "观察窗口"], rows, page.items.length ? undefined : recordEmptyState(page.hasRecords, "gpu", "GPU 资源记录"), true);
   appendRecordPageFooter(table, page, "GPU 资源记录");
   root.append(table);
   root.append(note("该视图不包含 PCIe 拓扑、HBM、GPU 使用率、物理设备 UID 或 GPU RELEASED。引入真实 DRA/HAMi 证据前，不得用于成本 FINAL。"));
@@ -918,7 +954,7 @@ function renderTimed(preserveViewport = false) {
   const samePage = renderedPage === state.page;
   const sameSnapshot = renderedItems === state.items;
   const viewFocus = typeof activeID === "string" &&
-    (/^(node-record-|gpu-report-|gpu-group-|record-table-|record-bottom-)/.test(activeID) ||
+    (/^(node-record-|gpu-report-|gpu-group-|record-table-|record-bottom-|record-empty-)/.test(activeID) ||
       ["node-detail-close", "gpu-detail-close", "gpu-owner-link", "node-attention-action"].includes(activeID));
   // Only passive, same-snapshot repaints retain table scroll. Explicit
   // filters/page switches and new/denied snapshots must not inherit positions
