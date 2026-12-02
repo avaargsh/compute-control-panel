@@ -270,11 +270,14 @@ func nodeCondition(n node) (observation.Condition, string) {
 		seenReady = true
 		ready = item.Status
 	}
-	if n.Spec.Unschedulable {
-		return observation.ConditionDegraded, "NODE_UNSCHEDULABLE"
-	}
 	switch ready {
 	case "True":
+		// Cordon is a scheduling restriction, not a substitute for Node health.
+		// Only degrade an otherwise Ready node; preserve a false, unknown or
+		// missing Ready diagnosis even when the operator has cordoned the node.
+		if n.Spec.Unschedulable {
+			return observation.ConditionDegraded, "NODE_UNSCHEDULABLE"
+		}
 		return observation.ConditionAvailable, ""
 	case "False":
 		return observation.ConditionUnavailable, "NODE_NOT_READY"

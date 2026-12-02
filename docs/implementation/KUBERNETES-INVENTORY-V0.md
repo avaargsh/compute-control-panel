@@ -61,6 +61,8 @@ For Node `worker-1` reporting `nvidia.com/gpu=4` capacity and `3` allocatable, t
 1. `Node:worker-1`, with the **Node UID**, Kubernetes resourceVersion, Ready/Unschedulable condition and source timestamp.
 2. `NodeGPUResource:worker-1/nvidia.com/gpu`, with `reported_quantity: {"resource_name": "nvidia.com/gpu", "capacity": "4", "allocatable": "3"}`, no physical GPU UID and `UNKNOWN / NODE_ALLOCATABLE_NOT_FREE_CAPACITY`.
 
+A cordoned (unschedulable) Node with Ready=True is reported as DEGRADED / NODE_UNSCHEDULABLE. Ready=False remains UNAVAILABLE / NODE_NOT_READY, and unknown, missing or conflicting Ready evidence remains UNKNOWN with its diagnostic reason even if the Node is cordoned. A terminating Node remains UNAVAILABLE / NODE_TERMINATING. Cordon is a scheduling restriction, not proof of Node health; raw GPU counts remain UNKNOWN for physical availability.
+
 The example is not a claim that three GPU cards are free. Kubernetes `status.allocatable` is a node-advertised allocatable **total**, not a live reservation ledger or physical device identity.
 
 Device plugins for other vendors may report different extended resource names, such as an Ascend resource. These names must be explicitly configured and verified against the installed plugin; their presence does not mean CCP's inference integration for that vendor is supported.

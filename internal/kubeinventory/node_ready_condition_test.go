@@ -38,3 +38,44 @@ func TestNodeInventoryRejectsAmbiguousReadyConditions(t *testing.T) {
 		})
 	}
 }
+
+func TestCordonedNodePreservesHealthDiagnosis(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		conditions string
+		deletion   string
+		want       observation.Status
+		reason     string
+	}{
+		{"Ready", `[{"type":"Ready","status":"True"}]`, "", observation.StatusDegraded, "NODE_UNSCHEDULABLE"},
+		{"NotReady", `[{"type":"Ready","status":"False"}]`, "", observation.StatusUnavailable, "NODE_NOT_READY"},
+		{"Unknown", `[{"type":"Ready","status":"Unknown"}]`, "", observation.StatusUnknown, "NODE_READY_UNKNOWN"},
+		{"missing", `[]`, "", observation.StatusUnknown, "NODE_READY_MISSING"},
+		{"invalid", `[{"type":"Ready","status":"Invalid"}]`, "", observation.StatusUnknown, "NODE_READY_MISSING"},
+		{"conflict", `[{"type":"Ready","status":"True"},{"type":"Ready","status":"False"}]`, "", observation.StatusUnknown, "READY_CONDITION_CONFLICT"},
+		{"terminating", `[{"type":"Ready","status":"True"}]`, `,"deletionTimestamp":"2026-11-21T07:59:00Z"`, observation.StatusUnavailable, "NODE_TERMINATING"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reader, _ := fixtureReader(t, func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprintf(w, `{"metadata":{"resourceVersion":"3"},"items":[{"metadata":{"name":"worker-a","uid":"u1","resourceVersion":"3"%s},"spec":{"unschedulable":true},"status":{"conditions":%s,"capacity":{"nvidia.com/gpu":"4"},"allocatable":{"nvidia.com/gpu":"3"}}}]}`, tc.deletion, tc.conditions)
+			})
+			snapshot, err := reader.ListObservations(context.Background(), "tenant-a", []string{"project-a"})
+			if err != nil || len(snapshot.Items) != 2 {
+				t.Fatalf("expected Node and GPU report: items=%d err=%v", len(snapshot.Items), err)
+			}
+			record := snapshot.Items[0]
+			view, err := observation.Project(record, record.ObservedAt)
+			if err != nil || view.Status != tc.want || view.ReasonCode != tc.reason || view.Resource.UID != "u1" {
+				t.Fatalf("unexpected cordoned Node health: %+v err=%v, want %s/%s", view, err, tc.want, tc.reason)
+			}
+			gpu := snapshot.Items[1]
+			device, err := observation.Project(gpu, gpu.ObservedAt)
+			if err != nil || device.Status != observation.StatusUnknown ||
+				device.ReasonCode != "NODE_ALLOCATABLE_NOT_FREE_CAPACITY" || device.Quantity == nil ||
+				device.Quantity.Capacity != "4" || device.Quantity.Allocatable != "3" ||
+				device.Resource.NodeUID != "u1" || device.Resource.UID != "" {
+				t.Fatalf("node status must not change raw GPU quantity or imply device availability: %+v err=%v", device, err)
+			}
+		})
+	}
+}
