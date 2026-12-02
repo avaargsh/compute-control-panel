@@ -1,6 +1,6 @@
 # CCP v0.1 Demo Console — localhost-only product preview
 
-**Status:** synthetic developer preview available on `main`. Not a production Console, not an authenticated browser session, not real Kubernetes device discovery, and not a replacement for the planned React/Vite web application.
+**Status:** synthetic developer preview. The exact resource-type filter and linked diagnostics described below require an integrated candidate bundle or checkout containing those changes; a `main` checkout may differ. Not a production Console, not an authenticated browser session, not real Kubernetes device discovery, and not a replacement for the planned React/Vite web application.
 
 ## Try the first three screens
 
@@ -75,7 +75,7 @@ The first UI should explain **why** a resource is UNKNOWN rather than claim that
 
 ## Troubleshooting
 
-These checks are for the synthetic process started by `go run ./cmd/ccp-demo -addr 127.0.0.1:8081` or the extracted `bin/ccp-demo`. They do not start kind, PostgreSQL, or a live Console. Kind inventory remains the separate disposable script in [KUBEINVENTORY-KIND-L2.md](../testing/KUBEINVENTORY-KIND-L2.md); that path was not re-run for this section.
+These checks are for the synthetic process started by `go run ./cmd/ccp-demo -addr 127.0.0.1:8081` or the extracted `bin/ccp-demo`. They do not start kind, PostgreSQL, or a live Console. For the separate Kind inventory procedure, see the [repository's Kind guide](https://github.com/avaargsh/compute-control-panel/blob/f69714346419ba73cd375514876956527bb4d37d/docs/testing/KUBEINVENTORY-KIND-L2.md). It is not included in the bundle and is not part of the Demo quickstart.
 
 The process logs `CCP Demo stopped` and exits non-zero when startup fails. The `error` value is one of:
 

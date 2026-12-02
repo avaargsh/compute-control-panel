@@ -55,7 +55,9 @@ No database or cluster is needed for the synthetic Demo:
 bin/ccp-demo -addr 127.0.0.1:8081
 ```
 
-Open http://127.0.0.1:8081 on the same machine. The control-plane binary
+Open http://127.0.0.1:8081 on the same machine. For a first diagnostic task, follow the bundled [Demo quickstart](docs/product/DEMO-CONSOLE-QUICKSTART.md): filter by `huawei.com/Ascend910`, open a GPU resource report, then select **查看所属节点** to inspect its owning Node. The observations in this preview are synthetic.
+
+The control-plane binary
 without arguments serves only health and metadata; it does not mount the
 Compute Pool API. The Live Console is an independent opt-in local HTTPS
 preview and needs administrator-provisioned bcrypt/TLS and scoped read-only
