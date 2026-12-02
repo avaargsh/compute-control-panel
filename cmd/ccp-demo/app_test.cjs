@@ -687,8 +687,16 @@ async function transitions({ observedIn = 0, includeGPU = false } = {}) {
   clusters.dataset = { page: "clusters" };
   const gpus = create("button");
   gpus.dataset = { page: "gpus" };
+  let clockJump = null;
   class Clock extends Date {
-    static now() { return now; }
+    static now() {
+      const value = now;
+      if (clockJump && --clockJump.reads === 0) {
+        now += clockJump.ms;
+        clockJump = null;
+      }
+      return value;
+    }
   }
 
   await vm.runInNewContext(app, {
@@ -744,6 +752,7 @@ async function transitions({ observedIn = 0, includeGPU = false } = {}) {
     replaceGPUCount: (value) => { gpuCount = value; },
     readCount: () => reads,
     timers: () => timers.size,
+    jumpAfterClockReads: (reads, ms) => { clockJump = { reads, ms }; },
     advance: (ms, run = true) => {
       now += ms;
       if (!run) return;
@@ -801,6 +810,52 @@ test("closing a Node detail returns keyboard focus to its visible trigger", asyn
   assert.equal(ui.active(), ui.get("node-detail-close"));
   ui.click("关闭详情");
   assert.equal(ui.active(), ui.find(element => element.textContent === "fixture-node" && typeof element.click === "function"));
+});
+
+test("a single render uses one time for Node metrics, filters, detail and status at the expiry boundary", async () => {
+  const ui = await transitions({ includeGPU: true });
+  ui.click("fixture-node");
+  statusFilter(ui, "AVAILABLE");
+  ui.advance(999, false);
+  // First paint starts while current; the clock crosses expiry between reads.
+  ui.jumpAfterClockReads(2, 1);
+  ui.resume();
+  assert.equal(metric(ui.view(), "节点总量"), "1");
+  assert.equal(metric(ui.view(), "Ready 节点"), "1");
+  assert.equal(metric(ui.view(), "需关注 / 不可用"), "0");
+  assert.equal(ui.get("record-count").textContent, "匹配 1 / 1 · 显示 1–1");
+  assert.ok(ui.view().includes("节点观测详情") && ui.view().includes("观察有效"));
+  assert.ok(ui.view().includes("来源报告节点 Ready；不证明 GPU 可用。"));
+  assert.ok(!ui.view().includes("观察过期"));
+  assert.equal(ui.timers(), 1);
+  ui.advance(1);
+  assert.equal(metric(ui.view(), "Ready 节点"), "0");
+  assert.equal(metric(ui.view(), "需关注 / 不可用"), "1");
+  assert.equal(ui.get("record-count").textContent, "匹配 0 / 1");
+  assert.ok(!ui.view().includes("节点观测详情"));
+  assert.equal(ui.readCount(), 1);
+});
+
+test("GPU totals, filtered rows and diagnostic detail use the same clock and immediately repaint if it crosses expiry", async () => {
+  const ui = await transitions({ includeGPU: true });
+  ui.showGPUs();
+  ui.click("example.com/gpu");
+  statusFilter(ui, "UNKNOWN");
+  ui.advance(999, false);
+  ui.jumpAfterClockReads(1, 1);
+  ui.resume();
+  assert.equal(metric(ui.view(), "Node 上报 Capacity"), "4");
+  assert.equal(metric(ui.view(), "Node 上报 Allocatable"), "3");
+  assert.equal(ui.get("record-count").textContent, "匹配 1 / 1 · 显示 1–1");
+  assert.ok(ui.view().includes("GPU 资源上报详情"));
+  assert.ok(ui.view().includes("仅上报资源总量；不能确认空闲或物理设备状态。"));
+  assert.equal(ui.timers(), 1, "expired during paint schedules immediate repaint");
+  ui.advance(0);
+  assert.equal(metric(ui.view(), "Node 上报 Capacity"), "观察过期");
+  assert.equal(metric(ui.view(), "Node 上报 Allocatable"), "观察过期");
+  assert.equal(ui.get("record-count").textContent, "匹配 0 / 1");
+  assert.ok(!ui.view().includes("GPU 资源上报详情"));
+  assert.equal(ui.readCount(), 1);
 });
 
 test("healthy observation becomes stale at its expiry without an HTTP request", async () => {

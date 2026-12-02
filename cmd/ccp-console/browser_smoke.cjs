@@ -143,6 +143,33 @@ async function main() {
     assert.equal(nodes[0]["Node UID"], "uid-live");
     assertProvenance(nodes[0]);
     assert.ok((await view()).includes("来源报告节点 Ready；不证明 GPU 可用。"));
+    // Force the real browser's presentation clock across the fixture's
+    // observation expiry during one synchronous repaint, then restore it.
+    const expiry = Date.parse(nodes[0]["有效截止（原始时间）"]);
+    const expiryFrame = await evaluate(`(() => {
+      const original = Date.now;
+      let reads = 0;
+      const frame = () => ({
+        metrics: Array.from(document.querySelectorAll("#view .metric-value"), e => e.textContent),
+        status: document.querySelector("#view tbody .pill").textContent,
+        diagnostic: document.querySelector("#view tbody .diagnostic-text").textContent,
+      });
+      try {
+        Date.now = () => ++reads <= 2 ? ${expiry - 1} : ${expiry};
+        renderTimed(true);
+        const before = frame();
+        Date.now = () => ${expiry};
+        renderTimed(true);
+        return {before, after: frame()};
+      } finally {
+        Date.now = original;
+        renderTimed(true);
+      }
+    })()`);
+    assert.deepEqual(expiryFrame, {
+      before: {metrics: ["1", "1", "0"], status: "正常", diagnostic: "来源报告节点 Ready；不证明 GPU 可用。"},
+      after: {metrics: ["1", "0", "1"], status: "观察过期", diagnostic: "观察已过期；刷新以获取最新状态。"},
+    }, "one clock instant for metrics, status and diagnosis");
     const nodeTrigger = await evaluate('document.querySelector("#view .node-detail-link").id');
     assert.ok(nodeTrigger.startsWith("node-record-"));
     await evaluate(byID(nodeTrigger) + ".click()");
@@ -169,6 +196,30 @@ async function main() {
       assertProvenance(fields);
     }
     assert.ok((await view()).includes("仅上报资源总量；不能确认空闲或物理设备状态。"));
+    const gpuExpiryFrame = await evaluate(`(() => {
+      const original = Date.now;
+      let reads = 0;
+      const frame = () => ({
+        totals: Array.from(document.querySelectorAll("#view .panel:first-of-type tbody tr"), row =>
+          [row.cells[2].lastElementChild.textContent, row.cells[3].lastElementChild.textContent]),
+        statuses: Array.from(document.querySelectorAll("#view .panel:last-of-type tbody .pill"), e => e.textContent),
+      });
+      try {
+        Date.now = () => ++reads <= 2 ? ${expiry - 1} : ${expiry};
+        renderTimed(true);
+        const before = frame();
+        Date.now = () => ${expiry};
+        renderTimed(true);
+        return {before, after: frame()};
+      } finally {
+        Date.now = original;
+        renderTimed(true);
+      }
+    })()`);
+    assert.deepEqual(gpuExpiryFrame, {
+      before: {totals: [["2","1"], ["4","3"], ["8","6"]], statuses: ["未验证", "未验证", "未验证"]},
+      after: {totals: Array(3).fill(["观察过期","观察过期"]), statuses: Array(3).fill("观察过期")},
+    }, "resource totals and raw row freshness agree across the boundary");
     assert.equal(await evaluate('getComputedStyle(document.getElementById("record-filter")).display === "none"'), false);
     await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
     await until(() => evaluate("innerWidth === 390"), "narrow GPU viewport");

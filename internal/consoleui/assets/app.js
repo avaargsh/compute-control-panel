@@ -80,16 +80,16 @@ function observationFreshness(item, now) {
   return "CURRENT";
 }
 
-function effectiveStatus(item) {
-  const freshness = observationFreshness(item, Date.now());
+function effectiveStatus(item, now) {
+  const freshness = observationFreshness(item, now);
   if (freshness !== "CURRENT") return freshness;
   // A Node-reported resource counter never proves physical availability.
   if (item.resource?.kind === "NodeGPUResource") return "UNKNOWN";
   return item.status;
 }
 
-function pill(item) {
-  const status = effectiveStatus(item);
+function pill(item, now) {
+  const status = effectiveStatus(item, now);
   return node("span", "pill " + status, statusNames[status]);
 }
 
@@ -132,8 +132,8 @@ function observationWindow(item) {
   return box;
 }
 
-function diagnosticText(item) {
-  const freshness = observationFreshness(item, Date.now());
+function diagnosticText(item, now) {
+  const freshness = observationFreshness(item, now);
   // Local expiry is a presentation-time conclusion, not a new source fact.
   if (freshness === "STALE") return reasonMessages.OBSERVATION_EXPIRED;
   if (freshness !== "CURRENT") return "观察时间未验证；检查时钟与来源。";
@@ -147,9 +147,9 @@ function diagnosticText(item) {
   return "缺少诊断码；请检查源记录。";
 }
 
-function diagnosticCell(item) {
+function diagnosticCell(item, now) {
   const box = node("div", "diagnostic-stack");
-  box.append(node("div", "diagnostic-text", diagnosticText(item)));
+  box.append(node("div", "diagnostic-text", diagnosticText(item, now)));
   box.append(evidenceField("源诊断码", item.reason_code));
   return box;
 }
@@ -356,10 +356,10 @@ function syncRecordControls() {
   if (state.failed || !filter) $("record-count").textContent = "";
 }
 
-function recordMatches(item, filter) {
+function recordMatches(item, filter, now) {
   if (filter.resourceName !== "" &&
       (item.resource?.kind !== "NodeGPUResource" || reportedResourceName(item) !== filter.resourceName)) return false;
-  const status = effectiveStatus(item);
+  const status = effectiveStatus(item, now);
   if (filter.status === "ATTENTION" && status === "AVAILABLE") return false;
   if (filter.status !== "ALL" && filter.status !== "ATTENTION" && status !== filter.status) return false;
   const query = filter.query.trim().toLowerCase();
@@ -374,9 +374,9 @@ function recordMatches(item, filter) {
   return fields.some(value => typeof value === "string" && value.toLowerCase().includes(query));
 }
 
-function recordPage(items) {
+function recordPage(items, now) {
   const filter = activeRecordFilter();
-  const matched = items.filter(item => recordMatches(item, filter));
+  const matched = items.filter(item => recordMatches(item, filter, now));
   const lastPage = Math.max(0, Math.ceil(matched.length / recordPageSize) - 1);
   filter.page = Math.max(0, Math.min(lastPage, filter.page));
   const start = filter.page * recordPageSize;
@@ -517,7 +517,8 @@ function replaceObservationItems(items) {
     return;
   }
   const filter = activeRecordFilter();
-  const index = selected ? records.filter(item => recordMatches(item, filter)).indexOf(selected) : -1;
+  const now = Date.now();
+  const index = selected ? records.filter(item => recordMatches(item, filter, now)).indexOf(selected) : -1;
   if (index < 0) resetDetails();
   else filter.page = Math.floor(index / recordPageSize);
 }
@@ -552,7 +553,7 @@ function gpuReportName(item) {
   return button;
 }
 
-function renderGPUDetail(item) {
+function renderGPUDetail(item, now) {
   const detail = node("section", "panel gpu-detail");
   detail.setAttribute("aria-label", "GPU 资源上报详情");
   const header = node("div", "panel-head");
@@ -577,11 +578,11 @@ function renderGPUDetail(item) {
   primary.append(evidenceField("Capacity（上报）", reportedQuantity(item, "capacity") ?? "未上报或无效"));
   primary.append(evidenceField("Allocatable（上报）", reportedQuantity(item, "allocatable") ?? "未上报或无效"));
   primary.append(node("div", "evidence-label", "资源观察状态（非物理设备状态）"));
-  primary.append(pill(item));
+  primary.append(pill(item, now));
   fields.append(primary);
   fields.append(identityEvidence(item));
   fields.append(observationWindow(item));
-  const diagnostics = diagnosticCell(item);
+  const diagnostics = diagnosticCell(item, now);
   diagnostics.append(evidenceField("诊断说明（来源）", item.message));
   diagnostics.append(evidenceField("证据引用（如有）", item.evidence_ref));
   fields.append(diagnostics);
@@ -606,9 +607,8 @@ function renderGPUDetail(item) {
   return detail;
 }
 
-function renderAssociatedGPUReports(owner) {
+function renderAssociatedGPUReports(owner, now) {
   const items = associatedGPUReports(owner);
-  const now = Date.now();
   const ownerFreshness = observationFreshness(owner, now);
   const rows = items.map(item => {
     const freshness = observationFreshness(item, now);
@@ -628,7 +628,7 @@ function renderAssociatedGPUReports(owner) {
   return result;
 }
 
-function renderNodeDetail(item) {
+function renderNodeDetail(item, now) {
   const detail = node("section", "panel node-detail");
   detail.setAttribute("aria-label", "节点观测详情");
   const header = node("div", "panel-head");
@@ -649,35 +649,34 @@ function renderNodeDetail(item) {
   primary.append(evidenceField("节点名称", item.resource.name));
   primary.append(evidenceField("集群", item.resource.cluster_id));
   primary.append(node("div", "evidence-label", "当前观察状态"));
-  primary.append(pill(item));
+  primary.append(pill(item, now));
   fields.append(primary);
   fields.append(identityEvidence(item));
   fields.append(observationWindow(item));
-  const diagnostics = diagnosticCell(item);
+  const diagnostics = diagnosticCell(item, now);
   diagnostics.append(evidenceField("诊断说明（来源）", item.message));
   diagnostics.append(evidenceField("证据引用（如有）", item.evidence_ref));
   fields.append(diagnostics);
   detail.append(fields);
-  detail.append(renderAssociatedGPUReports(item));
+  detail.append(renderAssociatedGPUReports(item, now));
   detail.append(note("仅关联同一项目、集群、Node UID、版本及观察窗口的资源上报；过期数值仅供追溯。证据引用未独立验证，不代表物理 GPU 身份或可用容量。"));
   return detail;
 }
 
-function nodeRows(items) {
+function nodeRows(items, now) {
   return items.map((item) => [
     nodeName(item),
     node("span", "mono", item.resource?.cluster_id ?? "—"),
     identityEvidence(item),
-    pill(item),
-    diagnosticCell(item),
+    pill(item, now),
+    diagnosticCell(item, now),
     observationWindow(item),
   ]);
 }
 
-function renderDashboard(root) {
+function renderDashboard(root, now) {
   const nodes = clusterItems();
   const groups = groupReported(gpuItems());
-  const now = Date.now();
   const cards = node("div", "card-grid");
   cards.append(metric(liveMode ? "已观察集群" : "纳管集群（演示）", new Set(nodes.map((item) => item.resource?.cluster_id)).size,
     liveMode ? "仅当前授权项目的观察结果" : "集群连接未实际建立"));
@@ -689,7 +688,7 @@ function renderDashboard(root) {
     const attention = node("section", "attention-summary");
     attention.setAttribute("aria-label", "节点关注概览");
     const message = node("div");
-    message.append(node("strong", "", nodes.filter(item => effectiveStatus(item) !== "AVAILABLE").length + " 个节点需要关注"));
+    message.append(node("strong", "", nodes.filter(item => effectiveStatus(item, now) !== "AVAILABLE").length + " 个节点需要关注"));
     message.append(node("p", "", "包括需关注、不可用、未验证及观察过期的节点。"));
     const action = node("button", "attention-action", "查看需关注节点");
     action.type = "button";
@@ -707,42 +706,40 @@ function renderDashboard(root) {
   renderReportedGroups(root, groups, now);
   const source = liveMode ? "观察来源：Kubernetes Node.status" : "观察来源：synthetic/demo";
   const preview = nodes.length > recordPageSize ? " · 显示前 " + recordPageSize + " / " + nodes.length + " 条，完整明细见 Clusters" : "";
-  root.append(panel("节点状态", source + preview, ["节点", "集群", "身份与来源", "状态", "诊断", "观察窗口"], nodeRows(nodes.slice(0, recordPageSize))));
+  root.append(panel("节点状态", source + preview, ["节点", "集群", "身份与来源", "状态", "诊断", "观察窗口"], nodeRows(nodes.slice(0, recordPageSize), now)));
   root.append(note("注意：节点的 allocatable 是 Kubernetes 声明的可分配资源总量，不代表当前空闲 GPU；GPU 物理 UID、占用和释放状态需要独立证据。"));
 }
 
-function renderClusters(root) {
+function renderClusters(root, now) {
   const nodes = clusterItems();
   const cards = node("div", "card-grid");
   cards.append(metric("节点总量", nodes.length, liveMode ? "当前授权项目的 Node 对象" : "模拟的 Node 对象"));
-  cards.append(metric("Ready 节点", nodes.filter((item) => effectiveStatus(item) === "AVAILABLE").length,
-    "仅表示节点 Ready 观察"));
-  cards.append(metric("需关注 / 不可用", nodes.filter((item) => !["AVAILABLE"].includes(effectiveStatus(item))).length,
-    "包含 DEGRADED、UNKNOWN 与 STALE"));
+  const ready = nodes.filter(item => effectiveStatus(item, now) === "AVAILABLE").length;
+  cards.append(metric("Ready 节点", ready, "仅表示节点 Ready 观察"));
+  cards.append(metric("需关注 / 不可用", nodes.length - ready, "包含 DEGRADED、UNKNOWN 与 STALE"));
   root.append(cards);
-  const page = recordPage(nodes);
+  const page = recordPage(nodes, now);
   if (state.selectedNode !== null) {
     const matching = nodes.filter(item => nodeIdentity(item) === state.selectedNode);
-    if (matching.length === 1 && page.items.includes(matching[0])) root.append(renderNodeDetail(matching[0]));
+    if (matching.length === 1 && page.items.includes(matching[0])) root.append(renderNodeDetail(matching[0], now));
     else state.selectedNode = null;
   }
-  root.append(panel("集群节点", "只读 · 筛选仅影响明细", ["节点", "集群", "身份与来源", "状态", "诊断", "观察窗口"], nodeRows(page.items), page.emptyText));
+  root.append(panel("集群节点", "只读 · 筛选仅影响明细", ["节点", "集群", "身份与来源", "状态", "诊断", "观察窗口"], nodeRows(page.items, now), page.emptyText));
   root.append(note("源数据缺失、过期或状态不明确时，界面会展示 UNKNOWN/STALE；不将未知状态默认渲染为正常。"));
 }
 
-function renderGPUs(root) {
+function renderGPUs(root, now) {
   const items = gpuItems();
   const groups = groupReported(items);
-  const now = Date.now();
   const cards = node("div", "card-grid");
   cards.append(metric("GPU 扩展资源类型", groups.has(null) ? "数据不完整" : groups.size, "按扩展资源名称去重"));
   cards.append(metric("Node 上报 Capacity", aggregateReported(groups, "capacity", now), "节点声明总量 · 非可用卡数"));
   cards.append(metric("Node 上报 Allocatable", aggregateReported(groups, "allocatable", now), "不代表空闲 GPU · 未扣除运行中 Pod 的占用"));
   root.append(cards);
   renderReportedGroups(root, groups, now);
-  const page = recordPage(items);
+  const page = recordPage(items, now);
   if (state.selectedGPUReport && page.items.includes(state.selectedGPUReport)) {
-    root.append(renderGPUDetail(state.selectedGPUReport));
+    root.append(renderGPUDetail(state.selectedGPUReport, now));
   } else {
     state.selectedGPUReport = null;
     state.selectedGPUKey = null;
@@ -753,15 +750,15 @@ function renderGPUs(root) {
     identityEvidence(item),
     node("span", "mono", reportedQuantity(item, "capacity") ?? "—"),
     node("span", "mono", reportedQuantity(item, "allocatable") ?? "—"),
-    pill(item),
-    diagnosticCell(item),
+    pill(item, now),
+    diagnosticCell(item, now),
     observationWindow(item),
   ]);
   root.append(panel("GPU 资源记录", "原始上报含过期记录 · 不是设备清单或使用率", ["资源名", "节点", "身份与来源", "容量", "Allocatable", "状态", "诊断", "观察窗口"], rows, page.emptyText, true));
   root.append(note("该视图不包含 PCIe 拓扑、HBM、GPU 使用率、物理设备 UID 或 GPU RELEASED。引入真实 DRA/HAMi 证据前，不得用于成本 FINAL。"));
 }
 
-function render() {
+function render(now) {
   const page = pages[state.page];
   $("page-crumb").textContent = page[0];
   $("page-title").textContent = page[1];
@@ -780,9 +777,9 @@ function render() {
       (liveMode ? "Live 数据未验证，请登录或刷新。没有模拟数据回退。" : "无法读取本地 Demo 数据。请检查本地演示服务后重试。") : "正在加载观察数据…"));
     return;
   }
-  if (state.page === "dashboard") renderDashboard(root);
-  else if (state.page === "clusters") renderClusters(root);
-  else renderGPUs(root);
+  if (state.page === "dashboard") renderDashboard(root, now);
+  else if (state.page === "clusters") renderClusters(root, now);
+  else renderGPUs(root, now);
 }
 
 // Repaint age-sensitive controls at the next observation boundary. This is
@@ -803,7 +800,8 @@ function renderTimed(preserveViewport = false) {
   const scroll = preserveViewport && samePage && sameSnapshot
     ? Array.from($("view").querySelectorAll?.(".table-wrap") ?? [], table => [table.id, table.scrollLeft])
     : [];
-  render();
+  // One presentation time for the whole frame, even if expiry occurs mid-render.
+  render(startedAt);
   renderedPage = state.page;
   renderedItems = state.items;
   for (const [id, left] of scroll) {
