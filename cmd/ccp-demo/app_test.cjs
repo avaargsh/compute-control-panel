@@ -30,7 +30,7 @@ function clickViewButton(element, label) {
   }
   const button = findAction(element);
   assert.ok(button, "missing action: " + label);
-  button.click();
+  return button.click();
 }
 function text(element) {
   return [element.textContent, ...element.children.flatMap(text)].filter(value => value !== undefined);
@@ -1086,6 +1086,7 @@ async function liveLifecycle(load, snapshot = (n, record) => record(n === 2 ? "i
   const doc = new Element();
   Object.assign(doc, { body: { dataset: { mode: "live" } }, visibilityState: "visible",
     getElementById: get, createElement: () => new Element(), querySelectorAll: () => [clusters] });
+  for (const id of ["username", "password"]) get(id).focus = () => { doc.activeElement = get(id); };
   const win = new Element();
   const session = { authenticated: true, project_id: "project-a", csrf_token: "fixture-session" };
   const record = (name) => ({
@@ -1135,7 +1136,7 @@ async function liveLifecycle(load, snapshot = (n, record) => record(n === 2 ? "i
     setTimeout: () => 1, clearTimeout: () => {}, setInterval: fn => { interval = fn; } });
   await ready;
   return { get, doc, win, selectClusters: () => clusters.click(), reads: () => reads, resolveRead, tick: () => interval(),
-    failLogout: () => { failLogout = true; },
+    failLogout: (fail = true) => { failLogout = fail; },
     failLogin: (status) => { loginStatus = status; },
     failObservation: (status) => { observationStatus = status; },
     expireSession: () => { authenticated = false; },
@@ -1225,6 +1226,43 @@ test("Live first entry and expired session guide login and stop anonymous backgr
   assert.equal(ui.sessionReads(), expired + 1, "explicit refresh still rechecks session");
 });
 
+test("Live recovery panel offers the appropriate safe action without creating a new auth path", async () => {
+  const ui = await liveLifecycle(ctx => vm.runInNewContext(app, ctx, { filename: "app.js" }), undefined, false);
+  assert.ok(ui.view().includes("登录后查看资源"));
+  await ui.click("前往登录");
+  assert.equal(ui.doc.activeElement, ui.get("username"));
+  assert.equal(ui.sessionReads(), 1);
+  assert.equal(ui.reads(), 0);
+  ui.get("username").value = "fixture-admin";
+  ui.get("password").value = "wrong";
+  ui.failLogin(401);
+  await ui.get("login-form").submit({ preventDefault() {} });
+  assert.ok(ui.view().includes("检查登录凭据"));
+  await ui.click("返回登录");
+  assert.equal(ui.doc.activeElement, ui.get("password"));
+  assert.equal(ui.get("password").value, "");
+  assert.equal(ui.loginAttempts().length, 1);
+  ui.failLogin(429);
+  ui.get("password").value = "rate-limited";
+  await ui.get("login-form").submit({ preventDefault() {} });
+  assert.ok(ui.view().includes("请稍后再试"));
+  assert.ok(!ui.view().includes("重新读取"));
+  ui.failLogin(0);
+  ui.failObservation(502);
+  ui.get("password").value = "fixture-password";
+  await ui.get("login-form").submit({ preventDefault() {} });
+  assert.ok(ui.view().includes("数据读取未完成"));
+  assert.ok(ui.view().some(value => value.includes("Node 读取权限")));
+  assert.ok(!ui.view().includes("current-node"));
+  ui.failObservation(0);
+  const recovery = ui.click("重新读取");
+  ui.resolveRead();
+  await recovery;
+  assert.equal(ui.get("connection").textContent, "Live 数据已验证");
+  assert.ok(ui.view().includes("invalidated-node"));
+  assert.ok(!ui.view().includes("重新读取"));
+});
+
 test("Live rejected login never automatically restores an older session or loses retry guidance", async () => {
   const ui = await liveLifecycle(ctx => vm.runInNewContext(app, ctx, { filename: "app.js" }));
   ui.failLogin(401);
@@ -1303,6 +1341,13 @@ test("Live logout clears an unsubmitted password even when the logout request fa
   assert.equal(ui.get("password").disabled, false);
   assert.equal(ui.get("password").value, "");
   assert.ok(!ui.view().includes("current-node"));
+  assert.ok(ui.view().includes("确认退出登录"));
+  const before = ui.reads();
+  ui.failLogout(false);
+  await ui.click("重试退出");
+  assert.equal(ui.get("connection").textContent, "已退出登录");
+  assert.ok(ui.view().includes("前往登录"));
+  assert.equal(ui.reads(), before, "logout recovery must not read new observations");
 });
 
 test("Live returns from a hidden page with an in-flight read: discard old results and revalidate immediately", async () => {

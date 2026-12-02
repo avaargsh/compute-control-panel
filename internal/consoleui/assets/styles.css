@@ -119,6 +119,12 @@ tbody tr:hover { background: #fafdfd; }
 .pill.UNKNOWN { color: #67738c; background: #edf0f6; }
 .note { border: 1px solid #d9e5f1; color: #526982; background: #f2f7fd; padding: 14px 18px; border-radius: 9px; font-size: 11px; line-height: 1.8; margin-bottom: 18px; }
 .empty-state { text-align: center; color: #7b8b9c; border: 1px dashed #d0dae5; padding: 65px 20px; border-radius: 10px; background: #fff; font-size: 13px; }
+.recovery-panel { background: #fff; border: 1px solid #d7e1ec; border-radius: 12px; padding: 24px; }
+.recovery-panel h2 { margin: 0 0 9px; font-size: 18px; line-height: 1.4; }
+.recovery-panel p { max-width: 68ch; margin: 0 0 12px; font-size: 13px; line-height: 1.65; overflow-wrap: anywhere; }
+.recovery-status { color: #425570; font-weight: 650; }
+.recovery-hint { color: #526982; }
+.recovery-panel button { margin-top: 4px; min-height: 44px; }
 .footer { padding-top: 24px; color: #acb5c2; font-size: 10px; text-align: center; }
 @media (max-width: 1000px) { .sidebar { width: 205px; flex-basis: 205px; } .content { padding: 25px; } .topbar { padding: 0 25px; } .card-grid { gap: 10px; } }
 @media (max-width: 680px) {
@@ -142,6 +148,8 @@ tbody tr:hover { background: #fafdfd; }
   .session-field { flex-basis: 100%; }
   .session-actions { flex: 1 1 100%; }
   .session-actions .refresh-btn { flex: 1; min-height: 44px; }
+  .recovery-panel { padding: 18px; }
+  .recovery-panel button { width: 100%; }
   .table-scroll-hint { display: block; padding: 7px 12px; }
   .panel-compact table, .panel-compact tbody { display: block; }
   .panel-compact thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

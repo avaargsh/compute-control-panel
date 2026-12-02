@@ -5,6 +5,7 @@
 const $ = (id) => document.getElementById(id);
 const liveMode = document.body?.dataset?.mode === "live";
 const state = { page: "dashboard", selectedNode: null, selectedGPUReport: null, selectedGPUKey: null, items: [], generatedAt: "", loaded: false, failed: false };
+let liveRecovery = null;
 let freshnessTimer = null;
 // Track the last rendered in-memory snapshot so row indices can never restore
 // focus onto another observation after a fetch.
@@ -758,6 +759,46 @@ function renderGPUs(root, now) {
   root.append(note("该视图不包含 PCIe 拓扑、HBM、GPU 使用率、物理设备 UID 或 GPU RELEASED。引入真实 DRA/HAMi 证据前，不得用于成本 FINAL。"));
 }
 
+const liveRecoveryViews = {
+  "signed-out": ["登录后查看资源", "使用管理员账号登录，仅查看当前授权项目的资源观察。", "前往登录", "login"],
+  credentials: ["检查登录凭据", "确认管理员用户名，并重新输入密码。", "返回登录", "login"],
+  throttled: ["请稍后再试", "服务已限制登录频率，请等待后再输入密码，避免连续提交。", "返回登录", "login"],
+  login: ["登录未确认", "确认 Console 服务和网络连接后，再重新登录。", "返回登录", "login"],
+  upstream: ["数据读取未完成", "先重新读取。如果仍失败，请管理员检查 Console 到 Kubernetes API 的连接、CA、凭据文件和 Node 读取权限。", "重新读取", "refresh"],
+  logout: ["确认退出登录", "页面数据已清除。请重试退出以确认服务端会话已撤销。", "重试退出", "logout"],
+};
+
+function renderLiveRecovery(root) {
+  const [title, hint, label, action] = liveRecoveryViews[liveRecovery];
+  const panel = node("section", "recovery-panel");
+  panel.setAttribute("aria-labelledby", "live-recovery-title");
+  const heading = node("h2", "", title);
+  heading.id = "live-recovery-title";
+  panel.append(heading);
+  panel.append(node("p", "recovery-status", $("connection").textContent + " 没有模拟数据回退。"));
+  panel.append(node("p", "recovery-hint", hint));
+  const button = node("button", "refresh-btn session-primary", label);
+  button.id = "live-recovery-action";
+  button.type = "button";
+  button.addEventListener("click", async () => {
+    if (liveBusy || document.visibilityState === "hidden") return;
+    if (action === "login") {
+      ($("username").value?.trim() ? $("password") : $("username")).focus();
+      return;
+    }
+    const page = state.page;
+    if (action === "refresh") await refresh();
+    else await runLiveAction("logout");
+    // The recovery button is replaced during the request. Restore keyboard
+    // focus only if nothing else acquired it while that request was pending.
+    if (document.visibilityState !== "hidden" && state.page === page && document.activeElement === document.body) {
+      ($("live-recovery-action") ?? $(action === "refresh" ? "refresh" : "logout")).focus();
+    }
+  });
+  panel.append(button);
+  root.append(panel);
+}
+
 function render(now) {
   const page = pages[state.page];
   $("page-crumb").textContent = page[0];
@@ -773,6 +814,10 @@ function render(now) {
   const root = $("view");
   clear(root);
   if (!state.loaded || state.failed) {
+    if (liveMode && state.failed && liveRecovery) {
+      renderLiveRecovery(root);
+      return;
+    }
     root.append(node("div", "empty-state", state.failed ?
       (liveMode ? $("connection").textContent + " 没有模拟数据回退。" : "无法读取本地 Demo 数据。请检查本地演示服务后重试。") : "正在加载观察数据…"));
     return;
@@ -928,8 +973,9 @@ let liveEpoch = 0;
 let liveRefreshPending = false;
 let liveSessionMarker = null;
 
-function clearLive(message, { pending = false, neutral = false } = {}) {
+function clearLive(message, { pending = false, neutral = false, recovery = null } = {}) {
   const failed = !pending;
+  liveRecovery = recovery;
   if (failed) { liveSessionMarker = null; resetRecordFilters(); resetDetails(); }
   state.selectedGPUReport = null;
   state.items = [];
@@ -976,7 +1022,7 @@ async function runLiveAction(action) {
       $("password").value = "";
       livePaused = true;
       await liveLogout();
-      if (epoch === liveEpoch) clearLive("已退出登录", { neutral: true });
+      if (epoch === liveEpoch) clearLive("已退出登录", { neutral: true, recovery: "signed-out" });
       return;
     }
     let marker = null;
@@ -1006,7 +1052,7 @@ async function runLiveAction(action) {
   } catch (error) {
     if (epoch !== liveEpoch) return;
     if (action === "logout") {
-      clearLive("退出未确认，数据已清除。请重试退出。");
+      clearLive("退出未确认，数据已清除。请重试退出。", { recovery: "logout" });
     } else if (loginPending) {
       // Do not automatically restore a previous session after a failed login,
       // or replace the actionable error with a background polling message.
@@ -1014,14 +1060,16 @@ async function runLiveAction(action) {
       const status = error instanceof ConsoleHTTPError && error.path === "/api/v1/console/login" ? error.status : null;
       clearLive(status === 401 ? "登录失败，用户名或密码不正确。请重试。"
         : status === 429 ? "登录请求过于频繁，请稍后重试。"
-        : "登录未确认，请检查服务连接后重试。");
+        : "登录未确认，请检查服务连接后重试。", {
+          recovery: status === 401 ? "credentials" : status === 429 ? "throttled" : "login",
+        });
     } else if (error instanceof ConsoleHTTPError && error.path === "/api/v1/console/session" && error.status === 401) {
       // A denied session is a normal signed-out state. Explicit login or
       // refresh can recheck it; do not repeatedly lock the sign-in UI.
       livePaused = true;
-      clearLive("未登录或会话已过期，请登录。", { neutral: true });
+      clearLive("未登录或会话已过期，请登录。", { neutral: true, recovery: "signed-out" });
     } else {
-      clearLive("Live 数据读取或验证失败，请刷新重试。");
+      clearLive("Live 数据读取或验证失败，请刷新重试。", { recovery: "upstream" });
     }
   } finally {
     liveBusy = false;
@@ -1054,7 +1102,7 @@ function invalidateLive() {
   // explicit retry guidance: resumeLive intentionally will not poll it.
   if (livePaused && state.failed) return;
   if (livePaused) {
-    clearLive("退出未确认，数据已清除。请重试退出。");
+    clearLive("退出未确认，数据已清除。请重试退出。", { recovery: "logout" });
   } else {
     clearLive("Live 数据已清除，返回页面后重新验证。", { neutral: true });
   }
