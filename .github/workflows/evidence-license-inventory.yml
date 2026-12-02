@@ -1,0 +1,115 @@
+name: Collect pinned module license evidence (not legal approval)
+
+on:
+  push:
+    branches: [evidence/cyclonedx-schema-1.5-20261202]
+    paths: ['.github/workflows/evidence-license-inventory.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  license-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CANDIDATE_SHA: 75fd9f91dc95b1a8ba6d39bbc8c04bf23c50004d
+      GOTOOLCHAIN: local
+      GOWORK: 'off'
+      GOPROXY: https://proxy.golang.org
+      GOSUMDB: sum.golang.org
+      GOPRIVATE: ''
+      GONOPROXY: ''
+      GONOSUMDB: ''
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 75fd9f91dc95b1a8ba6d39bbc8c04bf23c50004d
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Collect exact-module license documents, without executing product code
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test "$(go env GOVERSION)" = go1.27.4
+          work="$RUNNER_TEMP/ccp-license-evidence"
+          mkdir -m 0700 "$work"
+          export CCP_LICENSE_EVIDENCE="$work"
+          export CCP_GOROOT="$(go env GOROOT)"
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import re
+          import subprocess
+
+          work = pathlib.Path(os.environ["CCP_LICENSE_EVIDENCE"])
+          source = os.environ["CANDIDATE_SHA"]
+          sums = set(pathlib.Path("go.sum").read_text().splitlines())
+          modules = [
+              ("github.com/jackc/pgx/v5", "v5.9.2"),
+              ("github.com/jackc/pgpassfile", "v1.0.0"),
+              ("github.com/jackc/pgservicefile", "v0.0.0-20240606120523-5a60cdf6a761"),
+              ("github.com/jackc/puddle/v2", "v2.2.2"),
+              ("golang.org/x/crypto", "v0.58.0"),
+              ("golang.org/x/net", "v0.62.0"),
+              ("golang.org/x/sync", "v0.24.0"),
+              ("golang.org/x/sys", "v0.49.0"),
+              ("golang.org/x/text", "v0.43.0"),
+              ("google.golang.org/grpc", "v1.85.0"),
+              ("google.golang.org/protobuf", "v1.36.12"),
+              ("google.golang.org/genproto/googleapis/rpc", "v0.0.0-20260817212433-ac3dfec99bb1"),
+              ("k8s.io/kubelet", "v0.34.13"),
+          ]
+          legal_name = re.compile(r"^(?:LICEN[CS]E|COPYING|COPYRIGHT|NOTICE|PATENTS|AUTHORS|UNLICENSE|THIRD[-_ ]PARTY)(?:$|[._ -])", re.I)
+
+          def collect(root, destination):
+              entries = []
+              for path in sorted(root.rglob("*")):
+                  if not legal_name.match(path.name) or path.is_symlink() or not path.is_file():
+                      continue
+                  rel = path.relative_to(root)
+                  if not path.resolve().is_relative_to(root.resolve()):
+                      raise RuntimeError("license path escaped source root")
+                  if path.stat().st_size > 2_000_000:
+                      raise RuntimeError(f"oversized legal document: {rel}")
+                  data = path.read_bytes()
+                  target = destination / rel
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  target.write_bytes(data)
+                  entries.append({"path": str(rel), "size": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+              if not entries:
+                  raise RuntimeError("no legal documents found")
+              return entries
+
+          inventory = []
+          for index, (module, version) in enumerate(modules, 1):
+              info = json.loads(subprocess.check_output(["go", "mod", "download", "-json", f"{module}@{version}"], text=True))
+              if info.get("Error") or (info.get("Path"), info.get("Version")) != (module, version):
+                  raise RuntimeError(f"module identity mismatch: {module}")
+              if f"{module} {version} {info['Sum']}" not in sums or f"{module} {version}/go.mod {info['GoModSum']}" not in sums:
+                  raise RuntimeError(f"module checksums not present in pinned go.sum: {module}")
+              folder = f"module-{index:02d}"
+              entries = collect(pathlib.Path(info["Dir"]), work / folder)
+              inventory.append({"module": module, "version": version, "sum": info["Sum"], "go_mod_sum": info["GoModSum"], "directory": folder, "legal_documents": entries})
+          go_root = pathlib.Path(os.environ["CCP_GOROOT"])
+          runtime = collect(go_root, work / "go-toolchain")
+          assert any(e["path"] == "LICENSE" for e in runtime)
+          assert any(e["path"] == "PATENTS" for e in runtime)
+          result = {"source_sha": source, "go_version": "go1.27.4", "scope": "13 candidate Go dependencies and toolchain legal-name files", "modules": inventory, "toolchain_legal_documents": runtime, "legal_approval": False, "complete_package_level_inventory": False, "production": False}
+          (work / "inventory.json").write_text(json.dumps(result, indent=2) + "\n")
+          print(f"license_evidence=PASS source_sha={source} modules={len(inventory)} module_documents={sum(len(m['legal_documents']) for m in inventory)} toolchain_documents={len(runtime)} legal_approval=false")
+          PY
+          git diff --exit-code -- go.mod go.sum
+      - name: Upload third-party legal-document evidence
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: ccp-license-evidence-75fd9f91
+          path: ${{ runner.temp }}/ccp-license-evidence/
+          if-no-files-found: error
+          retention-days: 7
