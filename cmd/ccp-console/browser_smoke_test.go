@@ -101,3 +101,78 @@ func TestLiveConsoleChromium(t *testing.T) {
 	}
 	t.Log("live_console_chromium=PASS upstream=fixture physical_gpu=false")
 }
+
+
+// Exercise the same real browser flow against the existing disposable Kind
+// API and its two independently scoped ServiceAccounts. No GPU is installed.
+func TestLiveConsoleKindChromium(t *testing.T) {
+	if os.Getenv("CCP_TEST_BROWSER_KIND") != "1" {
+		t.Skip("requires explicit disposable Kind browser acceptance")
+	}
+	for _, name := range []string{"CCP_TEST_CHROME", "CCP_KIND_API_SERVER", "CCP_KIND_CA_FILE", "CCP_KIND_ALLOWED_TOKEN_FILE", "CCP_KIND_DENIED_TOKEN_FILE", "CCP_KIND_LEASE_NODE"} {
+		if os.Getenv(name) == "" {
+			t.Fatalf("missing fixture variable %s", name)
+		}
+	}
+	if os.Getenv("CCP_KIND_LEASE_NODE") != "ccp-inventory-smoke-control-plane" {
+		t.Fatal("expected disposable inventory Kind node")
+	}
+	allowed, err := os.ReadFile(os.Getenv("CCP_KIND_ALLOWED_TOKEN_FILE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	denied, err := os.ReadFile(os.Getenv("CCP_KIND_DENIED_TOKEN_FILE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(allowed) == 0 || len(denied) == 0 || string(allowed) == string(denied) {
+		t.Fatal("expected separate disposable credentials")
+	}
+	dir := t.TempDir()
+	token := filepath.Join(dir, "active.token")
+	deniedToken := filepath.Join(dir, "denied.token")
+	if err := os.WriteFile(token, allowed, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(deniedToken, denied, 0600); err != nil {
+		t.Fatal(err)
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte("browser-fixture-password"), bcrypt.DefaultCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewUnstartedServer(nil)
+	defer server.Close()
+	origin := "https://" + server.Listener.Addr().String()
+	cfg := liveConfig{
+		Auth: consoleauth.Config{
+			Username: "admin", PasswordBcryptHash: hash, TenantID: "tenant-a", ProjectID: "project-a",
+			Origin: origin, SessionTTL: time.Hour, Now: time.Now,
+		},
+		Inventory: kubeinventory.Config{
+			APIServer: os.Getenv("CCP_KIND_API_SERVER"), CAFile: os.Getenv("CCP_KIND_CA_FILE"), TokenFile: token,
+			ClusterID: "disposable-kind", TenantID: "tenant-a", ProjectID: "project-a",
+			ResourceNames: []string{"ccp-browser.example/gpu"}, ObservationTTL: time.Minute, Timeout: 3 * time.Second,
+		},
+		UIEnabled: true,
+	}
+	server.Config.Handler, err = newLiveHandler(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.StartTLS()
+	pin := sha256.Sum256(server.Certificate().RawSubjectPublicKeyInfo)
+	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "node", "browser_smoke.cjs", os.Getenv("CCP_TEST_CHROME"), server.URL,
+		base64.StdEncoding.EncodeToString(pin[:]), os.Getenv("CCP_KIND_LEASE_NODE"), token, deniedToken)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("Kind Chromium UI test failed: %v\n%s", err, output)
+	}
+	const marker = "live_console_kind_chromium=PASS upstream=real-kind rbac=denied no_gpu=true physical_gpu=false"
+	if !strings.Contains(string(output), marker) {
+		t.Fatal("missing real Kind browser acceptance evidence")
+	}
+	t.Log(marker)
+}
