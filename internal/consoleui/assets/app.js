@@ -683,7 +683,7 @@ function renderAssociatedGPUReports(owner, now) {
   });
   const result = panel("关联 GPU 资源上报", "同一 Node、版本与观察窗口 · 不代表 GPU 空闲数",
     ["扩展资源名", "Capacity（上报）", "Allocatable（上报）", "观察新鲜度"], rows,
-    "没有符合关联证据的 GPU 上报；不代表节点没有 GPU。");
+    "没有符合关联证据的 GPU 上报；不代表节点没有 GPU。", true);
   result.classList.add("associated-reports");
   return result;
 }
@@ -711,25 +711,27 @@ function renderNodeDetail(item, now) {
   primary.append(node("div", "evidence-label", "当前观察状态"));
   primary.append(pill(item, now));
   fields.append(primary);
-  fields.append(identityEvidence(item));
-  fields.append(observationWindow(item));
   const diagnostics = diagnosticCell(item, now);
   diagnostics.append(evidenceField("诊断说明（来源）", item.message));
   diagnostics.append(evidenceField("证据引用（如有）", item.evidence_ref));
   fields.append(diagnostics);
+  fields.append(identityEvidence(item));
+  fields.append(observationWindow(item));
   detail.append(fields);
   detail.append(renderAssociatedGPUReports(item, now));
   detail.append(note("仅关联同一项目、集群、Node UID、版本及观察窗口的资源上报；过期数值仅供追溯。证据引用未独立验证，不代表物理 GPU 身份或可用容量。"));
   return detail;
 }
 
+const nodeRecordLabels = ["节点", "集群", "状态", "诊断", "身份与来源", "观察窗口"];
+
 function nodeRows(items, now) {
   return items.map((item) => [
     nodeName(item),
     node("span", "mono", item.resource?.cluster_id ?? "—"),
-    identityEvidence(item),
     pill(item, now),
     diagnosticCell(item, now),
+    identityEvidence(item),
     observationWindow(item),
   ]);
 }
@@ -769,7 +771,7 @@ function renderDashboard(root, now) {
   renderReportedGroups(root, groups, now);
   const source = liveMode ? "观察来源：Kubernetes Node.status" : "观察来源：synthetic/demo";
   const preview = nodes.length > recordPageSize ? " · 显示前 " + recordPageSize + " / " + nodes.length + " 条，完整明细见 Clusters" : "";
-  root.append(panel("节点状态", source + preview, ["节点", "集群", "身份与来源", "状态", "诊断", "观察窗口"], nodeRows(nodes.slice(0, recordPageSize), now)));
+  root.append(panel("节点状态", source + preview, nodeRecordLabels, nodeRows(nodes.slice(0, recordPageSize), now), undefined, true));
   root.append(note("注意：节点的 allocatable 是 Kubernetes 声明的可分配资源总量，不代表当前空闲 GPU；GPU 物理 UID、占用和释放状态需要独立证据。"));
 }
 
@@ -787,7 +789,7 @@ function renderClusters(root, now) {
     if (matching.length === 1 && page.items.includes(matching[0])) root.append(renderNodeDetail(matching[0], now));
     else state.selectedNode = null;
   }
-  const table = panel("集群节点", "只读 · 筛选仅影响明细", ["节点", "集群", "身份与来源", "状态", "诊断", "观察窗口"], nodeRows(page.items, now), page.emptyText);
+  const table = panel("集群节点", "只读 · 筛选仅影响明细", nodeRecordLabels, nodeRows(page.items, now), page.emptyText, true);
   appendRecordPageFooter(table, page, "集群节点");
   root.append(table);
   root.append(note("源数据缺失、过期或状态不明确时，界面会展示 UNKNOWN/STALE；不将未知状态默认渲染为正常。"));

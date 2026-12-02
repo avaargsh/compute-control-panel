@@ -96,6 +96,23 @@ async function main() {
     const evidence = selector => evaluate(
       'Array.from(document.querySelectorAll(' + JSON.stringify(selector) + '), row => Object.fromEntries(Array.from(row.querySelectorAll(".evidence-field"), field => [field.querySelector(".evidence-label").textContent, field.querySelector(".evidence-value").textContent])))'
     );
+    const nodeLabels = ["节点", "集群", "状态", "诊断", "身份与来源", "观察窗口"];
+    const associatedLabels = ["扩展资源名", "Capacity（上报）", "Allocatable（上报）", "观察新鲜度"];
+    async function assertCompactTable(id, labels) {
+      const layout = await evaluate(`(() => {
+        const wrap = ${byID(id)};
+        const row = wrap.querySelector("tbody tr");
+        return {
+          visibleLabels: [...row.querySelectorAll(".compact-label")]
+            .filter(e => getComputedStyle(e).display !== "none").map(e => e.textContent),
+          fits: wrap.scrollWidth <= wrap.clientWidth && document.documentElement.scrollWidth <= innerWidth,
+          touch: [...wrap.querySelectorAll(".node-detail-link")].every(b => b.getBoundingClientRect().height >= 44),
+          semantics: wrap.tabIndex === 0 && wrap.getAttribute("role") === "region" &&
+            row.getAttribute("role") === "row" && [...row.cells].every(cell => cell.getAttribute("role") === "cell"),
+        };
+      })()`);
+      assert.deepEqual(layout, { visibleLabels: labels, fits: true, touch: true, semantics: true }, id + " fits without horizontal scroll");
+    }
     function assertProvenance(fields) {
       assert.equal(fields["resourceVersion"], "42");
       assert.equal(fields["来源版本"], "42");
@@ -140,14 +157,20 @@ async function main() {
         old.click();
         return ${byID("page-title")}.textContent === "资源总览";
       })()`), true, "old attention action cannot navigate a replaced snapshot");
+      await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+      await until(() => evaluate("innerWidth === 390"), "installed Demo narrow node viewport");
+      await assertCompactTable("record-table-节点状态", nodeLabels);
       await evaluate('document.querySelector(".attention-action").click()');
       assert.equal(await evaluate(byID("record-status") + ".value"), "ATTENTION");
+      await assertCompactTable("record-table-集群节点", nodeLabels);
       assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 1 / 3 · 显示 1–1");
       await evaluate('document.querySelector("#view .node-detail-link").click()');
       const nodeDetail = (await evidence("#view .node-detail"))[0];
       assert.equal(nodeDetail["Node UID"], "synthetic-node-ascend");
       assert.equal(nodeDetail["源诊断码"], "NODE_UNSCHEDULABLE");
       assert.equal(nodeDetail["来源"], "synthetic/demo");
+      await assertCompactTable("record-table-关联-GPU-资源上报", associatedLabels);
+      assert.equal(await evaluate(byID("node-detail-close") + ".getBoundingClientRect().height >= 44"), true);
       await evaluate('document.querySelector(".associated-reports .node-detail-link").click()');
       assert.equal(await evaluate(byID("page-title") + ".textContent"), "GPU 资源上报");
       const gpuDetail = (await evidence("#view .gpu-detail"))[0];
@@ -187,6 +210,7 @@ async function main() {
       assert.equal(await evaluate("localStorage.length + sessionStorage.length"), 0);
       assert.equal(await evaluate("location.href"), origin + "/");
       assert.deepEqual(exceptions, [], "uncaught browser exceptions");
+      console.log("installed_demo_node_mobile=PASS dashboard=verified clusters=verified associated_gpu=verified touch=verified");
       console.log("installed_demo_group_drilldown=PASS exact_filter=verified focus=verified totals=unchanged mobile=verified");
       console.log("installed_demo_chromium=PASS data_mode=demo diagnostic_journey=verified mobile=verified physical_gpu=false");
       return;
@@ -256,6 +280,8 @@ async function main() {
       await openReport("43", "1");
       await evaluate(byID("gpu-owner-link") + ".click()");
       const owner = (await evidence("#view .node-detail"))[0];
+      await assertCompactTable("record-table-集群节点", nodeLabels);
+      await assertCompactTable("record-table-关联-GPU-资源上报", associatedLabels);
       assert.equal(owner["Node UID"], "fixture-uid");
       assert.equal(owner["resourceVersion"], "43");
       assert.equal(owner["项目"], "project-fixture");
@@ -267,6 +293,7 @@ async function main() {
       assert.equal(await evaluate("localStorage.length + sessionStorage.length"), 0);
       assert.equal(await evaluate("location.href"), origin + "/");
       assert.deepEqual(exceptions, [], "uncaught browser exceptions");
+      console.log("installed_live_node_mobile=PASS clusters=verified associated_gpu=verified touch=verified");
       console.log("installed_live_group_drilldown=PASS single_type=verified exact_filter=verified");
       console.log("installed_live_chromium=PASS upstream=fixture tls=verified rotation=verified recovery=verified logout=verified physical_gpu=false");
       console.log("installed_live_recovery_ui=PASS sign_in_action=verified mobile=verified retry_action=verified keyboard_focus=verified");
@@ -321,6 +348,10 @@ async function main() {
     assert.equal(nodes[0]["Node UID"], "uid-live");
     assertProvenance(nodes[0]);
     assert.ok((await view()).includes("来源报告节点 Ready；不证明 GPU 可用。"));
+    await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+    await until(() => evaluate("innerWidth === 390"), "narrow Live node viewport");
+    await assertCompactTable("record-table-集群节点", nodeLabels);
+    await send("Emulation.clearDeviceMetricsOverride");
     // Force the real browser's presentation clock across the fixture's
     // observation expiry during one synchronous repaint, then restore it.
     const expiry = Date.parse(nodes[0]["有效截止（原始时间）"]);
@@ -482,7 +513,7 @@ async function main() {
     await evaluate(byID("gpu-owner-link") + ".click()");
     assert.equal(await evaluate(byID("page-title") + ".textContent"), "集群与节点");
     assert.equal(await evaluate("document.activeElement.id"), "node-detail-close");
-    const associated = await evaluate('Array.from(document.querySelectorAll(".associated-reports tbody tr"), row => Array.from(row.cells, cell => cell.textContent))');
+    const associated = await evaluate('Array.from(document.querySelectorAll(".associated-reports tbody tr"), row => Array.from(row.cells, cell => cell.lastElementChild.textContent))');
     assert.deepEqual(associated.sort((a,b) => a[0].localeCompare(b[0])), [
       ["huawei.com/Ascend910", "2", "1", "观察有效"],
       ["nvidia.com/gpu", "4", "3", "观察有效"],

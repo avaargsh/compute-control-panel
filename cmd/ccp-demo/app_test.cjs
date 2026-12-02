@@ -224,6 +224,24 @@ test("same-name nodes retain their independent UID and revision in visible evide
   assert.ok(!first.includes("uid-after") && !second.includes("uid-before"));
 });
 
+test("Node status and diagnostic precede source identity in both lists and details", async () => {
+  const item = nodeRecord("uid-priority");
+  const ui = await preview([item, linkedQuantity(item)]);
+  for (const records of [ui.dashboardRows, ui.clusterRows]) {
+    const row = records.find(r => r.includes("uid-priority"));
+    assert.ok(row);
+    assert.ok(row.indexOf("需关注") < row.indexOf("NODE_UNSCHEDULABLE"));
+    assert.ok(row.indexOf("NODE_UNSCHEDULABLE") < row.indexOf("uid-priority"));
+    assert.ok(row.includes("fixture-v42") && row.includes("2026-11-25T00:01:00Z"));
+  }
+  ui.selectClusters();
+  ui.click("worker-a");
+  const detail = ui.view();
+  assert.ok(detail.indexOf("NODE_UNSCHEDULABLE") < detail.indexOf("uid-priority"));
+  assert.ok(detail.includes("example.com/gpu") && detail.includes("观察有效"));
+  assert.equal(ui.readCount(), 1);
+});
+
 test("GPU evidence uses only the owning node UID; never a physical-device UID or a guessed name", async () => {
   const reported = { ...quantity("4", "3"), resource: { kind: "NodeGPUResource", name: "worker-a/example.com/gpu",
     cluster_id: "cluster-a", node_uid: "node-owner", uid: "must-not-display-device-uid", resource_version: "44" },
