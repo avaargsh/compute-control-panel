@@ -274,6 +274,10 @@ grep -F 'console bcrypt verifier unavailable' <<<"$output"
 if grep -F 'console HTTPS listener bound' <<<"$output"; then exit 1; fi
 printf '%s\n' 'installed_live_console_cli=PASS metadata=verified missing_config=denied listener=none'
 
+# Exercise recovery and session boundaries from the actual extracted binary.
+# This uses only a disposable HTTPS Node-list fixture, not a Kind cluster.
+python3 -I scripts/installed-console-smoke.py "$bundle/bin/ccp-console"
+
 env DATABASE_URL=not-used MIGRATIONS_DIR=/nonexistent "$bundle/bin/migrate" --help | grep -F 'Usage: migrate'
 status=0
 output="$(env DATABASE_URL=not-used MIGRATIONS_DIR=/nonexistent "$bundle/bin/migrate" --dry-run 2>&1)" || status=$?
