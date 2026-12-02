@@ -774,7 +774,7 @@ function render(now) {
   clear(root);
   if (!state.loaded || state.failed) {
     root.append(node("div", "empty-state", state.failed ?
-      (liveMode ? "Live 数据未验证，请登录或刷新。没有模拟数据回退。" : "无法读取本地 Demo 数据。请检查本地演示服务后重试。") : "正在加载观察数据…"));
+      (liveMode ? $("connection").textContent + " 没有模拟数据回退。" : "无法读取本地 Demo 数据。请检查本地演示服务后重试。") : "正在加载观察数据…"));
     return;
   }
   if (state.page === "dashboard") renderDashboard(root, now);
@@ -837,6 +837,14 @@ function renderTimed(preserveViewport = false) {
 // Shared transport contract; the Demo entry point below always selects demo.
 // A future authenticated Live entry point must opt in explicitly. Never fall
 // back to demo when a live request or its session fence fails.
+class ConsoleHTTPError extends Error {
+  constructor(path, status) {
+    super("console request failed");
+    this.path = path;
+    this.status = status;
+  }
+}
+
 async function readObservationSnapshot(mode, fetcher = fetch) {
   if (mode !== "demo" && mode !== "live") throw new Error("unknown observation mode");
   const read = async (path) => {
@@ -844,7 +852,7 @@ async function readObservationSnapshot(mode, fetcher = fetch) {
       cache: "no-store", credentials: "same-origin", redirect: "error",
       headers: { Accept: "application/json" },
     });
-    if (!response.ok) throw new Error("observation read failed");
+    if (!response.ok) throw new ConsoleHTTPError(path, response.status);
     return response.json();
   };
   const sessionFence = async () => {
@@ -883,7 +891,7 @@ async function consoleRequest(path, options = {}, fetcher = fetch) {
     ...options, cache: "no-store", credentials: "same-origin", redirect: "error",
     headers: { Accept: "application/json", ...options.headers },
   });
-  if (!response.ok) throw new Error("console request failed");
+  if (!response.ok) throw new ConsoleHTTPError(path, response.status);
   return response;
 }
 
@@ -911,7 +919,8 @@ let livePaused = false;
 let liveEpoch = 0;
 let liveRefreshPending = false;
 
-function clearLive(message, failed = true) {
+function clearLive(message, { pending = false, neutral = false } = {}) {
+  const failed = !pending;
   if (failed) { resetRecordFilters(); resetDetails(); }
   state.selectedGPUReport = null;
   state.items = [];
@@ -919,7 +928,8 @@ function clearLive(message, failed = true) {
   state.loaded = failed;
   state.failed = failed;
   $("connection").textContent = message;
-  $("connection").classList.toggle("error", failed);
+  $("connection").classList.toggle("error", failed && !neutral);
+  $("connection").classList.toggle("waiting", pending || neutral);
   $("source").textContent = "未验证";
   $("observed").textContent = "—";
   renderTimed();
@@ -940,9 +950,10 @@ async function runLiveAction(action) {
   if (liveBusy) return;
   liveBusy = true;
   const epoch = ++liveEpoch;
+  let loginPending = action === "login";
   if (action !== "refresh") { resetRecordFilters(); resetDetails(); }
   // A loading state must not render even empty success metrics.
-  clearLive("正在验证 Live 会话…", false);
+  clearLive("正在验证 Live 会话…", { pending: true });
   liveControls(action);
   try {
     if (action === "login") {
@@ -950,12 +961,13 @@ async function runLiveAction(action) {
       const password = $("password").value;
       $("password").value = "";
       await liveLogin(username, password);
+      loginPending = false;
     }
     if (action === "logout") {
       $("password").value = "";
       livePaused = true;
       await liveLogout();
-      if (epoch === liveEpoch) clearLive("已退出登录");
+      if (epoch === liveEpoch) clearLive("已退出登录", { neutral: true });
       return;
     }
     const payload = await readObservationSnapshot("live");
@@ -965,14 +977,30 @@ async function runLiveAction(action) {
     state.loaded = true;
     state.failed = false;
     $("connection").textContent = "Live 数据已验证";
-    $("connection").classList.remove("error");
+    $("connection").classList.remove("error", "waiting");
     $("source").textContent = "Kubernetes Node.status";
     $("observed").textContent = timeLabel(payload.generated_at);
     renderTimed();
-  } catch {
-    if (epoch === liveEpoch) clearLive(action === "logout"
-      ? "退出未确认，数据已清除。请重试退出。"
-      : "Live 会话或数据读取失败，请登录或刷新。");
+  } catch (error) {
+    if (epoch !== liveEpoch) return;
+    if (action === "logout") {
+      clearLive("退出未确认，数据已清除。请重试退出。");
+    } else if (loginPending) {
+      // Do not automatically restore a previous session after a failed login,
+      // or replace the actionable error with a background polling message.
+      livePaused = true;
+      const status = error instanceof ConsoleHTTPError && error.path === "/api/v1/console/login" ? error.status : null;
+      clearLive(status === 401 ? "登录失败，用户名或密码不正确。请重试。"
+        : status === 429 ? "登录请求过于频繁，请稍后重试。"
+        : "登录未确认，请检查服务连接后重试。");
+    } else if (error instanceof ConsoleHTTPError && error.path === "/api/v1/console/session" && error.status === 401) {
+      // A denied session is a normal signed-out state. Explicit login or
+      // refresh can recheck it; do not repeatedly lock the sign-in UI.
+      livePaused = true;
+      clearLive("未登录或会话已过期，请登录。", { neutral: true });
+    } else {
+      clearLive("Live 数据读取或验证失败，请刷新重试。");
+    }
   } finally {
     liveBusy = false;
     liveControls();
@@ -1000,7 +1028,14 @@ function invalidateLive() {
   liveRefreshPending = false;
   liveEpoch++;
   $("password").value = "";
-  clearLive("Live 数据已清除，返回页面后重新验证");
+  // A paused, failed state already contains no data or filters. Keep its
+  // explicit retry guidance: resumeLive intentionally will not poll it.
+  if (livePaused && state.failed) return;
+  if (livePaused) {
+    clearLive("退出未确认，数据已清除。请重试退出。");
+  } else {
+    clearLive("Live 数据已清除，返回页面后重新验证。", { neutral: true });
+  }
 }
 
 async function refresh() {

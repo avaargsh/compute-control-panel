@@ -104,7 +104,10 @@ async function main() {
     await send("Page.enable");
     const navigation = await send("Page.navigate", { url: origin + "/" });
     assert.equal(navigation.errorText, undefined, "navigation failed");
-    await until(async () => (await connection())?.includes("Live 会话或数据读取失败"), "anonymous denied");
+    await until(async () => (await connection())?.includes("未登录或会话已过期，请登录"), "anonymous login guidance");
+    assert.equal(await evaluate(byID("connection") + '.classList.contains("waiting")'), true);
+    assert.equal(await evaluate(byID("connection") + '.classList.contains("error")'), false);
+    assert.ok((await view()).includes("未登录或会话已过期") && (await view()).includes("没有模拟数据回退"));
     assert.equal(await evaluate("document.body.dataset.mode"), "live");
     assert.ok(!(await view()).includes("browser-live-node"));
     await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
@@ -124,13 +127,19 @@ async function main() {
         }) && username.getBoundingClientRect().bottom < password.getBoundingClientRect().top &&
         document.documentElement.scrollWidth <= innerWidth;
     })()`), true, "mobile login form keeps labeled controls within the viewport");
-    await evaluate(byID("username") + '.value="admin";' + byID("password") + '.value="browser-fixture-password";' + byID("password") + ".focus()");
+    await evaluate(byID("username") + '.value="admin";' + byID("password") + '.value="wrong-fixture-password";' + byID("login") + ".click()");
+    await until(async () => (await connection())?.includes("用户名或密码不正确"), "wrong password guidance");
+    assert.equal(await evaluate(byID("password") + ".value"), "");
+    assert.equal(await evaluate(byID("connection") + '.classList.contains("error")'), true);
+    assert.ok((await view()).includes("用户名或密码不正确") && !(await view()).includes("browser-live-node"));
+    await evaluate(byID("password") + '.value="browser-fixture-password";' + byID("password") + ".focus()");
     // Send real browser keyboard input so the native submit behavior, not a
     // synthetic click or submit event, is subject to the acceptance check.
     const enter = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 };
     await send("Input.dispatchKeyEvent", { ...enter, type: "keyDown", text: "\r", unmodifiedText: "\r" });
     await send("Input.dispatchKeyEvent", { ...enter, type: "keyUp" });
     await until(async () => (await connection()) === "Live 数据已验证", "authenticated live observation");
+    assert.equal(await evaluate(byID("connection") + '.classList.contains("waiting") || ' + byID("connection") + '.classList.contains("error")'), false);
     assert.equal(await evaluate("location.href"), origin + "/", "login must not navigate");
     await send("Emulation.clearDeviceMetricsOverride");
     assert.equal(await evaluate(byID("password") + ".value"), "");
@@ -354,7 +363,8 @@ async function main() {
     assert.equal(await evaluate(byID("record-prev") + ".disabled"), false);
     assert.equal(await evaluate(byID("record-next") + ".disabled"), true);
     await evaluate(byID("refresh") + ".click()");
-    await until(async () => (await connection())?.includes("Live 会话或数据读取失败"), "upstream denial");
+    await until(async () => (await connection())?.includes("Live 数据读取或验证失败，请刷新重试"), "upstream denial");
+    assert.equal(await evaluate(byID("connection") + '.classList.contains("error")'), true);
     assert.ok(!(await view()).includes("GPU 资源上报详情"), "failed read must close GPU detail");
     assert.ok(!(await view()).includes("nvidia.com/gpu"), "old resource retained");
     assert.ok(!(await view()).includes("browser-live-node"), "old node retained");
@@ -366,6 +376,7 @@ async function main() {
     assert.ok((await view()).includes("没有模拟数据回退"), "missing no-fallback warning");
     await evaluate(byID("logout") + ".click()");
     await until(async () => (await connection()) === "已退出登录", "logout");
+    assert.equal(await evaluate(byID("connection") + '.classList.contains("waiting") && !' + byID("connection") + '.classList.contains("error")'), true);
     assert.equal(await evaluate(byID("password") + ".value"), "");
     assert.equal(await evaluate('fetch("/api/v1/console/session", {cache:"no-store"}).then(r=>r.status)'), 401);
     assert.equal(await evaluate("localStorage.length + sessionStorage.length"), 0);

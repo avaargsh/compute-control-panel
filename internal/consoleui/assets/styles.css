@@ -55,6 +55,7 @@ h1 { font-size: 25px; margin: 0; letter-spacing: -.8px; font-weight: 750; }
 .session-panel :disabled { opacity: .55; cursor: not-allowed; }
 .status-strip { display: flex; flex-wrap: wrap; gap: 12px 28px; align-items: center; background: #eaf2f7; border: 1px solid #dae6ee; padding: 12px 15px; border-radius: 9px; margin-bottom: 22px; font-size: 11px; color: #62758a; }
 .status-label { font-weight: 700; color: #256d54; }
+.status-label.waiting { color: #526982; }
 .status-label.error { color: #b04538; }
 .status-detail strong { color: #31465d; font-weight: 600; margin-left: 5px; font-variant-numeric: tabular-nums; }
 /* Keep controls outside the re-rendered tables, with a compact mobile layout. */

@@ -1074,7 +1074,7 @@ test("live login and logout reuse same-origin endpoints and reject unverified re
 });
 
 
-async function liveLifecycle(load, snapshot = (n, record) => record(n === 2 ? "invalidated-node" : "current-node")) {
+async function liveLifecycle(load, snapshot = (n, record) => record(n === 2 ? "invalidated-node" : "current-node"), initiallyAuthenticated = true) {
   const ids = new Map();
   const get = (id) => {
     if (!ids.has(id)) ids.set(id, new Element());
@@ -1097,14 +1097,18 @@ async function liveLifecycle(load, snapshot = (n, record) => record(n === 2 ? "i
       return [owner, linkedQuantity(owner, "example.com/gpu")];
     })(),
   });
-  let resolveRead, reads = 0, authenticated = true, failLogout = false, failLogin = false, interval;
+  let resolveRead, reads = 0, sessionReads = 0, authenticated = initiallyAuthenticated;
+  let failLogout = false, loginStatus = 0, observationStatus = 0, interval;
   const loginAttempts = [];
   const gate = new Promise(resolve => { resolveRead = resolve; });
   const fetcher = async (path, options) => {
-    if (path.endsWith("/session")) return { ok: authenticated, json: async () => session };
+    if (path.endsWith("/session")) {
+      sessionReads++;
+      return { ok: authenticated, status: authenticated ? 200 : 401, json: async () => session };
+    }
     if (path.endsWith("/login")) {
       loginAttempts.push(JSON.parse(options.body));
-      if (failLogin) return { ok: false };
+      if (loginStatus) return { ok: false, status: loginStatus };
       authenticated = true;
       return { ok: true, json: async () => ({ authenticated: true }) };
     }
@@ -1116,6 +1120,7 @@ async function liveLifecycle(load, snapshot = (n, record) => record(n === 2 ? "i
     if (path.endsWith("/observations")) {
       const n = ++reads;
       if (n === 2) await gate;
+      if (observationStatus) return { ok: false, status: observationStatus };
       return { ok: true, json: async () => snapshot(n, record) };
     }
     throw new Error("unexpected path");
@@ -1125,7 +1130,10 @@ async function liveLifecycle(load, snapshot = (n, record) => record(n === 2 ? "i
   await ready;
   return { get, doc, win, selectClusters: () => clusters.click(), reads: () => reads, resolveRead, tick: () => interval(),
     failLogout: () => { failLogout = true; },
-    failLogin: (value) => { failLogin = value; },
+    failLogin: (status) => { loginStatus = status; },
+    failObservation: (status) => { observationStatus = status; },
+    expireSession: () => { authenticated = false; },
+    sessionReads: () => sessionReads,
     loginAttempts: () => loginAttempts,
     view: () => text(get("view")),
     click: (label) => clickViewButton(get("view"), label),
@@ -1144,13 +1152,21 @@ test("Live login form prevents native submission, clears credentials and seriali
   };
   ui.get("username").value = "fixture-admin";
   ui.get("password").value = "wrong-password";
-  ui.failLogin(true);
+  ui.failLogin(401);
   await submit();
   assert.equal(ui.get("password").value, "");
-  assert.match(ui.get("connection").textContent, /请登录或刷新/);
+  assert.match(ui.get("connection").textContent, /用户名或密码不正确/);
   assert.equal(ui.get("login").disabled, false);
   assert.ok(!ui.view().includes("current-node"));
-  ui.failLogin(false);
+  const before = ui.sessionReads();
+  ui.tick();
+  assert.equal(ui.sessionReads(), before, "failed login remains stable until explicit retry");
+  ui.failLogin(429);
+  ui.get("password").value = "rate-limited-password";
+  await submit();
+  assert.match(ui.get("connection").textContent, /请求过于频繁/);
+  assert.equal(ui.get("password").value, "");
+  ui.failLogin(0);
   ui.get("password").value = "fixture-password";
   const pending = submit();
   assert.equal(ui.get("password").value, "");
@@ -1160,6 +1176,7 @@ test("Live login form prevents native submission, clears credentials and seriali
   await submit();
   assert.deepEqual(ui.loginAttempts(), [
     { username: "fixture-admin", password: "wrong-password" },
+    { username: "fixture-admin", password: "rate-limited-password" },
     { username: "fixture-admin", password: "fixture-password" },
   ]);
   ui.resolveRead();
@@ -1167,6 +1184,76 @@ test("Live login form prevents native submission, clears credentials and seriali
   assert.equal(ui.get("connection").textContent, "Live 数据已验证");
   assert.equal(ui.get("login").disabled, false);
   assert.equal(ui.get("password").value, "");
+});
+
+test("Live first entry and expired session guide login and stop anonymous background requests", async () => {
+  const ui = await liveLifecycle(ctx => vm.runInNewContext(app, ctx, { filename: "app.js" }), undefined, false);
+  assert.match(ui.get("connection").textContent, /未登录或会话已过期，请登录/);
+  assert.ok(ui.view().some(value => value.includes("未登录或会话已过期") && value.includes("没有模拟数据回退")));
+  assert.equal(ui.reads(), 0);
+  assert.equal(ui.sessionReads(), 1);
+  ui.hide();
+  ui.show();
+  assert.match(ui.get("connection").textContent, /未登录或会话已过期，请登录/);
+  ui.tick();
+  assert.equal(ui.sessionReads(), 1);
+  ui.get("username").value = "fixture-admin";
+  ui.get("password").value = "fixture-password";
+  await ui.get("login-form").submit({ preventDefault() {} });
+  assert.equal(ui.get("connection").textContent, "Live 数据已验证");
+  assert.ok(ui.view().includes("current-node"));
+  // Session expiry at the second fence must discard the newly fetched data.
+  const pending = ui.get("refresh").click();
+  for (let i = 0; i < 32 && ui.reads() < 2; i++) await Promise.resolve();
+  assert.equal(ui.reads(), 2);
+  ui.expireSession();
+  ui.resolveRead();
+  await pending;
+  assert.match(ui.get("connection").textContent, /未登录或会话已过期，请登录/);
+  assert.ok(!ui.view().includes("current-node") && !ui.view().includes("invalidated-node"));
+  const expired = ui.sessionReads();
+  ui.tick();
+  assert.equal(ui.sessionReads(), expired);
+  await ui.get("refresh").click();
+  assert.equal(ui.sessionReads(), expired + 1, "explicit refresh still rechecks session");
+});
+
+test("Live rejected login never automatically restores an older session or loses retry guidance", async () => {
+  const ui = await liveLifecycle(ctx => vm.runInNewContext(app, ctx, { filename: "app.js" }));
+  ui.failLogin(401);
+  ui.get("username").value = "fixture-admin";
+  ui.get("password").value = "wrong-password";
+  await ui.get("login-form").submit({ preventDefault() {} });
+  assert.match(ui.get("connection").textContent, /用户名或密码不正确/);
+  assert.ok(!ui.view().includes("current-node"));
+  const reads = ui.sessionReads();
+  ui.hide();
+  ui.show();
+  ui.tick();
+  assert.match(ui.get("connection").textContent, /用户名或密码不正确/);
+  assert.equal(ui.sessionReads(), reads);
+  assert.ok(!ui.view().includes("current-node"));
+  ui.resolveRead();
+  await ui.get("refresh").click();
+  assert.equal(ui.get("connection").textContent, "Live 数据已验证");
+  assert.ok(ui.view().includes("invalidated-node"));
+});
+
+test("Live successful login followed by observation denial is not reported as bad credentials", async () => {
+  const ui = await liveLifecycle(ctx => vm.runInNewContext(app, ctx, { filename: "app.js" }), undefined, false);
+  ui.failObservation(502);
+  ui.get("username").value = "fixture-admin";
+  ui.get("password").value = "fixture-password";
+  await ui.get("login-form").submit({ preventDefault() {} });
+  assert.match(ui.get("connection").textContent, /数据读取或验证失败，请刷新重试/);
+  assert.ok(ui.view().some(value => value.includes("数据读取或验证失败") && value.includes("没有模拟数据回退")));
+  assert.ok(!ui.view().includes("current-node"));
+  ui.failObservation(0);
+  ui.resolveRead();
+  ui.tick();
+  for (let i = 0; i < 64 && ui.get("connection").textContent !== "Live 数据已验证"; i++) await Promise.resolve();
+  assert.equal(ui.get("connection").textContent, "Live 数据已验证", "upstream read errors remain eligible for background recovery");
+  assert.ok(ui.view().includes("invalidated-node"));
 });
 
 test("Live periodic refresh leaves credential fields editable without submitting or retaining old data", async () => {
