@@ -103,8 +103,30 @@ async function main() {
     assert.ok((await view()).includes("browser-live-node"));
     await evaluate('document.querySelector(\'[data-page="gpus"]\').click()');
     const gpu = await view();
-    assert.ok(gpu.includes("nvidia.com/gpu") && gpu.includes("Allocatable") && gpu.includes("非空闲数"), "GPU resource rendering");
+    assert.ok(gpu.includes("nvidia.com/gpu") && gpu.includes("Allocatable") && gpu.includes("不代表空闲 GPU"), "GPU resource rendering");
     assert.ok(gpu.includes("4") && gpu.includes("3"), "fixture resource counts");
+    assert.ok(gpu.includes("节点上报值不能证明 GPU 空闲") &&
+      gpu.includes("核对设备观测和工作负载分配") &&
+      gpu.includes("NODE_ALLOCATABLE_NOT_FREE_CAPACITY"), "diagnosis retains source evidence");
+    await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+    await until(() => evaluate('innerWidth === 390'), "narrow viewport");
+    const narrowGPU = await evaluate(`(() => {
+      const wrap = document.querySelector(".panel-compact .table-wrap");
+      const row = wrap.querySelector("tbody tr");
+      const visibleLabels = [...row.querySelectorAll(".compact-label")]
+        .filter(label => getComputedStyle(label).display !== "none");
+      return {
+        fitsViewport: document.documentElement.scrollWidth === document.documentElement.clientWidth,
+        noTableScroll: wrap.scrollWidth <= wrap.clientWidth,
+        role: wrap.querySelector("table").getAttribute("role"),
+        labels: visibleLabels.map(label => label.textContent),
+      };
+    })()`);
+    assert.deepEqual(narrowGPU, {
+      fitsViewport: true, noTableScroll: true, role: "table",
+      labels: ["资源名", "节点", "容量", "Allocatable", "状态", "证据原因", "观察时间"],
+    }, "all GPU evidence fields must be readable at 390px without sideways scrolling");
+    await send("Emulation.clearDeviceMetricsOverride");
     await evaluate(byID("refresh") + ".click()");
     await until(async () => (await connection())?.includes("Live 会话或数据读取失败"), "upstream denial");
     assert.ok(!(await view()).includes("nvidia.com/gpu"), "old resource retained");

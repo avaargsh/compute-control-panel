@@ -59,8 +59,8 @@ function metric(title, value, hint) {
   return card;
 }
 
-function panel(title, subtitle, labels, rows) {
-  const box = node("section", "panel");
+function panel(title, subtitle, labels, rows, compact = false) {
+  const box = node("section", compact ? "panel panel-compact" : "panel");
   const header = node("div", "panel-head");
   header.append(node("h2", "", title));
   header.append(node("span", "", subtitle));
@@ -69,16 +69,36 @@ function panel(title, subtitle, labels, rows) {
   const table = node("table");
   const thead = node("thead");
   const tr = node("tr");
-  for (const label of labels) tr.append(node("th", "", label));
+  if (compact) {
+    for (const [element, role] of [[table, "table"], [thead, "rowgroup"], [tr, "row"]]) {
+      element.setAttribute("role", role);
+    }
+    table.setAttribute("aria-label", title);
+  }
+  for (const label of labels) {
+    const th = node("th", "", label);
+    th.setAttribute("scope", "col");
+    if (compact) th.setAttribute("role", "columnheader");
+    tr.append(th);
+  }
   thead.append(tr);
   table.append(thead);
   const tbody = node("tbody");
+  if (compact) tbody.setAttribute("role", "rowgroup");
   for (const row of rows) {
     const line = node("tr");
-    for (const cell of row) {
+    if (compact) line.setAttribute("role", "row");
+    for (const [index, cell] of row.entries()) {
       const td = node("td");
+      if (compact) {
+        td.setAttribute("role", "cell");
+        const label = node("span", "compact-label", labels[index]);
+        label.setAttribute("aria-hidden", "true");
+        td.append(label);
+      }
       if (typeof cell === "string" || typeof cell === "number") {
-        td.textContent = String(cell);
+        if (compact) td.append(node("span", "", String(cell)));
+        else td.textContent = String(cell);
       } else if (cell instanceof Node) {
         td.append(cell);
       }
@@ -139,7 +159,7 @@ function renderDashboard(root) {
     liveMode ? "仅当前授权项目的观察结果" : "集群连接未实际建立"));
   cards.append(metric("节点上报数量", nodes.length, "包含正常与异常节点"));
   cards.append(metric("GPU 资源上报容量", sumReported(gpus, "capacity"),
-    "来自 Node.status.capacity · 非空闲数量"));
+    "来自 Node.status.capacity · 不代表空闲 GPU"));
   root.append(cards);
   root.append(panel("节点状态", liveMode ? "观察来源：Kubernetes Node.status" : "观察来源：synthetic/demo", ["节点", "集群", "状态", "诊断代码", "观察时间"], nodeRows(nodes)));
   root.append(note("注意：节点的 allocatable 是 Kubernetes 声明的可分配资源总量，不代表当前空闲 GPU；GPU 物理 UID、占用和释放状态需要独立证据。"));
@@ -158,12 +178,41 @@ function renderClusters(root) {
   root.append(note("源数据缺失、过期或状态不明确时，界面会展示 UNKNOWN/STALE；不将未知状态默认渲染为正常。"));
 }
 
+const gpuDiagnosisHints = new Map([
+  ["NODE_ALLOCATABLE_NOT_FREE_CAPACITY", ["节点上报值不能证明 GPU 空闲", "核对设备观测和工作负载分配后，再判断设备是否可用。"]],
+  ["OBSERVATION_EXPIRED", ["观察已过期", "刷新数据；若仍过期，检查观测源是否持续上报。"]],
+  ["OBSERVATION_IN_FUTURE", ["观察时间晚于当前时间", "核对浏览器和观测源的时钟；时间一致后再刷新。"]],
+  ["OBSERVATION_INVALID", ["观察证据不完整", "检查来源、观察时间和有效期，确认后再刷新。"]],
+]);
+
+function gpuDiagnosis(item) {
+  const sourceCode = typeof item.reason_code === "string" ? item.reason_code : "";
+  const observed = Date.parse(item.observed_at);
+  const expires = Date.parse(item.expires_at);
+  let code = sourceCode;
+  if (sourceCode === "OBSERVATION_INVALID" || !Number.isFinite(observed) ||
+      !Number.isFinite(expires) || expires <= observed) {
+    code = "OBSERVATION_INVALID";
+  } else if (effectiveStatus(item) === "STALE") {
+    code = "OBSERVATION_EXPIRED";
+  } else if (Date.now() < observed) {
+    code = "OBSERVATION_IN_FUTURE";
+  }
+  const [label, next] = gpuDiagnosisHints.get(code) ??
+    ["原因尚未解释", "核对观测来源和原始证据码，不要据此判断设备可用。"];
+  const diagnosis = node("div", "gpu-diagnosis");
+  diagnosis.append(node("strong", "name", label));
+  diagnosis.append(node("span", "diagnosis-next", next));
+  diagnosis.append(node("code", "diagnosis-code mono", sourceCode || "未提供原始证据码"));
+  return diagnosis;
+}
+
 function renderGPUs(root) {
   const items = gpuItems();
   const cards = node("div", "card-grid");
   cards.append(metric("GPU 扩展资源类型", items.length, "按节点与资源名称统计"));
   cards.append(metric("Node 上报 Capacity", sumReported(items, "capacity"), "节点声明总量 · 非可用卡数"));
-  cards.append(metric("Node 上报 Allocatable", sumReported(items, "allocatable"), "非空闲数 · 不扣除运行中 Pod"));
+  cards.append(metric("Node 上报 Allocatable", sumReported(items, "allocatable"), "不代表空闲 GPU · 未扣除运行中 Pod 的占用"));
   root.append(cards);
   const rows = items.map((item) => [
     node("strong", "name", item.reported_quantity?.resource_name ?? "未知资源类型"),
@@ -171,10 +220,10 @@ function renderGPUs(root) {
     node("span", "mono", reportedQuantity(item, "capacity") ?? "—"),
     node("span", "mono", reportedQuantity(item, "allocatable") ?? "—"),
     pill(item),
-    node("span", "mono", item.reason_code || "—"),
+    gpuDiagnosis(item),
     timeLabel(item.observed_at),
   ]);
-  root.append(panel("GPU 资源记录", "不是设备清单，也不是实际使用率", ["资源名", "节点", "容量", "Allocatable", "状态", "证据原因", "观察时间"], rows));
+  root.append(panel("GPU 资源记录", "不是设备清单，也不是实际使用率", ["资源名", "节点", "容量", "Allocatable", "状态", "证据原因", "观察时间"], rows, true));
   root.append(note("该视图不包含 PCIe 拓扑、HBM、GPU 使用率、物理设备 UID 或 GPU RELEASED。引入真实 DRA/HAMi 证据前，不得用于成本 FINAL。"));
 }
 
