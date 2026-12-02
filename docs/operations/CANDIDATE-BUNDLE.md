@@ -114,7 +114,8 @@ bin/compute-control-panel --observe-nvidia --html > observation.html
 
 Open `observation.html` locally in a browser. It displays the exact NVML bytes,
 approximate B/MiB/GiB and occupancy, separate GPU and memory activity, SMI memory,
-temperature, ECC and UTC sampling intervals. The compact device index compares
+temperature, ECC and UTC sampling intervals. The first-screen device link opens
+the compact device index, which compares
 readings across GPUs, distinguishes unsupported values from measured zero, and
 links each UUID to its detailed card using only local document fragments. It
 contains no scripts or remote

@@ -445,7 +445,7 @@ if [[ -n "${CCP_TEST_CHROME:-}" ]]; then
   report_browser_log="$(timeout 75s node cmd/ccp-console/browser_smoke.cjs "$CCP_TEST_CHROME" "$run_dir/nvidia-mixed.html" --nvidia-report)"
   printf '%s\n' "$report_browser_log"
   grep -Fx 'installed_nvidia_html_browser=PASS offline=verified responsive=320,390,768,1440 physical_gpu=false' <<<"$report_browser_log"
-  grep -Fx 'installed_nvidia_html_index=PASS mixed_devices=verified uuid_join=verified keyboard=verified fragments=local_only zero_vs_unsupported=verified physical_gpu=false' <<<"$report_browser_log"
+  grep -Fx 'installed_nvidia_html_index=PASS mixed_devices=verified uuid_join=verified keyboard=verified first_screen=320x667 fragments=local_only zero_vs_unsupported=verified physical_gpu=false' <<<"$report_browser_log"
   browser_log="$(timeout 75s node cmd/ccp-console/browser_smoke.cjs "$CCP_TEST_CHROME" "$base" --demo)"
   printf '%s\n' "$browser_log"
   grep -Fx 'installed_demo_chromium=PASS data_mode=demo diagnostic_journey=verified mobile=verified physical_gpu=false' <<<"$browser_log"

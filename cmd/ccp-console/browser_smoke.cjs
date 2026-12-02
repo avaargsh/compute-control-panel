@@ -157,7 +157,7 @@ async function main() {
         assert.ok(text.includes(expected), expected);
       }
       assert.equal(await evaluate('document.querySelectorAll("script,iframe,form,link,img,[src]").length'), 0);
-      assert.equal(await evaluate(`[...document.querySelectorAll("a")].length===4 &&
+      assert.equal(await evaluate(`[...document.querySelectorAll("a")].length===5 &&
         [...document.querySelectorAll("a")].every(a=>a.getAttribute("href").startsWith("#") &&
           document.getElementById(a.hash.slice(1)) && a.origin===location.origin && a.pathname===location.pathname)`),true);
       assert.ok((await evaluate('document.querySelector(\'meta[http-equiv="Content-Security-Policy"]\').content')).includes("default-src 'none'"));
@@ -169,7 +169,13 @@ async function main() {
           [...document.querySelectorAll(".device,.metric,.notice,.index-row,.index-sample,.jump")].every(e => e.getBoundingClientRect().left >= 0 && e.getBoundingClientRect().right <= innerWidth) &&
           [...document.querySelectorAll(".jump")].every(e=>e.getBoundingClientRect().height>=44)`), true, "report fits " + width);
       }
-      await send("Emulation.setDeviceMetricsOverride",{width:320,height:800,deviceScaleFactor:1,mobile:false});
+      await send("Emulation.setDeviceMetricsOverride",{width:320,height:667,deviceScaleFactor:1,mobile:false});
+      await until(()=>evaluate("innerWidth===320 && innerHeight===667"),"first mobile viewport");
+      assert.equal(await evaluate(`(() => {
+        window.scrollTo(0,0);
+        const box=document.getElementById("device-index-action").getBoundingClientRect();
+        return box.top>=0 && box.bottom<=innerHeight && box.height>=44;
+      })()`),true,"first-screen device index entry");
       async function activate(selector,target) {
         await evaluate(`document.querySelector(${JSON.stringify(selector)}).focus()`);
         await send("Input.dispatchKeyEvent",{type:"keyDown",key:"Enter",code:"Enter",windowsVirtualKeyCode:13});
@@ -177,12 +183,13 @@ async function main() {
         await until(async()=>await evaluate("location.hash === "+JSON.stringify("#"+target)), "fragment target "+target);
         assert.equal(await evaluate("document.activeElement.id"),target,"native fragment keyboard focus");
       }
+      await activate("#device-index-action","gpu-index");
       await activate('.index-row a[href="#device-'+second+'"]',"device-"+second);
       await activate('#device-'+second+' a',"gpu-index");
       assert.equal(await evaluate('performance.getEntriesByType("resource").length'), 0);
       assert.equal(exceptions.length, 0);
       console.log("installed_nvidia_html_browser=PASS offline=verified responsive=320,390,768,1440 physical_gpu=false");
-      console.log("installed_nvidia_html_index=PASS mixed_devices=verified uuid_join=verified keyboard=verified fragments=local_only zero_vs_unsupported=verified physical_gpu=false");
+      console.log("installed_nvidia_html_index=PASS mixed_devices=verified uuid_join=verified keyboard=verified first_screen=320x667 fragments=local_only zero_vs_unsupported=verified physical_gpu=false");
       return;
     }
     if (demoMode) {

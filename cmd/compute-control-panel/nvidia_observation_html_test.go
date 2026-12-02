@@ -50,7 +50,7 @@ func TestNVIDIAHTMLReport(t *testing.T) {
 	for _, expected := range []string{
 		`href="#device-` + uuid + `"`, `id="device-` + uuid + `"`,
 		`href="#device-` + other + `"`, `id="device-` + other + `"`,
-		`href="#gpu-index"`, `id="gpu-index"`,
+		`href="#gpu-index"`, `id="gpu-index"`, `id="device-index-action"`,
 		`<span class="index-value">0%</span>`, `<span class="index-value">未支持</span>`,
 		"约 1.00 MiB / 8.00 GiB", "约 0 B / 8.00 GiB",
 	} {
@@ -58,7 +58,7 @@ func TestNVIDIAHTMLReport(t *testing.T) {
 			t.Errorf("report quick index missing %q", expected)
 		}
 	}
-	if strings.Count(html, `class="index-row"`) != 2 || strings.Count(html, `href="#gpu-index"`) != 2 {
+	if strings.Count(html, `class="index-row"`) != 2 || strings.Count(html, `href="#gpu-index"`) != 3 {
 		t.Fatal("one overview row and return link required per observed UUID")
 	}
 	out.Reset()
