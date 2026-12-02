@@ -16,7 +16,7 @@ const recordPageSize = 50;
 const recordFilters = { clusters: newRecordFilter(), gpus: newRecordFilter() };
 
 function newRecordFilter() {
-  return { query: "", status: "ALL", page: 0 };
+  return { query: "", status: "ALL", resourceName: "", page: 0 };
 }
 
 function activeRecordFilter() {
@@ -299,6 +299,47 @@ function renderReportedGroups(root, groups, now) {
   }
 }
 
+// Values beginning with "!" cannot be valid extended resource names.
+// null in the filter represents an invalid/missing reported resource name.
+const invalidResourceOption = "!invalid";
+const absentResourceOption = "!absent";
+
+function syncResourceFilter(filter) {
+  const field = $("record-resource-field");
+  const select = $("record-resource");
+  const visible = state.page === "gpus" && !state.failed;
+  const ready = visible && state.loaded;
+  field.hidden = !visible;
+  select.disabled = !ready;
+  const choices = [["", "全部资源类型"]];
+  let selected = "";
+  if (ready) {
+    const groups = groupReported(gpuItems());
+    for (const name of [...groups.keys()].filter(name => name !== null).sort()) choices.push([name, name]);
+    if (groups.has(null)) choices.push([invalidResourceOption, "资源名缺失或无效"]);
+    if (filter.resourceName !== "") {
+      if (groups.has(filter.resourceName)) selected = filter.resourceName ?? invalidResourceOption;
+      else {
+        // Keep the filter narrow, but don't put an old snapshot name into
+        // the current controls when it no longer has authorized evidence.
+        choices.push([absentResourceOption, "已选类型本次未上报"]);
+        selected = absentResourceOption;
+      }
+    }
+  }
+  // Avoid replacing unchanged options during typing or freshness repaint.
+  if (select.children.length !== choices.length ||
+      choices.some(([value, label], i) => select.children[i].value !== value || select.children[i].textContent !== label)) {
+    clear(select);
+    for (const [value, label] of choices) {
+      const option = node("option", "", label);
+      option.value = value;
+      select.append(option);
+    }
+  }
+  if (select.value !== selected) select.value = selected;
+}
+
 function syncRecordControls() {
   const filter = activeRecordFilter();
   $("record-filter").hidden = !filter || state.failed;
@@ -308,6 +349,7 @@ function syncRecordControls() {
   const status = filter?.status ?? "ALL";
   if ($("record-query").value !== query) $("record-query").value = query;
   if ($("record-status").value !== status) $("record-status").value = status;
+  syncResourceFilter(filter);
   $("record-prev").disabled = true;
   $("record-next").disabled = true;
   $("record-count").textContent = state.loaded && !state.failed ? "" : "正在读取…";
@@ -315,6 +357,8 @@ function syncRecordControls() {
 }
 
 function recordMatches(item, filter) {
+  if (filter.resourceName !== "" &&
+      (item.resource?.kind !== "NodeGPUResource" || reportedResourceName(item) !== filter.resourceName)) return false;
   const status = effectiveStatus(item);
   if (filter.status === "ATTENTION" && status === "AVAILABLE") return false;
   if (filter.status !== "ALL" && filter.status !== "ATTENTION" && status !== filter.status) return false;
@@ -1014,6 +1058,17 @@ $("record-status").addEventListener("change", () => changeRecordFilter(filter =>
   filter.status = statusValues.has(status) || status === "ATTENTION" ? status : "ALL";
   filter.page = 0;
 }));
+$("record-resource").addEventListener("change", () => {
+  if (state.page !== "gpus" || !state.loaded || state.failed) return;
+  const value = $("record-resource").value;
+  if (value === absentResourceOption) return;
+  const name = value === invalidResourceOption ? null : value;
+  if (name !== "" && !gpuItems().some(item => reportedResourceName(item) === name)) return;
+  changeRecordFilter(filter => {
+    filter.resourceName = name;
+    filter.page = 0;
+  });
+});
 $("record-reset").addEventListener("click", () => changeRecordFilter(filter => {
   Object.assign(filter, newRecordFilter());
 }));

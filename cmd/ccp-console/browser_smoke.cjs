@@ -187,8 +187,20 @@ async function main() {
     }, "GPU provenance and diagnostics must fit the narrow viewport");
     assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 3 / 3 · 显示 1–3");
     assert.equal(await evaluate(byID("record-prev") + ".disabled && " + byID("record-next") + ".disabled"), true);
+    const resourceChoices = () => evaluate('Array.from(document.getElementById("record-resource").options, option => option.value)');
+    const selectResource = name => evaluate(byID("record-resource") + ".value=" + JSON.stringify(name) + ";" +
+      byID("record-resource") + '.dispatchEvent(new Event("change", {bubbles:true}))');
+    assert.deepEqual(await resourceChoices(), ["", "huawei.com/Ascend910", "nvidia.com/gpu", "nvidia.com/mig-1g.10gb"]);
+    assert.equal(await evaluate(byID("record-resource") + ".getBoundingClientRect().right <= innerWidth"), true);
+    await evaluate(byID("record-resource") + ".focus()");
+    await selectResource("nvidia.com/gpu");
+    assert.equal(await evaluate("document.activeElement.id"), "record-resource");
+    assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 1 / 3 · 显示 1–1");
+    assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("#view .panel:last-of-type tbody tr"), row => row.cells[0].lastElementChild.textContent)'), ["nvidia.com/gpu"]);
     await evaluate(byID("record-query") + '.focus();' + byID("record-query") + '.value="MIG";' +
       byID("record-query") + '.dispatchEvent(new Event("input", {bubbles:true}))');
+    assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 0 / 3");
+    await selectResource("nvidia.com/mig-1g.10gb");
     assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 1 / 3 · 显示 1–1");
     assert.equal(await evaluate("document.activeElement.id"), "record-query");
     assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("#view .panel:last-of-type tbody tr"), row => row.cells[0].lastElementChild.textContent)'), ["nvidia.com/mig-1g.10gb"]);
@@ -199,6 +211,7 @@ async function main() {
     assert.ok((await view()).includes("没有符合筛选条件的记录"));
     await evaluate(byID("record-reset") + ".click()");
     assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 3 / 3 · 显示 1–3");
+    assert.equal(await evaluate(byID("record-resource") + ".value"), "");
     assert.equal((await evidence("#view .panel:last-of-type tbody tr")).length, 3);
     // The upstream narrow GPU layout remains compact. In a wider viewport
     // where the table does scroll, exercise the timer's passive repaint.
@@ -254,6 +267,7 @@ async function main() {
     assert.ok((await evaluate("document.activeElement.id")).startsWith("gpu-report-"));
     assert.equal(await evaluate('document.querySelector(".gpu-detail") === null'), true);
     await evaluate(byID("record-query") + '.value="nvidia.com/gpu";' + byID("record-query") + '.dispatchEvent(new Event("input", {bubbles:true}))');
+    await selectResource("nvidia.com/gpu");
     await evaluate('document.querySelector("#view .node-detail-link").click()');
     assert.ok((await view()).includes("GPU 资源上报详情"));
     // Inspect the pending read synchronously, before any network response
@@ -279,6 +293,7 @@ async function main() {
     assert.equal(await evaluate("document.activeElement.id"), "password");
     assert.equal(await evaluate(byID("password") + ".value"), "draft-edited");
     assert.equal(await evaluate(byID("record-query") + ".value"), "nvidia.com/gpu");
+    assert.equal(await evaluate(byID("record-resource") + ".value"), "nvidia.com/gpu");
     const refreshed = await evidence("#view .gpu-detail");
     assert.equal(refreshed.length, 1);
     assert.equal(refreshed[0]["所属 Node UID（非设备 UID）"], "uid-live");
@@ -294,6 +309,8 @@ async function main() {
     assert.ok(!(await view()).includes("browser-live-node"), "old node retained");
     assert.ok(!(await view()).includes("uid-live"), "old node identity retained");
     assert.equal(await evaluate(byID("record-query") + ".value"), "");
+    assert.deepEqual(await resourceChoices(), [""]);
+    assert.equal(await evaluate(byID("record-resource-field") + ".hidden"), true);
     assert.equal(await evaluate(byID("record-filter") + ".hidden"), true);
     assert.ok((await view()).includes("没有模拟数据回退"), "missing no-fallback warning");
     await evaluate(byID("logout") + ".click()");

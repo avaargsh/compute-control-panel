@@ -254,6 +254,15 @@ function query(ui, value) {
   ui.get("record-query").input();
 }
 
+function resourceFilter(ui, value) {
+  ui.get("record-resource").value = value;
+  ui.get("record-resource").change();
+}
+
+function resourceOptions(ui) {
+  return ui.get("record-resource").children.map(option => option.value);
+}
+
 function statusFilter(ui, value) {
   ui.get("record-status").value = value;
   ui.get("record-status").change();
@@ -299,6 +308,61 @@ test("large node lists paginate and filter the raw details without changing auth
   statusFilter(ui, "DEGRADED");
   assert.equal(visible().length, 30);
   assert.equal(ui.readCount(), 1, "filtering and pagination are local only");
+});
+
+test("exact resource type separates prefix-neighbor accelerators and combines with local filters", async () => {
+  const ui = await preview([
+    quantity("4", "3", "nvidia.com/gpu"),
+    quantity("2", "2", "nvidia.com/gpu-shared"),
+    quantity("8", "6", "nvidia.com/mig-1g.10gb"),
+    quantity("5", "4", "nvidia.com/gpu"),
+  ]);
+  assert.deepEqual(resourceOptions(ui), ["", "nvidia.com/gpu", "nvidia.com/gpu-shared", "nvidia.com/mig-1g.10gb"]);
+  query(ui, "nvidia.com/gpu");
+  assert.equal(ui.get("record-count").textContent, "匹配 3 / 4 · 显示 1–3");
+  resourceFilter(ui, "nvidia.com/gpu");
+  assert.equal(ui.get("record-count").textContent, "匹配 2 / 4 · 显示 1–2");
+  assert.equal(metric(ui.view(), "GPU 扩展资源类型"), "3");
+  assert.ok(ui.rowTexts().some(row => JSON.stringify(row) === JSON.stringify(["nvidia.com/gpu-shared","1","2","2"])));
+  assert.ok(ui.rowTexts().some(row => JSON.stringify(row) === JSON.stringify(["nvidia.com/gpu","2","9","7"])));
+  query(ui, "shared");
+  assert.equal(ui.get("record-count").textContent, "匹配 0 / 4");
+  query(ui, "");
+  statusFilter(ui, "AVAILABLE");
+  assert.equal(ui.get("record-count").textContent, "匹配 0 / 4");
+  statusFilter(ui, "UNKNOWN");
+  assert.equal(ui.get("record-count").textContent, "匹配 2 / 4 · 显示 1–2");
+  ui.selectClusters();
+  assert.equal(ui.get("record-resource-field").hidden, true);
+  assert.deepEqual(resourceOptions(ui), [""]);
+  ui.selectGPUs();
+  assert.equal(ui.get("record-resource").value, "nvidia.com/gpu");
+  assert.equal(ui.get("record-count").textContent, "匹配 2 / 4 · 显示 1–2");
+  ui.get("record-reset").click();
+  assert.equal(ui.get("record-resource").value, "");
+  assert.equal(ui.get("record-count").textContent, "匹配 4 / 4 · 显示 1–4");
+  assert.equal(ui.readCount(), 1);
+});
+
+test("a disappearing exact resource filter never silently widens or exposes an old type in the selector", async () => {
+  const original = quantity("4", "3", "nvidia.com/gpu");
+  const shared = quantity("2", "2", "nvidia.com/gpu-shared");
+  const invalid = quantity("1", "1", "");
+  const ui = await preview([original, shared, invalid]);
+  assert.deepEqual(resourceOptions(ui), ["", "nvidia.com/gpu", "nvidia.com/gpu-shared", "!invalid"]);
+  resourceFilter(ui, "nvidia.com/gpu");
+  await ui.replaceItems([shared, invalid]);
+  assert.equal(ui.get("record-count").textContent, "匹配 0 / 2");
+  assert.equal(ui.get("record-resource").value, "!absent");
+  assert.deepEqual(resourceOptions(ui), ["", "nvidia.com/gpu-shared", "!invalid", "!absent"]);
+  assert.ok(!ui.get("record-resource").children.some(option => option.textContent === "nvidia.com/gpu"));
+  await ui.replaceItems([original, shared, invalid]);
+  assert.equal(ui.get("record-resource").value, "nvidia.com/gpu");
+  assert.equal(ui.get("record-count").textContent, "匹配 1 / 3 · 显示 1–1");
+  resourceFilter(ui, "!invalid");
+  assert.equal(ui.get("record-count").textContent, "匹配 1 / 3 · 显示 1–1");
+  ui.get("record-reset").click();
+  assert.equal(ui.get("record-count").textContent, "匹配 3 / 3 · 显示 1–3");
 });
 
 test("GPU filters do not change per-resource summaries or search a hidden device UID", async () => {
@@ -1185,4 +1249,34 @@ test("Live periodic refresh follows the verified Node to its new page, never ren
   assert.ok(ui.view().includes("节点观测详情") && ui.view().includes("uid-current-node"));
   await ui.get("logout").click();
   assert.ok(!ui.view().includes("节点观测详情") && !ui.view().includes("current-node"));
+});
+
+
+test("Live exact resource choices are withdrawn during verification and cleared on hidden session and logout", async () => {
+  const ui = await liveLifecycle(ctx => vm.runInNewContext(app, ctx, { filename: "app.js" }));
+  ui.click("current-node");
+  ui.click("example.com/gpu");
+  resourceFilter(ui, "example.com/gpu");
+  assert.equal(ui.get("record-resource").value, "example.com/gpu");
+  assert.deepEqual(resourceOptions(ui), ["", "example.com/gpu"]);
+  const pending = ui.get("refresh").click();
+  for (let i = 0; i < 32 && ui.reads() < 2; i++) await Promise.resolve();
+  assert.equal(ui.reads(), 2);
+  assert.equal(ui.get("record-resource").disabled, true);
+  assert.deepEqual(resourceOptions(ui), [""]);
+  assert.ok(!ui.view().includes("example.com/gpu"));
+  ui.resolveRead();
+  await pending;
+  assert.equal(ui.get("record-resource").disabled, false);
+  assert.equal(ui.get("record-resource").value, "example.com/gpu");
+  ui.hide();
+  assert.equal(ui.get("record-resource-field").hidden, true);
+  assert.deepEqual(resourceOptions(ui), [""]);
+  ui.show();
+  for (let i = 0; i < 64 && ui.get("record-resource").disabled; i++) await Promise.resolve();
+  assert.equal(ui.get("record-resource").value, "");
+  resourceFilter(ui, "example.com/gpu");
+  await ui.get("logout").click();
+  assert.equal(ui.get("record-resource").value, "");
+  assert.deepEqual(resourceOptions(ui), [""]);
 });

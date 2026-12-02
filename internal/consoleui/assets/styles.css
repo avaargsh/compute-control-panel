@@ -63,6 +63,8 @@ h1 { font-size: 25px; margin: 0; letter-spacing: -.8px; font-weight: 750; }
 .record-filter-fields { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
 .record-filter-field { flex: 1 1 220px; min-width: 0; }
 .record-filter-field:nth-child(2) { flex: 0 1 164px; }
+#record-resource-field { flex: 1 1 200px; }
+#record-resource-field[hidden] { display: none; }
 .record-filter-field label, .session-field label { display: block; color: #425570; font-size: 12px; font-weight: 650; margin-bottom: 6px; }
 .record-filter-field input, .record-filter-field select, .session-field input { display: block; width: 100%; min-height: 38px; padding: 8px 10px; border: 1px solid #d7e1ec; border-radius: 8px; background: #fff; color: #31465d; font: inherit; font-size: 12px; }
 .record-filter-field input:focus-visible, .record-filter-field select:focus-visible, .session-field input:focus-visible { outline: 3px solid #2d8dca; outline-offset: 2px; }
