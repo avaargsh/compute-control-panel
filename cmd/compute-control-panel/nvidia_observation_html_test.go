@@ -3,6 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -33,7 +36,7 @@ func TestNVIDIAHTMLReport(t *testing.T) {
 		StartedAt: start, FinishedAt: start.Add(2 * time.Second), Comparison: comparison,
 	}
 	var out bytes.Buffer
-	if err := writeNVIDIAHTML(context.Background(), &out, comparison, node); err != nil {
+	if err := writeNVIDIAHTML(context.Background(), &out, comparison, node, nil); err != nil {
 		t.Fatal(err)
 	}
 	html := out.String()
@@ -62,22 +65,96 @@ func TestNVIDIAHTMLReport(t *testing.T) {
 		t.Fatal("one overview row and return link required per observed UUID")
 	}
 	out.Reset()
-	if err := writeNVIDIAHTML(context.Background(), &out, comparison, nil); err != nil || !strings.Contains(out.String(), "无 Kubernetes Node 绑定") || strings.Contains(out.String(), "node/1") {
+	if err := writeNVIDIAHTML(context.Background(), &out, comparison, nil, nil); err != nil || !strings.Contains(out.String(), "无 Kubernetes Node 绑定") || strings.Contains(out.String(), "node/1") || strings.Contains(out.String(), "reference-summary\"") {
 		t.Fatal("local report must not invent a Node binding", err)
 	}
 	out.Reset()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := writeNVIDIAHTML(ctx, &out, comparison, node); err == nil || out.Len() != 0 {
+	if err := writeNVIDIAHTML(ctx, &out, comparison, node, nil); err == nil || out.Len() != 0 {
 		t.Fatal("cancelled report must not emit output")
 	}
 }
 
 func TestNVIDIAHTMLUnsupportedArguments(t *testing.T) {
-	for _, args := range [][]string{{"--html"}, {"--observe-node-gpu", "--html"}, {"--html", "--observe-nvidia"}, {"--observe-nvidia", "--html", "extra"}} {
+	for _, args := range [][]string{{"--html"}, {"--observe-node-gpu", "--html", "extra"}, {"--html", "--observe-nvidia"}, {"--observe-nvidia", "--html", "extra"}} {
 		stdout, stderr, code := runCLI(t, args)
 		if code != 2 || stdout != "" || !strings.Contains(stderr, "unsupported arguments") {
 			t.Fatalf("unexpected result for %v: code=%d stdout=%q stderr=%q", args, code, stdout, stderr)
+		}
+	}
+}
+
+func TestScopedNVIDIAHTMLReport(t *testing.T) {
+	const uuid = "GPU-aaaaaaaa-0000-1111-2222-bbbbbbbbbbbb"
+	const other = "GPU-aaaaaaaa-0000-1111-2222-cccccccccccc"
+	start := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
+	gpu, activity, temperature, ecc := uint32(67), uint32(23), uint32(42), uint64(0)
+	zeroTemp, otherECC := uint32(0), uint64(5)
+	comparison := gpuobservation.NVIDIAComparison{
+		NVML: gpuobservation.NVMLSnapshot{
+			StartedAt: start, FinishedAt: start.Add(time.Second),
+			Devices: []gpuobservation.NVMLDeviceObservation{
+				{UUID: uuid, UsedBytes: 1048576, TotalBytes: 8589934592, GPUUtilizationPercent: &gpu, MemoryActivityPercent: &activity, TemperatureC: &temperature, VolatileUncorrectedECC: &ecc},
+				{UUID: other, UsedBytes: 0, TotalBytes: 8589934592, TemperatureC: &zeroTemp, VolatileUncorrectedECC: &otherECC},
+			},
+		},
+		SMI: gpuobservation.Snapshot{StartedAt: start.Add(time.Second), FinishedAt: start.Add(2 * time.Second), Devices: []gpuobservation.DeviceObservation{{UUID: other, UsedMiB: 2, TotalMiB: 8192}, {UUID: uuid, UsedMiB: 17, TotalMiB: 8192}}},
+	}
+	scoped := gpuobservation.ScopedNodeGPUObservation{
+		NodeName: "worker-01", Native: comparison,
+		References: gpuobservation.CorrelatedObservation{
+			NodeUID: "node-uid", NodeResourceVersion: "node/3", Namespace: "team-scoped",
+			Pods: []gpuobservation.PodIdentity{{Namespace: "team-scoped", Name: "gpu-worker", UID: "pod-uid<&>", ResourceVersion: "pod/7", NodeName: "worker-01"}},
+			Snapshot: gpuobservation.PodResourceSnapshot{
+				StartedAt: start.Add(2 * time.Second), FinishedAt: start.Add(3 * time.Second),
+				PluginAssignments: []gpuobservation.PluginAssignment{
+					{Namespace: "team-scoped", Pod: "gpu-worker", Container: "trainer", ResourceName: "example.com/gpu", DeviceID: "opaque<script>"},
+					{Namespace: "team-scoped", Pod: "gpu-worker", Container: "sidecar", ResourceName: "example.com/gpu", DeviceID: "opaque<script>"},
+				},
+				ClaimReferences: []gpuobservation.ClaimAssignment{{Namespace: "team-scoped", Pod: "gpu-worker", Container: "trainer", ClaimNamespace: "team-scoped", ClaimName: "test-claim"}},
+			},
+		},
+	}
+	var out bytes.Buffer
+	if err := writeNVIDIAHTML(context.Background(), &out, comparison, nil, &scoped); err != nil {
+		t.Fatal(err)
+	}
+	report := out.String()
+	for _, want := range []string{"worker-01", "node-uid", "resourceVersion: node/3", "team-scoped", "pod-uid&lt;&amp;&gt;", "pod/7", "gpu-worker / trainer", "gpu-worker / sidecar", "example.com/gpu", "opaque&lt;script&gt;", "team-scoped / test-claim", "不映射到上方物理 UUID", "不是 GPU 数量", "2026-12-02T09:00:03Z"} {
+		if !strings.Contains(report, want) {
+			t.Errorf("scoped report missing %q", want)
+		}
+	}
+	if strings.Contains(report, "<script") || strings.Contains(report, "无 Kubernetes Node 绑定") || strings.Contains(report, "Node 核对区间（UTC）") || strings.Count(report, `class="reference plugin-reference"`) != 2 || strings.Count(report, `class="reference claim-reference"`) != 1 || strings.Count(report, `class="reference pod-identity"`) != 1 {
+		t.Fatal("scoped report mixed evidence or invented a scope/time")
+	}
+	// Hosted product smoke supplies Chromium. This checks the exact production
+	// renderer with explicit synthetic references, not a physical cluster.
+	if chrome := os.Getenv("CCP_TEST_CHROME"); chrome != "" {
+		file := filepath.Join(t.TempDir(), "scoped.html")
+		if err := os.WriteFile(file, out.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 75*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "node", "../ccp-console/browser_smoke.cjs", chrome, file, "--scoped-nvidia-report")
+		log, err := cmd.CombinedOutput()
+		if err != nil || !bytes.Contains(log, []byte("scoped_nvidia_html_browser=PASS")) {
+			t.Fatalf("scoped report browser: %v\n%s", err, log)
+		}
+		t.Log(string(log))
+	}
+	out.Reset()
+	scoped.References.Pods = nil
+	scoped.References.Snapshot.PluginAssignments = nil
+	scoped.References.Snapshot.ClaimReferences = nil
+	if err := writeNVIDIAHTML(context.Background(), &out, comparison, nil, &scoped); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"未观察到关联 Pod 身份记录", "不能推断设备未分配或已经释放", "不能推断无 DRA 分配"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("empty scoped report missing %q", want)
 		}
 	}
 }

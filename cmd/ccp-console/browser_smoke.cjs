@@ -11,7 +11,8 @@ const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const [chrome, origin, pin, scenario] = process.argv.slice(2);
 const demoMode = pin === "--demo";
-const reportMode = pin === "--nvidia-report";
+const scopedReportMode = pin === "--scoped-nvidia-report";
+const reportMode = pin === "--nvidia-report" || scopedReportMode;
 const localMode = demoMode || reportMode;
 const installedLiveMode = scenario === "--installed-live";
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -156,8 +157,19 @@ async function main() {
       for (const expected of ["私有报告", "未签名 · 非容量权威", "本机身份未证明", "不是健康证明", "物理 GPU 验收依据"]) {
         assert.ok(text.includes(expected), expected);
       }
+      if (scopedReportMode) {
+        assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".reference-summary .value"), e => e.textContent)'), ["1", "2", "1"]);
+        assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".plugin-reference dd:last-child"), e => e.textContent)'), ["opaque<script>", "opaque<script>"]);
+        assert.equal(await evaluate('document.querySelector(".pod-identity dd").textContent'), "pod-uid<&>");
+        assert.equal(await evaluate('document.querySelector(".claim-reference dd").textContent'), "team-scoped / test-claim");
+        for (const expected of ["worker-01", "team-scoped", "pod/7", "gpu-worker / trainer", "gpu-worker / sidecar", "不映射到上方物理 UUID", "不是 GPU 数量"]) {
+          assert.ok(text.includes(expected), expected);
+        }
+      } else {
+        assert.equal(await evaluate('document.querySelectorAll(".reference-summary,.reference").length'), 0, "local report has no workload scope");
+      }
       assert.equal(await evaluate('document.querySelectorAll("script,iframe,form,link,img,[src]").length'), 0);
-      assert.equal(await evaluate(`[...document.querySelectorAll("a")].length===5 &&
+      assert.equal(await evaluate(`[...document.querySelectorAll("a")].length===${scopedReportMode ? 7 : 5} &&
         [...document.querySelectorAll("a")].every(a=>a.getAttribute("href").startsWith("#") &&
           document.getElementById(a.hash.slice(1)) && a.origin===location.origin && a.pathname===location.pathname)`),true);
       assert.ok((await evaluate('document.querySelector(\'meta[http-equiv="Content-Security-Policy"]\').content')).includes("default-src 'none'"));
@@ -166,7 +178,7 @@ async function main() {
         await send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
         await until(async () => await evaluate(`innerWidth === ${width}`), "report viewport " + width);
         assert.equal(await evaluate(`document.documentElement.scrollWidth <= innerWidth &&
-          [...document.querySelectorAll(".device,.metric,.notice,.index-row,.index-sample,.jump")].every(e => e.getBoundingClientRect().left >= 0 && e.getBoundingClientRect().right <= innerWidth) &&
+          [...document.querySelectorAll(".device,.metric,.notice,.index-row,.index-sample,.jump,.reference")].every(e => e.getBoundingClientRect().left >= 0 && e.getBoundingClientRect().right <= innerWidth) &&
           [...document.querySelectorAll(".jump")].every(e=>e.getBoundingClientRect().height>=44)`), true, "report fits " + width);
       }
       await send("Emulation.setDeviceMetricsOverride",{width:320,height:667,deviceScaleFactor:1,mobile:false});
@@ -186,10 +198,18 @@ async function main() {
       await activate("#device-index-action","gpu-index");
       await activate('.index-row a[href="#device-'+second+'"]',"device-"+second);
       await activate('#device-'+second+' a',"gpu-index");
+      if (scopedReportMode) {
+        await activate('a[href="#workload-references"]',"workload-references");
+        await activate('#workload-references a',"gpu-index");
+      }
       assert.equal(await evaluate('performance.getEntriesByType("resource").length'), 0);
       assert.equal(exceptions.length, 0);
-      console.log("installed_nvidia_html_browser=PASS offline=verified responsive=320,390,768,1440 physical_gpu=false");
-      console.log("installed_nvidia_html_index=PASS mixed_devices=verified uuid_join=verified keyboard=verified first_screen=320x667 fragments=local_only zero_vs_unsupported=verified physical_gpu=false");
+      if (scopedReportMode) {
+        console.log("scoped_nvidia_html_browser=PASS fixture=synthetic references=separate offline=verified responsive=320,390,768,1440 physical_gpu=false");
+      } else {
+        console.log("installed_nvidia_html_browser=PASS offline=verified responsive=320,390,768,1440 physical_gpu=false");
+        console.log("installed_nvidia_html_index=PASS mixed_devices=verified uuid_join=verified keyboard=verified first_screen=320x667 fragments=local_only zero_vs_unsupported=verified physical_gpu=false");
+      }
       return;
     }
     if (demoMode) {

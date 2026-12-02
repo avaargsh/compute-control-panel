@@ -24,7 +24,7 @@ func runNVIDIAObservation(ctx context.Context, out io.Writer, htmlReport bool) e
 		return err
 	}
 	if htmlReport {
-		return writeNVIDIAHTML(ctx, out, observation, nil)
+		return writeNVIDIAHTML(ctx, out, observation, nil, nil)
 	}
 	return json.NewEncoder(out).Encode(map[string]any{
 		"schema":              "ccp.nvidia-observation.v1",

@@ -25,7 +25,7 @@ type nvidiaHTMLDevice struct {
 // The report is an offline document, not a new Console data source or a
 // signature. Buffer the template before writing so generation errors cannot
 // produce a partially rendered report.
-func writeNVIDIAHTML(ctx context.Context, out io.Writer, comparison gpuobservation.NVIDIAComparison, node *gpuobservation.NodeNVIDIAComparison) error {
+func writeNVIDIAHTML(ctx context.Context, out io.Writer, comparison gpuobservation.NVIDIAComparison, node *gpuobservation.NodeNVIDIAComparison, scoped *gpuobservation.ScopedNodeGPUObservation) error {
 	smi := make(map[string]gpuobservation.DeviceObservation, len(comparison.SMI.Devices))
 	for _, device := range comparison.SMI.Devices {
 		smi[device.UUID] = device
@@ -38,8 +38,9 @@ func writeNVIDIAHTML(ctx context.Context, out io.Writer, comparison gpuobservati
 		Build      string
 		Comparison gpuobservation.NVIDIAComparison
 		Node       *gpuobservation.NodeNVIDIAComparison
+		Scoped     *gpuobservation.ScopedNodeGPUObservation
 		Devices    []nvidiaHTMLDevice
-	}{buildinfo.Line("compute-control-panel"), comparison, node, devices}
+	}{buildinfo.Line("compute-control-panel"), comparison, node, scoped, devices}
 	t, err := template.New("nvidia-observation").Funcs(template.FuncMap{
 		"utc": func(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) },
 		"mem": func(n uint64) string {

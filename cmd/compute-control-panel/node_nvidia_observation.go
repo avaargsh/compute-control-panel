@@ -31,7 +31,7 @@ func runNodeNVIDIAObservation(ctx context.Context, out io.Writer, htmlReport boo
 		return err
 	}
 	if htmlReport {
-		return writeNVIDIAHTML(ctx, out, observation.Comparison, &observation)
+		return writeNVIDIAHTML(ctx, out, observation.Comparison, &observation, nil)
 	}
 	return json.NewEncoder(out).Encode(map[string]any{
 		"schema":              "ccp.node-nvidia-observation.v1",

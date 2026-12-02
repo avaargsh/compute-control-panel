@@ -120,10 +120,10 @@ func TestKindScopedPodResourcesDRAIdentity(t *testing.T) {
 		if err := os.WriteFile(smi, []byte("#!/bin/sh\nprintf '"+uuid+", 8192, 17\\n'\n"), 0700); err != nil {
 			t.Fatal(err)
 		}
-		run := func(scope, socket string) ([]byte, string, error) {
+		run := func(scope, socket string, flags ...string) ([]byte, string, error) {
 			ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 			defer cancel()
-			cmd := exec.CommandContext(ctx, binary, "--observe-node-gpu")
+			cmd := exec.CommandContext(ctx, binary, append([]string{"--observe-node-gpu"}, flags...)...)
 			cmd.Env = append(os.Environ(),
 				"LISTEN_ADDR=invalid", "DATABASE_URL=not-used",
 				"CCP_GPU_API_SERVER="+os.Getenv("CCP_IDENTITY_API"),
@@ -182,23 +182,44 @@ func TestKindScopedPodResourcesDRAIdentity(t *testing.T) {
 				t.Fatal("foreign assignment leaked")
 			}
 		}
+		html, stderr, err := run(namespace, socket, "--html")
+		if err != nil || stderr != "" {
+			t.Fatalf("installed scoped HTML observation failed: %v", err)
+		}
+		for _, expected := range []string{node, uid, namespace, uuid, podUID, pod + " / " + want.Container, namespace + " / " + want.ClaimName, `class="reference claim-reference"`, "不映射到上方物理 UUID", "未签名 · 非容量权威", "default-src 'none'"} {
+			if !strings.Contains(string(html), expected) {
+				t.Fatal("installed scoped HTML omitted an expected fixture field or evidence warning")
+			}
+		}
+		token, err := os.ReadFile(os.Getenv("CCP_IDENTITY_TOKEN"))
+		if err != nil || strings.TrimSpace(string(token)) == "" {
+			t.Fatal("fixture credential unreadable")
+		}
+		for _, private := range []string{dir, os.Getenv("CCP_IDENTITY_API"), strings.TrimSpace(string(token)), "<script", "<iframe"} {
+			if strings.Contains(string(html), private) {
+				t.Fatal("installed scoped HTML exposed credentials, configuration or executable markup")
+			}
+		}
 		for _, tc := range []struct{ scope, socket, reason string }{
 			{"default", socket, "GPU_IDENTITY_BEFORE"},
 			{namespace, probe, "GPU_SOCKET_CONFIG"},
 		} {
-			raw, stderr, err := run(tc.scope, tc.socket)
-			exit, ok := err.(*exec.ExitError)
-			if !ok || exit.ExitCode() != 1 || len(raw) != 0 || strings.Contains(stderr, "control plane listening") ||
-				!strings.Contains(stderr, "reason_code="+tc.reason) || !strings.Contains(stderr, "hint=") {
-				t.Fatal("denied namespace or invalid socket did not fail closed with public diagnostic")
-			}
-			for _, private := range []string{dir, uid, uuid, podUID, os.Getenv("CCP_IDENTITY_API")} {
-				if strings.Contains(stderr, private) {
-					t.Fatal("private identity leaked from denied scoped observation")
+			for _, flags := range [][]string{nil, {"--html"}} {
+				raw, stderr, err := run(tc.scope, tc.socket, flags...)
+				exit, ok := err.(*exec.ExitError)
+				if !ok || exit.ExitCode() != 1 || len(raw) != 0 || strings.Contains(stderr, "control plane listening") ||
+					!strings.Contains(stderr, "reason_code="+tc.reason) || !strings.Contains(stderr, "hint=") {
+					t.Fatal("denied namespace or invalid socket did not fail closed with public diagnostic")
+				}
+				for _, private := range []string{dir, uid, uuid, podUID, os.Getenv("CCP_IDENTITY_API")} {
+					if strings.Contains(stderr, private) {
+						t.Fatal("private identity leaked from denied scoped observation")
+					}
 				}
 			}
 		}
 		t.Log("installed_scoped_node_gpu=PASS node_api=real-kind podresources=real-kubelet dra=simulated native_fixture=cpu host_attested=false capacity_authority=false")
+		t.Log("installed_scoped_node_gpu_html=PASS node_api=real-kind podresources=real-kubelet dra=simulated native_fixture=cpu scope_denial=verified socket_denial=verified physical_gpu=false")
 	})
 	t.Log("real API + kubelet correlated a simulated DRA Claim reference to the pinned Pod UID (not physical GPU evidence)")
 }

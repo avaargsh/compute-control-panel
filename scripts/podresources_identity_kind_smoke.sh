@@ -153,6 +153,7 @@ if [[ $# == 5 ]]; then
   grep -Fq 'PASS: TestKindScopedPodResourcesDRAIdentity/ScopedNodeReferenceReader ' "$dir/probe.log"
   grep -Fq 'PASS: TestKindScopedPodResourcesDRAIdentity/InstalledScopedNodeGPU ' "$dir/probe.log"
   grep -Fq 'installed_scoped_node_gpu=PASS node_api=real-kind podresources=real-kubelet dra=simulated native_fixture=cpu host_attested=false capacity_authority=false' "$dir/probe.log"
+  grep -Fq 'installed_scoped_node_gpu_html=PASS node_api=real-kind podresources=real-kubelet dra=simulated native_fixture=cpu scope_denial=verified socket_denial=verified physical_gpu=false' "$dir/probe.log"
   grep -Eq '^--- PASS: TestKindConsoleGPUReferenceTLS ' "$dir/probe.log"
   grep -Eq '^--- PASS: TestKindInstalledConsoleGPUReferences ' "$dir/probe.log"
   grep -Fq 'installed_console_gpu_references=PASS podresources=real-kubelet dra=simulated no_capacity_authority=true' "$dir/probe.log"

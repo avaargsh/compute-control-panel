@@ -190,6 +190,23 @@ umask 077
 bin/compute-control-panel --observe-node-gpu > scoped-node-gpu.json
 ```
 
+For a private browser-readable report of a fresh collection with the same
+configuration and identity checks:
+
+```bash
+umask 077
+bin/compute-control-panel --observe-node-gpu --html > scoped-node-gpu.html
+```
+
+Open the file locally. Physical-device samples and the separately observed
+namespace-scoped Pod identities, plugin IDs and DRA Claim names appear in
+distinct sections. Counts describe positive reference records, not GPUs or
+allocations; even repeated device IDs are kept as separate references. Empty
+lists do not prove free capacity or release. The report includes the actual
+NVML, SMI and kubelet collection intervals; device activity is not attributed
+to a Pod or namespace. JSON remains the default, and HTML does not add access
+to any data source, listener or remote asset. Treat all identifiers as private.
+
 The command reads the pinned Node and scoped Pods, collects both local NVIDIA
 readings, then reads kubelet List, and finally re-reads the Node and scoped
 Pods in one bounded identity bracket. Either the complete report succeeds or

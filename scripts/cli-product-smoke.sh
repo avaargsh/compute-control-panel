@@ -266,6 +266,11 @@ test ! -s "$run_dir/scoped-denied.json"
 grep -F 'unsupported arguments' "$run_dir/scoped-denied.log" >/dev/null
 if grep -F 'control plane listening' "$run_dir/scoped-denied.log"; then exit 1; fi
 printf '%s\n' 'installed_scoped_gpu_denial=PASS missing=denied relative=denied absent_socket=denied regular_file=denied symlink_to_socket=denied mixed_flags=denied stdout=empty listener=none'
+deny_scoped 'requires fixed identity and clean absolute socket path' GPU_SCOPE_CONFIG \
+  "${scoped_env[@]}" "$scoped_binary" --observe-node-gpu --html
+deny_scoped 'PodResources endpoint is not a filesystem socket' GPU_SOCKET_CONFIG \
+  "${scoped_env[@]}" "${scoped_identity[@]}" CCP_GPU_PODRESOURCES_SOCKET="$run_dir/link.sock" "$scoped_binary" --observe-node-gpu --html
+printf '%s\n' 'installed_scoped_gpu_html_denial=PASS invalid_scope=denied symlink_to_socket=denied stdout=empty listener=none'
 
 # Exercise the installed database preflight before any deployment writes.
 # A local TCP fixture only records connection attempts; it is not PostgreSQL.
@@ -446,6 +451,11 @@ if [[ -n "${CCP_TEST_CHROME:-}" ]]; then
   printf '%s\n' "$report_browser_log"
   grep -Fx 'installed_nvidia_html_browser=PASS offline=verified responsive=320,390,768,1440 physical_gpu=false' <<<"$report_browser_log"
   grep -Fx 'installed_nvidia_html_index=PASS mixed_devices=verified uuid_join=verified keyboard=verified first_screen=320x667 fragments=local_only zero_vs_unsupported=verified physical_gpu=false' <<<"$report_browser_log"
+  # Exercise the same production renderer with explicit synthetic Pod and
+  # reference records, without needing the live kubelet socket on this runner.
+  scoped_report_log="$(go test -count=1 -v ./cmd/compute-control-panel -run '^TestScopedNVIDIAHTMLReport$')"
+  printf '%s\n' "$scoped_report_log"
+  grep -F 'scoped_nvidia_html_browser=PASS fixture=synthetic references=separate offline=verified responsive=320,390,768,1440 physical_gpu=false' <<<"$scoped_report_log"
   browser_log="$(timeout 75s node cmd/ccp-console/browser_smoke.cjs "$CCP_TEST_CHROME" "$base" --demo)"
   printf '%s\n' "$browser_log"
   grep -Fx 'installed_demo_chromium=PASS data_mode=demo diagnostic_journey=verified mobile=verified physical_gpu=false' <<<"$browser_log"

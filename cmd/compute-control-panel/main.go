@@ -74,7 +74,7 @@ func main() {
 		fmt.Println("Configure CCP_POOL_IDENTITY_DSN_FILE, CCP_POOL_READER_DSN_FILE, CCP_POOL_IDENTITY_LOGIN,")
 		fmt.Println("CCP_POOL_READER_LOGIN, CCP_POOL_DATABASE and CCP_POOL_HOST_ROUTES (required or not-required).")
 		fmt.Println("--observe-nvidia compares local NVML and nvidia-smi observations without listening.")
-		fmt.Println("Append --html to --observe-nvidia or --observe-node-nvidia for a private, offline device report (JSON remains the default).")
+		fmt.Println("Append --html to any GPU observation command for a private, offline report (JSON remains the default).")
 		fmt.Println("Configure CCP_NVML_PROBE, CCP_NVIDIA_SMI and independently recorded CCP_EXPECTED_GPU_UUIDS.")
 		fmt.Println("--observe-node-nvidia adds a pinned Kubernetes Node API check; never starts a listener.")
 		fmt.Println("Also configure CCP_GPU_API_SERVER, CCP_GPU_API_CA_FILE, CCP_GPU_API_TOKEN_FILE, CCP_GPU_NODE_NAME and CCP_GPU_NODE_UID.")
@@ -86,7 +86,7 @@ func main() {
 	htmlReport := len(args) == 2 && args[1] == "--html"
 	observeNVIDIA := (len(args) == 1 || htmlReport) && args[0] == "--observe-nvidia"
 	observeNodeNVIDIA := (len(args) == 1 || htmlReport) && args[0] == "--observe-node-nvidia"
-	observeNodeGPU := len(args) == 1 && args[0] == "--observe-node-gpu"
+	observeNodeGPU := (len(args) == 1 || htmlReport) && args[0] == "--observe-node-gpu"
 	if len(args) != 0 && !checkPool && !observeNVIDIA && !observeNodeNVIDIA && !observeNodeGPU {
 		slog.Error("unsupported arguments; use --help")
 		os.Exit(2)
@@ -94,7 +94,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if observeNodeGPU {
-		if err := runScopedNodeGPUObservation(ctx, os.Stdout); err != nil {
+		if err := runScopedNodeGPUObservation(ctx, os.Stdout, htmlReport); err != nil {
 			logGPUObservationFailure("Scoped Node GPU observation failed", err)
 			os.Exit(1)
 		}

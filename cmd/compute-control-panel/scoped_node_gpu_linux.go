@@ -14,7 +14,7 @@ import (
 	"github.com/avaargsh/compute-control-panel/internal/provider"
 )
 
-func runScopedNodeGPUObservation(ctx context.Context, out io.Writer) error {
+func runScopedNodeGPUObservation(ctx context.Context, out io.Writer, htmlReport bool) error {
 	cfg := gpuobservation.ScopedNodeGPUConfig{
 		NodeName:      os.Getenv("CCP_GPU_NODE_NAME"),
 		NodeUID:       os.Getenv("CCP_GPU_NODE_UID"),
@@ -45,6 +45,9 @@ func runScopedNodeGPUObservation(ctx context.Context, out io.Writer) error {
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if htmlReport {
+		return writeNVIDIAHTML(ctx, out, observation.Native, nil, &observation)
 	}
 	return json.NewEncoder(out).Encode(map[string]any{
 		"schema":              "ccp.scoped-node-gpu-observation.v1",

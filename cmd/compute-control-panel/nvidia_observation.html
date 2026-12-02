@@ -31,10 +31,12 @@
     .jump.primary{background:#185b7b;color:#fff;border-radius:8px;padding:8px 14px;text-decoration:none}
     .jump.primary:hover{text-decoration:underline}
     .jump:focus-visible{outline:3px solid #126eaf;outline-offset:3px}
-    #gpu-index,.device{scroll-margin-top:12px}#gpu-index:target,.device:target{outline:3px solid #397ba5;outline-offset:2px}
+    #gpu-index,#workload-references,.device{scroll-margin-top:12px}#gpu-index:target,#workload-references:target,.device:target{outline:3px solid #397ba5;outline-offset:2px}
     .device-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;flex-wrap:wrap}
     .device-head>div{min-width:0}
     @media(min-width:900px){.index-row{grid-template-columns:minmax(0,2.25fr) repeat(5,minmax(0,1fr));align-items:center}.index-row>a{grid-column:auto}}
+    .reference-group{margin-top:18px}.reference-list{list-style:none;margin:8px 0 0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:12px}
+    .reference{border:1px solid #e0e7ee;border-radius:9px;padding:12px;min-width:0;overflow-wrap:anywhere}.reference dl{margin:8px 0 0}.reference dt{font-size:12px;color:#4b657b;font-weight:650}.reference dd{margin:2px 0 8px;font-size:14px;overflow-wrap:anywhere}
     footer{color:#526779;font-size:12px;margin-top:18px;overflow-wrap:anywhere}
     @media(max-width:480px){main{padding:18px 12px 36px}.panel,.device{padding:14px}.notice{padding:12px}.value{font-size:20px}}
     @media print{body{background:white}.device{break-inside:avoid}.notice{background:white}}
@@ -46,7 +48,7 @@
   <section class="notice" aria-label="证据边界">
     <strong>私有报告 · 仅用于本地诊断</strong>
     <p>两个采集源仅对独立预期 UUID 集合和总显存进行核对。不是健康证明、实时监控、空闲容量、调度、计费或物理 GPU 验收依据。</p>
-    <p>活动百分比仅由 NVML 单次采样，未经 SMI 独立核对。此报告包含设备标识，请勿未经授权共享。</p>
+    <p>活动百分比仅由 NVML 单次采样，未经 SMI 独立核对。此报告包含设备{{if .Scoped}}和工作负载{{end}}标识，请勿未经授权共享。</p>
   </section>
   <section class="panel" aria-labelledby="summary-title">
     <h2 id="summary-title">采集范围与时间</h2>
@@ -55,9 +57,14 @@
       <div class="metric"><span class="label">证据状态</span><div class="value unavailable">未签名 · 非容量权威</div><p class="hint">本机身份未证明</p></div>
     </div>
     <dl class="scope">
-      {{with .Node}}
+      {{if .Scoped}}
+      <div><dt>API Node（固定 UID 与版本）</dt><dd>{{.Scoped.NodeName}}</dd><dd class="uuid">{{.Scoped.References.NodeUID}}</dd><dd class="uuid">resourceVersion: {{.Scoped.References.NodeResourceVersion}}</dd><dd class="meta">Node API 核对不等于本机硬件归属证明。</dd></div>
+      <div><dt>工作负载引用范围</dt><dd>{{.Scoped.References.Namespace}}</dd><dd class="meta">仅限此命名空间；本机设备读数没有按命名空间分摊。</dd><dd><a class="jump" href="#workload-references">查看工作负载引用</a></dd></div>
+      <div><dt>kubelet PodResources 采集区间（UTC）</dt><dd>{{utc .Scoped.References.Snapshot.StartedAt}}</dd><dd>{{utc .Scoped.References.Snapshot.FinishedAt}}</dd><dd class="meta">Node 与关联 Pod 身份在采集前后核对一致。</dd></div>
+      {{else if .Node}}{{with .Node}}
       <div><dt>API Node（固定 UID 与版本）</dt><dd>{{.NodeName}}</dd><dd class="uuid">{{.NodeUID}}</dd><dd class="uuid">resourceVersion: {{.NodeResourceVersion}}</dd><dd class="meta">Node API 核对不等于本机硬件归属证明。</dd></div>
       <div><dt>Node 核对区间（UTC）</dt><dd>{{utc .StartedAt}}</dd><dd>{{utc .FinishedAt}}</dd></div>
+      {{end}}
       {{else}}<div><dt>范围</dt><dd>仅本机 NVIDIA 观察 · 无 Kubernetes Node 绑定</dd></div>{{end}}
       <div><dt>NVML 采集区间（UTC）</dt><dd>{{utc .Comparison.NVML.StartedAt}}</dd><dd>{{utc .Comparison.NVML.FinishedAt}}</dd></div>
       <div><dt>nvidia-smi 采集区间（UTC）</dt><dd>{{utc .Comparison.SMI.StartedAt}}</dd><dd>{{utc .Comparison.SMI.FinishedAt}}</dd></div>
@@ -94,6 +101,33 @@
     </div>
   </article>
   {{end}}
+  {{if .Scoped}}{{with .Scoped.References}}
+  <section class="panel" id="workload-references" tabindex="-1" aria-labelledby="references-title">
+    <h2 id="references-title">命名空间内的工作负载引用</h2>
+    <p class="hint">范围：<code>{{.Namespace}}</code>。以下只是正向引用记录，而不是 GPU 数量、真实占用或空闲容量。设备插件 ID 不映射到上方物理 UUID，DRA Claim 名称不证明 Claim UID 或设备数量。</p>
+    <div class="summary-grid reference-summary">
+      <div class="metric"><span class="label">关联 Pod 身份记录</span><div class="value">{{len .Pods}}</div></div>
+      <div class="metric"><span class="label">设备插件引用记录</span><div class="value">{{len .Snapshot.PluginAssignments}}</div></div>
+      <div class="metric"><span class="label">DRA Claim 名称引用记录</span><div class="value">{{len .Snapshot.ClaimReferences}}</div></div>
+    </div>
+    <section class="reference-group" aria-labelledby="pods-title"><h3 id="pods-title">关联 Pod 身份（API 前后核对）</h3>
+      {{if .Pods}}<ul class="reference-list">
+      {{range .Pods}}<li class="reference pod-identity"><strong>{{.Name}}</strong><dl><dt>Pod UID</dt><dd class="uuid">{{.UID}}</dd><dt>resourceVersion</dt><dd class="uuid">{{.ResourceVersion}}</dd></dl></li>{{end}}
+      </ul>{{else}}<p class="hint">未观察到关联 Pod 身份记录；不代表节点没有工作负载。</p>{{end}}
+    </section>
+    <section class="reference-group" aria-labelledby="plugins-title"><h3 id="plugins-title">设备插件引用（opaque ID）</h3>
+      {{if .Snapshot.PluginAssignments}}<ul class="reference-list">
+      {{range .Snapshot.PluginAssignments}}<li class="reference plugin-reference"><strong>{{.Pod}} / {{.Container}}</strong><dl><dt>资源名</dt><dd class="uuid">{{.ResourceName}}</dd><dt>不透明设备 ID</dt><dd class="uuid">{{.DeviceID}}</dd></dl></li>{{end}}
+      </ul>{{else}}<p class="hint">未观察到设备插件引用；不能推断设备未分配或已经释放。</p>{{end}}
+    </section>
+    <section class="reference-group" aria-labelledby="claims-title"><h3 id="claims-title">DRA Claim 名称引用（非设备）</h3>
+      {{if .Snapshot.ClaimReferences}}<ul class="reference-list">
+      {{range .Snapshot.ClaimReferences}}<li class="reference claim-reference"><strong>{{.Pod}} / {{.Container}}</strong><dl><dt>Claim 命名空间 / 名称</dt><dd class="uuid">{{.ClaimNamespace}} / {{.ClaimName}}</dd></dl></li>{{end}}
+      </ul>{{else}}<p class="hint">未观察到 DRA Claim 名称引用；不能推断无 DRA 分配。</p>{{end}}
+    </section>
+    <a class="jump" href="#gpu-index">返回设备速览</a>
+  </section>
+  {{end}}{{end}}
   <footer>构建: {{.Build}} · 离线文档不会自动刷新，不访问网络。</footer>
 </main>
 </body>
