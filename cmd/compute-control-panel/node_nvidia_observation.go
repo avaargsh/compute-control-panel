@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/avaargsh/compute-control-panel/internal/buildinfo"
+	"github.com/avaargsh/compute-control-panel/internal/gpuobservation"
 	"github.com/avaargsh/compute-control-panel/internal/provider"
 )
 
@@ -17,7 +18,7 @@ func runNodeNVIDIAObservation(ctx context.Context, out io.Writer) error {
 	reader, err := provider.NewServiceAccountKubernetesObservationReader(
 		os.Getenv("CCP_GPU_API_SERVER"), os.Getenv("CCP_GPU_API_CA_FILE"), os.Getenv("CCP_GPU_API_TOKEN_FILE"))
 	if err != nil {
-		return err
+		return gpuobservation.MarkFailure(gpuobservation.FailureAPIConfig, err)
 	}
 	observation, err := reader.CollectNodeNVIDIAComparison(ctx,
 		os.Getenv("CCP_GPU_NODE_NAME"), os.Getenv("CCP_GPU_NODE_UID"),

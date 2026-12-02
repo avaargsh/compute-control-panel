@@ -130,18 +130,26 @@ observe "$uuid" unsupported 8192 | jq -e '
   .comparison.nvml.Devices[0].VolatileUncorrectedECC == null
 ' > /dev/null
 deny_observation() {
-  local status=0
+  local status=0 expected="$1"
+  shift
   observe "$1" "$2" "$3" > "$run_dir/denied.json" 2> "$run_dir/denied.log" || status=$?
   test "$status" -eq 1
   test ! -s "$run_dir/denied.json"
   grep -F 'NVIDIA observation failed' "$run_dir/denied.log" >/dev/null
+  grep -F "reason_code=$expected" "$run_dir/denied.log" >/dev/null
+  grep -F 'hint=' "$run_dir/denied.log" >/dev/null
+  for private in "$uuid" "$run_dir" 8589934592 8190; do
+    if grep -F -- "$private" "$run_dir/denied.log"; then exit 1; fi
+  done
   if grep -F 'control plane listening' "$run_dir/denied.log"; then exit 1; fi
 }
-deny_observation "" normal 8192
-deny_observation "$uuid $uuid" normal 8192
-deny_observation GPU-aaaaaaaa-0000-1111-2222-cccccccccccc normal 8192
-deny_observation "$uuid" late-fail 8192
-deny_observation "$uuid" normal 8190
+deny_observation GPU_LOCAL_CONFIG "" normal 8192
+deny_observation GPU_LOCAL_CONFIG "$uuid $uuid" normal 8192
+deny_observation GPU_INVENTORY_MISMATCH GPU-aaaaaaaa-0000-1111-2222-cccccccccccc normal 8192
+deny_observation GPU_NVML_FAILED "$uuid" late-fail 8192
+deny_observation GPU_INVENTORY_MISMATCH "$uuid" normal 8190
+deny_observation GPU_SMI_FAILED "$uuid" normal malformed
+printf '%s\n' 'installed_nvidia_diagnostics=PASS stages=4 redaction=verified no_partial_report=true'
 printf '%s\n' 'installed_nvidia_observation=PASS cpu_fixture=true physical_gpu=false signed=false capacity_authority=false mismatch=denied listener=none'
 
 # Test the installed Node-bound mode with the same CPU fixtures and a
@@ -156,24 +164,26 @@ scoped_binary="$bundle/bin/compute-control-panel"
 scoped_env=(env -i PATH="$PATH" LISTEN_ADDR=invalid DATABASE_URL=not-used)
 scoped_identity=(CCP_GPU_NODE_NAME=node CCP_GPU_NODE_UID=node-uid CCP_GPU_NAMESPACE=ns)
 deny_scoped() {
-  local status=0 expected="$1"
-  shift
+  local status=0 expected="$1" code="$2"
+  shift 2
   "$@" > "$run_dir/scoped-denied.json" 2> "$run_dir/scoped-denied.log" || status=$?
   test "$status" -eq 1
   test ! -s "$run_dir/scoped-denied.json"
   grep -F 'Scoped Node GPU observation failed' "$run_dir/scoped-denied.log" >/dev/null
   grep -F "$expected" "$run_dir/scoped-denied.log" >/dev/null
+  grep -F "reason_code=$code" "$run_dir/scoped-denied.log" >/dev/null
+  if grep -F -- "$run_dir" "$run_dir/scoped-denied.log"; then exit 1; fi
   if grep -F 'control plane listening' "$run_dir/scoped-denied.log"; then exit 1; fi
 }
 "$scoped_binary" --help | grep -F -- '--observe-node-gpu'
-deny_scoped 'requires fixed identity and clean absolute socket path' \
+deny_scoped 'requires fixed identity and clean absolute socket path' GPU_SCOPE_CONFIG \
   "${scoped_env[@]}" "$scoped_binary" --observe-node-gpu
-deny_scoped 'requires fixed identity and clean absolute socket path' \
+deny_scoped 'requires fixed identity and clean absolute socket path' GPU_SCOPE_CONFIG \
   "${scoped_env[@]}" "${scoped_identity[@]}" CCP_GPU_PODRESOURCES_SOCKET=relative.sock "$scoped_binary" --observe-node-gpu
-deny_scoped 'PodResources endpoint is not a filesystem socket' \
+deny_scoped 'PodResources endpoint is not a filesystem socket' GPU_SOCKET_CONFIG \
   "${scoped_env[@]}" "${scoped_identity[@]}" CCP_GPU_PODRESOURCES_SOCKET="$run_dir/missing.sock" "$scoped_binary" --observe-node-gpu
 touch "$run_dir/regular.sock"
-deny_scoped 'PodResources endpoint is not a filesystem socket' \
+deny_scoped 'PodResources endpoint is not a filesystem socket' GPU_SOCKET_CONFIG \
   "${scoped_env[@]}" "${scoped_identity[@]}" CCP_GPU_PODRESOURCES_SOCKET="$run_dir/regular.sock" "$scoped_binary" --observe-node-gpu
 # Bind a real Unix socket inode and close the descriptor before invocation.
 # A symlink to a regular file would also fail with stat(), masking a
@@ -189,7 +199,7 @@ ln -s "$run_dir/real.sock" "$run_dir/link.sock"
 test -S "$run_dir/real.sock"
 test -L "$run_dir/link.sock"
 test -S "$run_dir/link.sock"
-deny_scoped 'PodResources endpoint is not a filesystem socket' \
+deny_scoped 'PodResources endpoint is not a filesystem socket' GPU_SOCKET_CONFIG \
   "${scoped_env[@]}" "${scoped_identity[@]}" CCP_GPU_PODRESOURCES_SOCKET="$run_dir/link.sock" "$scoped_binary" --observe-node-gpu
 status=0
 "${scoped_env[@]}" "$scoped_binary" --observe-node-gpu --observe-nvidia > "$run_dir/scoped-denied.json" 2> "$run_dir/scoped-denied.log" || status=$?

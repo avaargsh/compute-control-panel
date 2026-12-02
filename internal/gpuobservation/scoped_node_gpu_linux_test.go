@@ -119,6 +119,17 @@ func TestCollectScopedNodeGPUObservation(t *testing.T) {
 				if err == nil || got.NodeName != "" || len(got.Native.NVML.Devices) != 0 || got.References.NodeUID != "" {
 					t.Fatalf("partial or invalid result: %+v %v", got, err)
 				}
+				want := map[string]FailureStage{
+					"native mismatch": FailureMismatch, "node revision drift": FailureConflict,
+					"pod replaced": FailureConflict, "List failure": FailurePodResources, "foreign claim": FailureConflict,
+				}[tc]
+				if invalidConfig {
+					want = FailureLocalConfig
+				}
+				code, hint := PublicFailure(err)
+				if want == "" || code != string(want) || hint == "" || strings.Contains(hint, uuid) {
+					t.Fatalf("unexpected public failure code %q want %q", code, want)
+				}
 				if tc == "native mismatch" && lists != 0 {
 					t.Fatal("native mismatch reached kubelet")
 				}

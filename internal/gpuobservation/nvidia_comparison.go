@@ -25,26 +25,26 @@ type NVIDIAComparison struct {
 // No partial result is returned on failure.
 func CollectNVIDIAComparison(ctx context.Context, probe, smi string, expected []string) (NVIDIAComparison, error) {
 	if ctx == nil {
-		return NVIDIAComparison{}, errors.New("missing observation context")
+		return NVIDIAComparison{}, MarkFailure(FailureLocalConfig, errors.New("missing observation context"))
 	}
 	if err := validateNVIDIAComparisonConfig(probe, smi, expected); err != nil {
-		return NVIDIAComparison{}, err
+		return NVIDIAComparison{}, MarkFailure(FailureLocalConfig, err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	native, err := CollectNVML(ctx, probe)
 	if err != nil {
-		return NVIDIAComparison{}, err
+		return NVIDIAComparison{}, MarkFailure(FailureNVML, err)
 	}
 	cli, err := CollectNvidiaSMI(ctx, smi)
 	if err != nil {
-		return NVIDIAComparison{}, err
+		return NVIDIAComparison{}, MarkFailure(FailureSMI, err)
 	}
 	if cli.StartedAt.Before(native.FinishedAt) {
-		return NVIDIAComparison{}, errors.New("NVIDIA comparison clock reversed")
+		return NVIDIAComparison{}, MarkFailure(FailureConflict, errors.New("NVIDIA comparison clock reversed"))
 	}
 	if err := compareHardwareInventory(expected, native.Devices, cli.Devices); err != nil {
-		return NVIDIAComparison{}, err
+		return NVIDIAComparison{}, MarkFailure(FailureMismatch, err)
 	}
 	if err := ctx.Err(); err != nil {
 		return NVIDIAComparison{}, err

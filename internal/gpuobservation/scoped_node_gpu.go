@@ -31,7 +31,7 @@ type ScopedNodeGPUObservation struct {
 // partial result is returned if any phase fails.
 func CollectScopedNodeGPUObservation(ctx context.Context, read IdentityJSONReader, reader PodResourcesReader, cfg ScopedNodeGPUConfig) (ScopedNodeGPUObservation, error) {
 	if err := validateNVIDIAComparisonConfig(cfg.Probe, cfg.SMI, cfg.ExpectedUUIDs); err != nil {
-		return ScopedNodeGPUObservation{}, err
+		return ScopedNodeGPUObservation{}, MarkFailure(FailureLocalConfig, err)
 	}
 	var native NVIDIAComparison
 	refs, err := collectScopedIdentity(ctx, read, reader, cfg.NodeName, cfg.NodeUID, cfg.Namespace, 30*time.Second,
@@ -41,7 +41,7 @@ func CollectScopedNodeGPUObservation(ctx context.Context, read IdentityJSONReade
 				return err
 			}
 			if observed.NVML.StartedAt.Before(beforeFinished) {
-				return errors.New("native observation outside scoped identity bracket")
+				return MarkFailure(FailureConflict, errors.New("native observation outside scoped identity bracket"))
 			}
 			native = observed
 			return nil
@@ -50,7 +50,7 @@ func CollectScopedNodeGPUObservation(ctx context.Context, read IdentityJSONReade
 		return ScopedNodeGPUObservation{}, err
 	}
 	if refs.Snapshot.StartedAt.Before(native.SMI.FinishedAt) {
-		return ScopedNodeGPUObservation{}, errors.New("kubelet observation precedes native observation")
+		return ScopedNodeGPUObservation{}, MarkFailure(FailureConflict, errors.New("kubelet observation precedes native observation"))
 	}
 	return ScopedNodeGPUObservation{NodeName: cfg.NodeName, Native: native, References: refs}, nil
 }

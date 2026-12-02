@@ -156,6 +156,31 @@ unsigned and not a host attestation or capacity authority. The disposable
 Kind acceptance uses real API and kubelet, simulated DRA and CPU native
 fixtures; only actual hardware testing can establish physical GPU evidence.
 
+### Diagnose a failed GPU observation
+
+All three one-shot GPU commands retain the successful private JSON reports and
+return exit status 1 on collection failure, without a usable report. Stderr
+contains a fixed `reason_code` and a repair hint, never the raw collector/API
+error, a UUID, Kubernetes credential, private path or memory reading. Check
+the phase first, then rerun only after correcting the authorized local
+configuration.
+
+| Diagnostic | What to check |
+| --- | --- |
+| `GPU_LOCAL_CONFIG` | Two distinct trusted executable files and the independent UUID list |
+| `GPU_SCOPE_CONFIG`, `GPU_SOCKET_CONFIG`, `GPU_PLATFORM_UNSUPPORTED` | Linux, fixed Node/namespace and protected local socket |
+| `GPU_API_CONFIG` | Pinned HTTPS origin, CA and token file configuration |
+| `GPU_IDENTITY_BEFORE`, `GPU_IDENTITY_AFTER` | Network, pinned Node UID and approved GET/list RBAC before/after collection |
+| `GPU_NVML_FAILED`, `GPU_SMI_FAILED` | Native helper or SMI, installed driver and valid bounded output |
+| `GPU_INVENTORY_MISMATCH` | Independently recorded UUIDs and total memory agreement |
+| `GPU_PODRESOURCES_FAILED` | Local root-peer kubelet PodResources v1 socket |
+| `GPU_IDENTITY_CONFLICT` | Changed identity/revision, scope or collection interval |
+| `GPU_COLLECTION_CANCELLED`, `GPU_COLLECTION_TIMEOUT`, `GPU_OBSERVATION_FAILED` | Cancelled, timed-out or otherwise incomplete observation |
+
+Do not broaden RBAC or relax socket restrictions to make a diagnostic pass.
+A successful report is still unsigned and non-authoritative; a failed report
+does not prove that any physical GPU is missing, unhealthy or free.
+
 ## Rehearse database installation with the extracted bundle
 
 Use PostgreSQL 16 or newer and the matching numbered SQL files already in

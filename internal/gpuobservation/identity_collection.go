@@ -89,7 +89,7 @@ func collectScopedIdentity(ctx context.Context, read IdentityJSONReader, reader 
 	defer cancel()
 	before, err := readIdentityFrame(ctx, read, nodeName, expectedNodeUID, namespace)
 	if err != nil {
-		return CorrelatedObservation{}, fmt.Errorf("before identity read: %w", err)
+		return CorrelatedObservation{}, MarkFailure(FailureIdentityBefore, fmt.Errorf("before identity read: %w", err))
 	}
 	if beforeList != nil {
 		if err := beforeList(ctx, before.ReadFinished); err != nil {
@@ -98,11 +98,11 @@ func collectScopedIdentity(ctx context.Context, read IdentityJSONReader, reader 
 	}
 	snapshot, err := CollectPodResources(ctx, reader)
 	if err != nil {
-		return CorrelatedObservation{}, err
+		return CorrelatedObservation{}, MarkFailure(FailurePodResources, err)
 	}
 	after, err := readIdentityFrame(ctx, read, nodeName, expectedNodeUID, namespace)
 	if err != nil {
-		return CorrelatedObservation{}, fmt.Errorf("after identity read: %w", err)
+		return CorrelatedObservation{}, MarkFailure(FailureIdentityAfter, fmt.Errorf("after identity read: %w", err))
 	}
 	// The kubelet List is node-wide even when the API read is namespace-scoped.
 	// Keep the complete normalized observation private. Never return foreign
@@ -111,12 +111,12 @@ func collectScopedIdentity(ctx context.Context, read IdentityJSONReader, reader 
 	snapshot.ClaimReferences = slices.DeleteFunc(snapshot.ClaimReferences, func(a ClaimAssignment) bool { return a.Namespace != namespace })
 	for _, claim := range snapshot.ClaimReferences {
 		if claim.ClaimNamespace != namespace {
-			return CorrelatedObservation{}, errors.New("in-scope Pod references an out-of-scope claim")
+			return CorrelatedObservation{}, MarkFailure(FailureConflict, errors.New("in-scope Pod references an out-of-scope claim"))
 		}
 	}
 	pods, err := CorrelatePodResources(snapshot, before, after, expectedNodeUID, maxWindow)
 	if err != nil {
-		return CorrelatedObservation{}, err
+		return CorrelatedObservation{}, MarkFailure(FailureConflict, err)
 	}
 	if err := ctx.Err(); err != nil {
 		return CorrelatedObservation{}, err

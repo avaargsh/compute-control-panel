@@ -147,13 +147,22 @@ def smoke(binary, probe, smi, revision, directory):
                 else:
                     assert result.returncode == 1 and not result.stdout, case
                     assert "Node NVIDIA observation failed" in result.stderr, case
-                    if case in ("missing probe", "directory probe", "nonexecutable SMI", "symlink alias", "hardlink alias"):
-                        assert str(directory) not in result.stderr, case
+                    code = {
+                        "wrong UID": "GPU_IDENTITY_BEFORE", "replaced": "GPU_IDENTITY_AFTER",
+                        "revision drift": "GPU_IDENTITY_CONFLICT", "deleted": "GPU_IDENTITY_AFTER",
+                        "denied": "GPU_IDENTITY_AFTER", "wrong CA": "GPU_API_CONFIG",
+                        "GPU mismatch": "GPU_INVENTORY_MISMATCH",
+                    }.get(case, "GPU_LOCAL_CONFIG")
+                    assert "reason_code=" + code in result.stderr and "hint=" in result.stderr, case
+                    for private in (UUID, str(directory), str(probe), str(smi), "node-uid", "node/1",
+                                    "node/2", "8589934592", "8190", f"127.0.0.1:{source.server_port}"):
+                        assert private not in result.stderr, case
                 print(f"installed Node NVIDIA case {case}: PASS node_reads={expected_reads}")
         finally:
             source.shutdown()
             worker.join(timeout=5)
     print(f"installed_node_nvidia_consumer=PASS scenarios={len(CASES)} tls=verified cpu_fixture=true physical_gpu=false")
+    print("installed_node_nvidia_diagnostics=PASS stages=6 redaction=verified no_partial_report=true")
 
 
 if __name__ == "__main__":

@@ -23,17 +23,17 @@ type NodeNVIDIAComparison struct {
 // deletion, revision drift or API errors and returns no partial result.
 func CollectNodeNVIDIAComparison(ctx context.Context, read IdentityJSONReader, nodeName, nodeUID, probe, smi string, expected []string) (NodeNVIDIAComparison, error) {
 	if ctx == nil {
-		return NodeNVIDIAComparison{}, errors.New("missing observation context")
+		return NodeNVIDIAComparison{}, MarkFailure(FailureLocalConfig, errors.New("missing observation context"))
 	}
 	if err := validateNVIDIAComparisonConfig(probe, smi, expected); err != nil {
-		return NodeNVIDIAComparison{}, err
+		return NodeNVIDIAComparison{}, MarkFailure(FailureLocalConfig, err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	start := time.Now().UTC()
 	before, err := readPinnedNodeIdentity(ctx, read, nodeName, nodeUID)
 	if err != nil {
-		return NodeNVIDIAComparison{}, err
+		return NodeNVIDIAComparison{}, MarkFailure(FailureIdentityBefore, err)
 	}
 	beforeFinished := time.Now().UTC()
 	comparison, err := CollectNVIDIAComparison(ctx, probe, smi, expected)
@@ -43,7 +43,7 @@ func CollectNodeNVIDIAComparison(ctx context.Context, read IdentityJSONReader, n
 	afterStarted := time.Now().UTC()
 	after, err := readPinnedNodeIdentity(ctx, read, nodeName, nodeUID)
 	if err != nil {
-		return NodeNVIDIAComparison{}, err
+		return NodeNVIDIAComparison{}, MarkFailure(FailureIdentityAfter, err)
 	}
 	finish := time.Now().UTC()
 	if err := ctx.Err(); err != nil {
@@ -52,7 +52,7 @@ func CollectNodeNVIDIAComparison(ctx context.Context, read IdentityJSONReader, n
 	if before.ResourceVersion != after.ResourceVersion || beforeFinished.Before(start) ||
 		comparison.NVML.StartedAt.Before(beforeFinished) || afterStarted.Before(comparison.SMI.FinishedAt) ||
 		finish.Before(afterStarted) || finish.Sub(start) > 30*time.Second {
-		return NodeNVIDIAComparison{}, errors.New("unstable Node revision or collection interval")
+		return NodeNVIDIAComparison{}, MarkFailure(FailureConflict, errors.New("unstable Node revision or collection interval"))
 	}
 	return NodeNVIDIAComparison{
 		NodeName: nodeName, NodeUID: nodeUID, NodeResourceVersion: after.ResourceVersion,

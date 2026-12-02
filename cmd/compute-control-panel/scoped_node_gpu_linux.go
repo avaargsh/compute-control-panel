@@ -26,16 +26,16 @@ func runScopedNodeGPUObservation(ctx context.Context, out io.Writer) error {
 	socket := os.Getenv("CCP_GPU_PODRESOURCES_SOCKET")
 	if !gpuobservation.ValidIdentityScope(cfg.NodeName, cfg.NodeUID, cfg.Namespace) ||
 		!filepath.IsAbs(socket) || filepath.Clean(socket) != socket {
-		return errors.New("scoped Node GPU observation requires fixed identity and clean absolute socket path")
+		return gpuobservation.MarkFailure(gpuobservation.FailureScopeConfig, errors.New("scoped Node GPU observation requires fixed identity and clean absolute socket path"))
 	}
 	stat, err := os.Lstat(socket)
 	if err != nil || stat.Mode()&os.ModeSocket == 0 {
-		return errors.New("PodResources endpoint is not a filesystem socket")
+		return gpuobservation.MarkFailure(gpuobservation.FailureSocketConfig, errors.New("PodResources endpoint is not a filesystem socket"))
 	}
 	reader, err := provider.NewServiceAccountKubernetesObservationReader(
 		os.Getenv("CCP_GPU_API_SERVER"), os.Getenv("CCP_GPU_API_CA_FILE"), os.Getenv("CCP_GPU_API_TOKEN_FILE"))
 	if err != nil {
-		return err
+		return gpuobservation.MarkFailure(gpuobservation.FailureAPIConfig, err)
 	}
 	// Reuse the root-owned kubelet peer check; never accept a runtime UID
 	// override. The operator protects the mount and namespace binding.

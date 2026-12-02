@@ -182,11 +182,20 @@ func TestKindScopedPodResourcesDRAIdentity(t *testing.T) {
 				t.Fatal("foreign assignment leaked")
 			}
 		}
-		for _, tc := range []struct{ scope, socket string }{{"default", socket}, {namespace, probe}} {
+		for _, tc := range []struct{ scope, socket, reason string }{
+			{"default", socket, "GPU_IDENTITY_BEFORE"},
+			{namespace, probe, "GPU_SOCKET_CONFIG"},
+		} {
 			raw, stderr, err := run(tc.scope, tc.socket)
 			exit, ok := err.(*exec.ExitError)
-			if !ok || exit.ExitCode() != 1 || len(raw) != 0 || strings.Contains(stderr, "control plane listening") {
-				t.Fatal("denied namespace or invalid socket did not fail closed")
+			if !ok || exit.ExitCode() != 1 || len(raw) != 0 || strings.Contains(stderr, "control plane listening") ||
+				!strings.Contains(stderr, "reason_code="+tc.reason) || !strings.Contains(stderr, "hint=") {
+				t.Fatal("denied namespace or invalid socket did not fail closed with public diagnostic")
+			}
+			for _, private := range []string{dir, uid, uuid, podUID, os.Getenv("CCP_IDENTITY_API")} {
+				if strings.Contains(stderr, private) {
+					t.Fatal("private identity leaked from denied scoped observation")
+				}
 			}
 		}
 		t.Log("installed_scoped_node_gpu=PASS node_api=real-kind podresources=real-kubelet dra=simulated native_fixture=cpu host_attested=false capacity_authority=false")

@@ -110,6 +110,23 @@ func TestNodeNVIDIAObservationCLI(t *testing.T) {
 			if code != 1 || stdout != "" || !strings.Contains(stderr, "Node NVIDIA observation failed") || strings.Contains(stderr, "control plane listening") || strings.Contains(stderr, "fixture-token") {
 				t.Fatalf("exit=%d stdout=%q stderr=%q", code, stdout, stderr)
 			}
+			wantCode := map[string]string{
+				"wrong UID": "GPU_IDENTITY_BEFORE", "replaced": "GPU_IDENTITY_AFTER",
+				"deleted": "GPU_IDENTITY_AFTER", "denied": "GPU_IDENTITY_AFTER",
+				"revision drift": "GPU_IDENTITY_CONFLICT", "wrong CA": "GPU_API_CONFIG",
+				"GPU mismatch": "GPU_INVENTORY_MISMATCH",
+			}[tc]
+			if invalidConfig {
+				wantCode = "GPU_LOCAL_CONFIG"
+			}
+			if wantCode == "" || !strings.Contains(stderr, "reason_code="+wantCode) || !strings.Contains(stderr, "hint=") {
+				t.Fatalf("case %s: expected diagnostic %s, got %q", tc, wantCode, stderr)
+			}
+			for _, private := range []string{uuid, dir, srv.URL, "node-uid", "node/1", "node/2", "8589934592", "8190"} {
+				if strings.Contains(stderr, private) {
+					t.Fatalf("case %s leaked private evidence", tc)
+				}
+			}
 			wantCalls := int32(2)
 			if tc == "wrong UID" || tc == "GPU mismatch" {
 				wantCalls = 1

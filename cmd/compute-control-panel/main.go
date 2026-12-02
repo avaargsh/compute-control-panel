@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/avaargsh/compute-control-panel/internal/buildinfo"
+	"github.com/avaargsh/compute-control-panel/internal/gpuobservation"
 	"github.com/avaargsh/compute-control-panel/internal/httpapi"
 )
 
@@ -55,6 +56,11 @@ func run(ctx context.Context, addr string, logger *slog.Logger) error {
 	}
 }
 
+func logGPUObservationFailure(message string, err error) {
+	code, hint := gpuobservation.PublicFailure(err)
+	slog.Error(message, "reason_code", code, "hint", hint)
+}
+
 func main() {
 	args := os.Args[1:]
 	if len(args) == 1 && buildinfo.VersionRequested(args) {
@@ -87,21 +93,21 @@ func main() {
 	defer stop()
 	if observeNodeGPU {
 		if err := runScopedNodeGPUObservation(ctx, os.Stdout); err != nil {
-			slog.Error("Scoped Node GPU observation failed", "error", err)
+			logGPUObservationFailure("Scoped Node GPU observation failed", err)
 			os.Exit(1)
 		}
 		return
 	}
 	if observeNodeNVIDIA {
 		if err := runNodeNVIDIAObservation(ctx, os.Stdout); err != nil {
-			slog.Error("Node NVIDIA observation failed", "error", err)
+			logGPUObservationFailure("Node NVIDIA observation failed", err)
 			os.Exit(1)
 		}
 		return
 	}
 	if observeNVIDIA {
 		if err := runNVIDIAObservation(ctx, os.Stdout); err != nil {
-			slog.Error("NVIDIA observation failed", "error", err)
+			logGPUObservationFailure("NVIDIA observation failed", err)
 			os.Exit(1)
 		}
 		return
