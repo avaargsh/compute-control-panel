@@ -119,6 +119,14 @@ async function main() {
       assert.equal(await evaluate('document.querySelector(".demo-banner").innerText.includes("模拟数据 · 非真实 GPU 监控")'), true);
       const metrics = () => evaluate('Array.from(document.querySelectorAll("#view .metric-value"), e => e.textContent)');
       assert.deepEqual(await metrics(), ["1", "3", "按资源名查看"]);
+      const groupAction = byID("gpu-group-" + encodeURIComponent("huawei.com/Ascend910"));
+      await evaluate(groupAction + ".focus();" + groupAction + ".click()");
+      assert.equal(await evaluate(byID("page-title") + ".textContent"), "GPU 资源上报");
+      assert.equal(await evaluate(byID("record-resource") + ".value"), "huawei.com/Ascend910");
+      assert.equal(await evaluate("document.activeElement.id"), "record-resource");
+      assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 1 / 2 · 显示 1–1");
+      await evaluate(byID("record-reset") + ".click()");
+      await evaluate('document.querySelector(\'[data-page="dashboard"]\').click()');
       await evaluate('document.querySelector(".attention-action").click()');
       assert.equal(await evaluate(byID("record-status") + ".value"), "ATTENTION");
       assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 1 / 3 · 显示 1–1");
@@ -140,14 +148,21 @@ async function main() {
       await evaluate('document.querySelector(\'[data-page="gpus"]\').click()');
       const fullMetrics = await metrics();
       assert.deepEqual(fullMetrics, ["2", "按资源名查看", "按资源名查看"]);
-      await evaluate(byID("record-resource") + '.value="huawei.com/Ascend910";' +
-        byID("record-resource") + '.dispatchEvent(new Event("change", {bubbles:true}))');
+      await evaluate(byID("record-query") + '.value="no-such-node";' +
+        byID("record-query") + '.dispatchEvent(new Event("input", {bubbles:true}))');
+      assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 0 / 2");
+      await evaluate(groupAction + ".click()");
+      assert.equal(await evaluate(byID("record-resource") + ".value"), "huawei.com/Ascend910");
+      assert.equal(await evaluate(byID("record-query") + ".value"), "");
       assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 1 / 2 · 显示 1–1");
       assert.deepEqual(await metrics(), fullMetrics);
       assert.equal(await evaluate('document.querySelector("#view .panel:last-of-type .node-detail-link").textContent'), "huawei.com/Ascend910");
       await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
       await until(() => evaluate("innerWidth === 390"), "installed Demo narrow viewport");
       assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth && Array.from(document.querySelectorAll("#view .table-wrap")).every(table => table.scrollWidth <= table.clientWidth)'), true);
+      assert.equal(await evaluate(groupAction + ".getBoundingClientRect().height >= 44"), true);
+      await evaluate(groupAction + ".focus();renderTimed(true)");
+      assert.equal(await evaluate("document.activeElement.id"), "gpu-group-" + encodeURIComponent("huawei.com/Ascend910"));
       await evaluate(byID("refresh") + ".click()");
       await until(async () => (await connection()) === "本地模拟数据已就绪", "installed Demo refresh");
       assert.equal(await evaluate(byID("record-resource") + ".value"), "huawei.com/Ascend910");
@@ -158,6 +173,7 @@ async function main() {
       assert.equal(await evaluate("localStorage.length + sessionStorage.length"), 0);
       assert.equal(await evaluate("location.href"), origin + "/");
       assert.deepEqual(exceptions, [], "uncaught browser exceptions");
+      console.log("installed_demo_group_drilldown=PASS exact_filter=verified focus=verified totals=unchanged mobile=verified");
       console.log("installed_demo_chromium=PASS data_mode=demo diagnostic_journey=verified mobile=verified physical_gpu=false");
       return;
     }
@@ -184,9 +200,10 @@ async function main() {
       await until(async () => (await connection()) === "Live 数据已验证", "installed Live first observation");
       assert.equal(await evaluate(byID("password") + ".value"), "");
       assert.equal(await evaluate(byID("live-recovery-action") + " === null"), true);
-      await evaluate('document.querySelector(\'[data-page="gpus"]\').click()');
-      await evaluate(byID("record-resource") + '.value="nvidia.com/gpu";' +
-        byID("record-resource") + '.dispatchEvent(new Event("change", {bubbles:true}))');
+      assert.ok((await view()).includes("nvidia.com/gpu"), "Dashboard shows single resource name");
+      await evaluate(byID("gpu-group-" + encodeURIComponent("nvidia.com/gpu")) + ".click()");
+      assert.equal(await evaluate(byID("page-title") + ".textContent"), "GPU 资源上报");
+      assert.equal(await evaluate(byID("record-resource") + ".value"), "nvidia.com/gpu");
       assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 1 / 1 · 显示 1–1");
       async function openReport(version, allocatable) {
         await evaluate('document.querySelector("#view .node-detail-link").click()');
@@ -236,6 +253,7 @@ async function main() {
       assert.equal(await evaluate("localStorage.length + sessionStorage.length"), 0);
       assert.equal(await evaluate("location.href"), origin + "/");
       assert.deepEqual(exceptions, [], "uncaught browser exceptions");
+      console.log("installed_live_group_drilldown=PASS single_type=verified exact_filter=verified");
       console.log("installed_live_chromium=PASS upstream=fixture tls=verified rotation=verified recovery=verified logout=verified physical_gpu=false");
       console.log("installed_live_recovery_ui=PASS sign_in_action=verified mobile=verified retry_action=verified keyboard_focus=verified");
       console.log("installed_live_source_diagnostics_ui=PASS rbac_hint=verified redaction=verified recovery=verified");
@@ -329,9 +347,9 @@ async function main() {
     assert.deepEqual(metrics, ["3", "按资源名查看", "按资源名查看"], "three distinct resource types, no cross-unit sum");
     const rows = await evaluate('Array.from(document.querySelectorAll("#view .panel:first-of-type tbody tr"), row => Array.from(row.cells, cell => cell.lastElementChild.textContent))');
     assert.deepEqual(rows, [
-      ["huawei.com/Ascend910", "1", "2", "1"],
-      ["nvidia.com/gpu", "1", "4", "3"],
-      ["nvidia.com/mig-1g.10gb", "1", "8", "6"],
+      ["huawei.com/Ascend910", "1", "2", "1", "查看明细"],
+      ["nvidia.com/gpu", "1", "4", "3", "查看明细"],
+      ["nvidia.com/mig-1g.10gb", "1", "8", "6", "查看明细"],
     ], "exact per-type resource counts in the authenticated UI");
     const gpuEvidence = await evidence("#view .panel:last-of-type tbody tr");
     assert.equal(gpuEvidence.length, 3);

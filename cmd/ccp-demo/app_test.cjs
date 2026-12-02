@@ -20,9 +20,9 @@ class Element {
   focus() {}
   addEventListener(type, handler) { this[type] = handler; }
 }
-function clickViewButton(element, label) {
+function findViewButton(element, label, id) {
   function findAction(item) {
-    if (item.textContent === label && typeof item.click === "function") return item;
+    if ((id ? item.id === id : item.textContent === label) && typeof item.click === "function") return item;
     for (const child of item.children) {
       const found = findAction(child);
       if (found) return found;
@@ -30,8 +30,9 @@ function clickViewButton(element, label) {
   }
   const button = findAction(element);
   assert.ok(button, "missing action: " + label);
-  return button.click();
+  return button;
 }
+function clickViewButton(element, label) { return findViewButton(element, label).click(); }
 function text(element) {
   return [element.textContent, ...element.children.flatMap(text)].filter(value => value !== undefined);
 }
@@ -87,6 +88,7 @@ async function preview(items) {
   gpus.click();
   return { get, selectDashboard: () => dashboardNav.click(), selectClusters: () => clusters.click(), selectGPUs: () => gpus.click(),
     click: (label) => clickViewButton(get("view"), label),
+    groupAction: name => findViewButton(get("view"), "查看明细", "gpu-group-" + (name === null ? "!invalid" : encodeURIComponent(name))),
     replaceItems: async (next) => { items = next; await get("refresh").click(); },
     view: () => text(get("view")), rowTexts: () => rows(get("view")), readCount: () => reads,
     dashboard, dashboardRows, clusterRows, gpus: text(get("view")), gpuRows: rows(get("view")), readSnapshot: vm.runInContext("readObservationSnapshot", context), login: vm.runInContext("liveLogin", context), logout: vm.runInContext("liveLogout", context) };
@@ -145,9 +147,9 @@ test("heterogeneous whole GPUs and accelerator slices are never summed together"
   assert.equal(metric(result.gpus, "Node 上报 Capacity"), "按资源名查看");
   assert.equal(metric(result.gpus, "Node 上报 Allocatable"), "按资源名查看");
   for (const expected of [
-    ["huawei.com/Ascend910", "1", "8", "6"],
-    ["nvidia.com/gpu", "2", "6", "4"],
-    ["nvidia.com/mig-1g.10gb", "1", "8", "4"],
+    ["huawei.com/Ascend910", "1", "8", "6", "查看明细"],
+    ["nvidia.com/gpu", "2", "6", "4", "查看明细"],
+    ["nvidia.com/mig-1g.10gb", "1", "8", "4", "查看明细"],
   ]) {
     for (const rows of [result.dashboardRows, result.gpuRows]) {
       assert.ok(rows.some(row => JSON.stringify(row) === JSON.stringify(expected)), expected.join(" "));
@@ -324,8 +326,8 @@ test("exact resource type separates prefix-neighbor accelerators and combines wi
   resourceFilter(ui, "nvidia.com/gpu");
   assert.equal(ui.get("record-count").textContent, "匹配 2 / 4 · 显示 1–2");
   assert.equal(metric(ui.view(), "GPU 扩展资源类型"), "3");
-  assert.ok(ui.rowTexts().some(row => JSON.stringify(row) === JSON.stringify(["nvidia.com/gpu-shared","1","2","2"])));
-  assert.ok(ui.rowTexts().some(row => JSON.stringify(row) === JSON.stringify(["nvidia.com/gpu","2","9","7"])));
+  assert.ok(ui.rowTexts().some(row => JSON.stringify(row) === JSON.stringify(["nvidia.com/gpu-shared","1","2","2", "查看明细"])));
+  assert.ok(ui.rowTexts().some(row => JSON.stringify(row) === JSON.stringify(["nvidia.com/gpu","2","9","7", "查看明细"])));
   query(ui, "shared");
   assert.equal(ui.get("record-count").textContent, "匹配 0 / 4");
   query(ui, "");
@@ -343,6 +345,48 @@ test("exact resource type separates prefix-neighbor accelerators and combines wi
   assert.equal(ui.get("record-resource").value, "");
   assert.equal(ui.get("record-count").textContent, "匹配 4 / 4 · 显示 1–4");
   assert.equal(ui.readCount(), 1);
+});
+
+test("a single MIG type is named on Dashboard and opens only its reports", async () => {
+  const name = "nvidia.com/mig-1g.10gb";
+  const ui = await preview([quantity("8", "6", name)]);
+  assert.ok(ui.dashboardRows.some(row => JSON.stringify(row) === JSON.stringify([name, "1", "8", "6", "查看明细"])));
+  ui.selectDashboard();
+  ui.groupAction(name).click();
+  assert.equal(ui.get("page-title").textContent, "GPU 资源上报");
+  assert.equal(ui.get("record-resource").value, name);
+  assert.equal(ui.get("record-count").textContent, "匹配 1 / 1 · 显示 1–1");
+  assert.equal(ui.readCount(), 1);
+});
+
+test("resource summary actions clear conflicting filters and retain full totals", async () => {
+  const ui = await preview([
+    quantity("4", "3", "nvidia.com/gpu"),
+    quantity("2", "2", "nvidia.com/gpu-shared"),
+    quantity("8", "6", "nvidia.com/mig-1g.10gb"),
+    quantity("1", "1", ""),
+  ]);
+  query(ui, "shared");
+  statusFilter(ui, "AVAILABLE");
+  resourceFilter(ui, "nvidia.com/gpu-shared");
+  assert.equal(ui.get("record-count").textContent, "匹配 0 / 4");
+  const oldAction = ui.groupAction("nvidia.com/gpu");
+  oldAction.click();
+  assert.equal(ui.get("record-resource").value, "nvidia.com/gpu");
+  assert.equal(ui.get("record-query").value, "");
+  assert.equal(ui.get("record-status").value, "ALL");
+  assert.equal(ui.get("record-count").textContent, "匹配 1 / 4 · 显示 1–1");
+  assert.ok(ui.rowTexts().some(row => JSON.stringify(row) === JSON.stringify(["nvidia.com/gpu-shared", "1", "2", "2", "查看明细"])));
+  assert.equal(metric(ui.view(), "Node 上报 Capacity"), "数据不完整");
+  ui.groupAction(null).click();
+  assert.equal(ui.get("record-resource").value, "!invalid");
+  assert.equal(ui.get("record-count").textContent, "匹配 1 / 4 · 显示 1–1");
+  await ui.replaceItems([quantity("2", "2", "nvidia.com/gpu-shared")]);
+  ui.selectDashboard();
+  oldAction.click();
+  assert.equal(ui.get("page-title").textContent, "资源总览");
+  assert.ok(!ui.view().includes("nvidia.com/gpu"));
+  assert.equal(ui.readCount(), 2);
 });
 
 test("a disappearing exact resource filter never silently widens or exposes an old type in the selector", async () => {
@@ -379,7 +423,7 @@ test("GPU filters do not change per-resource summaries or search a hidden device
   assert.equal(visible().length, 1);
   assert.ok(visible()[0].includes("worker-b"));
   assert.equal(metric(ui.view(), "GPU 扩展资源类型"), "2");
-  assert.ok(ui.rowTexts().some(row => JSON.stringify(row) === JSON.stringify(["nvidia.com/gpu","1","4","3"])));
+  assert.ok(ui.rowTexts().some(row => JSON.stringify(row) === JSON.stringify(["nvidia.com/gpu","1","4","3", "查看明细"])));
   query(ui, "hidden-device-a");
   assert.equal(visible().length, 0);
   query(ui, "node-owner-a");

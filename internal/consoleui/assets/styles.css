@@ -84,6 +84,7 @@ h1 { font-size: 25px; margin: 0; letter-spacing: -.8px; font-weight: 750; }
 .attention-action { color: #69420b; background: #fff; border: 1px solid #b77818; border-radius: 7px; padding: 9px 12px; font-size: 12px; font-weight: 650; }
 .attention-action:hover { background: #fff4d7; }
 .filter-button { background: #fff; color: #425570; border: 1px solid #d7e1ec; border-radius: 7px; padding: 9px 13px; font-size: 12px; font-weight: 600; }
+.resource-group-action { min-height: 38px; white-space: normal; }
 .node-detail-link { border: 0; padding: 3px 0; background: none; color: #12627a; font-size: inherit; font-weight: 700; text-align: left; text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; }
 .node-detail-link:hover { color: #08475d; }
 .detail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 205px), 1fr)); gap: 16px; padding: 16px 21px; margin: 0; }
@@ -150,6 +151,7 @@ tbody tr:hover { background: #fafdfd; }
   .session-actions .refresh-btn { flex: 1; min-height: 44px; }
   .recovery-panel { padding: 18px; }
   .recovery-panel button { width: 100%; }
+  .resource-group-action { min-height: 44px; }
   .table-scroll-hint { display: block; padding: 7px 12px; }
   .panel-compact table, .panel-compact tbody { display: block; }
   .panel-compact thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

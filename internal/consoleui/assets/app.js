@@ -279,6 +279,25 @@ function aggregateReported(groups, key, now) {
   return sumReported(groups.values().next().value, key, now);
 }
 
+function resourceGroupAction(name) {
+  const snapshot = state.items;
+  const action = node("button", "filter-button resource-group-action", "查看明细");
+  action.type = "button";
+  action.id = "gpu-group-" + (name === null ? invalidResourceOption : encodeURIComponent(name));
+  action.setAttribute("aria-label", "查看 " + (name ?? "资源名缺失或无效") + " 的上报明细");
+  action.addEventListener("click", () => {
+    // A detached action from a replaced or denied snapshot must not restore
+    // a resource type that is no longer part of the current evidence.
+    if (!state.loaded || state.failed || state.items !== snapshot) return;
+    resetDetails();
+    state.page = "gpus";
+    recordFilters.gpus = { ...newRecordFilter(), resourceName: name };
+    renderTimed();
+    $("record-resource").focus();
+  });
+  return action;
+}
+
 function reportedGroupRows(groups, now) {
   return [...groups].sort(([a], [b]) => {
     if (a === b) return 0;
@@ -290,13 +309,14 @@ function reportedGroupRows(groups, now) {
     items.length,
     sumReported(items, "capacity", now),
     sumReported(items, "allocatable", now),
+    resourceGroupAction(name),
   ]);
 }
 
 function renderReportedGroups(root, groups, now) {
-  if (groups.size > 1 || groups.has(null)) {
-    root.append(panel("按资源名汇总", "不同资源单位不相加 · 过期或无效记录不计为当前总量",
-      ["扩展资源名", "上报记录数", "Capacity", "Allocatable"], reportedGroupRows(groups, now), undefined, true));
+  if (groups.size > 0) {
+    root.append(panel("按资源名汇总", "不同资源单位不相加 · 查看对应明细 · 过期或无效记录不计为当前总量",
+      ["扩展资源名", "上报记录数", "Capacity", "Allocatable", "操作"], reportedGroupRows(groups, now), undefined, true));
   }
 }
 
@@ -850,7 +870,7 @@ function renderTimed(preserveViewport = false) {
   const samePage = renderedPage === state.page;
   const sameSnapshot = renderedItems === state.items;
   const viewFocus = typeof activeID === "string" &&
-    (/^(node-record-|gpu-report-|record-table-)/.test(activeID) ||
+    (/^(node-record-|gpu-report-|gpu-group-|record-table-)/.test(activeID) ||
       ["node-detail-close", "gpu-detail-close", "gpu-owner-link"].includes(activeID));
   // Only passive, same-snapshot repaints retain table scroll. Explicit
   // filters/page switches and new/denied snapshots must not inherit positions
