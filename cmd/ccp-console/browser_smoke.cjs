@@ -117,9 +117,14 @@ async function main() {
       assert.ok(!gpu.includes("ccp-browser.example/gpu"), "unexpected GPU resource");
       // Replace only the test-owned token copy; the denied identity must be
       // rejected by the actual Kubernetes API on the following refresh.
+      await fs.copyFile(activeToken, activeToken + ".allowed", require("node:fs").constants.COPYFILE_EXCL);
+      await fs.chmod(activeToken + ".allowed", 0o600);
       await fs.copyFile(deniedToken, activeToken + ".next", require("node:fs").constants.COPYFILE_EXCL);
       await fs.chmod(activeToken + ".next", 0o600);
       await fs.rename(activeToken + ".next", activeToken);
+      // Observe the node on the same page before and after the failed refresh.
+      await evaluate('document.querySelector(\'[data-page="clusters"]\').click()');
+      assert.ok((await view()).includes(expectedNode));
     } else {
       assert.ok(gpu.includes("nvidia.com/gpu") && gpu.includes("Allocatable") && gpu.includes("非空闲数"), "GPU resource rendering");
       assert.ok(gpu.includes("4") && gpu.includes("3"), "fixture resource counts");
@@ -131,6 +136,14 @@ async function main() {
     assert.ok(!(await view()).includes("nvidia.com/gpu"), "old resource retained");
     assert.ok(!(await view()).includes(expectedNode), "old node retained");
     assert.ok((await view()).includes("没有模拟数据回退"), "missing no-fallback warning");
+    if (kind) {
+      await fs.rename(activeToken + ".allowed", activeToken);
+      const beforeRecovery = observationStatuses.length;
+      await evaluate(byID("refresh") + ".click()");
+      await until(async () => (await connection()) === "Live 数据已验证", "restored authorized read");
+      await until(() => observationStatuses.slice(beforeRecovery).includes(200), "restored HTTP 200");
+      assert.ok((await view()).includes(expectedNode), "node missing after credential recovery");
+    }
     await evaluate(byID("logout") + ".click()");
     await until(async () => (await connection()) === "已退出登录", "logout");
     assert.equal(await evaluate('fetch("/api/v1/console/session", {cache:"no-store"}).then(r=>r.status)'), 401);
