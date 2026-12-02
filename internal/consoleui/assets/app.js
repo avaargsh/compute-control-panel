@@ -36,13 +36,21 @@ function timeLabel(value) {
   return new Date(value).toLocaleString("zh-CN", { hour12: false });
 }
 
-function effectiveStatus(item) {
+function observationFreshness(item, now) {
   if (!item || !statusValues.has(item.status)) return "UNKNOWN";
-  if (!item.observed_at || !item.expires_at ||
-      Number.isNaN(Date.parse(item.observed_at)) ||
-      Number.isNaN(Date.parse(item.expires_at))) return "UNKNOWN";
-  if (Date.now() >= Date.parse(item.expires_at)) return "STALE";
-  if (Date.now() < Date.parse(item.observed_at)) return "UNKNOWN";
+  const observed = Date.parse(item.observed_at);
+  const expires = Date.parse(item.expires_at);
+  if (!Number.isFinite(observed) || !Number.isFinite(expires) || expires <= observed) return "UNKNOWN";
+  if (item.status === "STALE" || now >= expires) return "STALE";
+  if (now < observed) return "UNKNOWN";
+  return "CURRENT";
+}
+
+function effectiveStatus(item) {
+  const freshness = observationFreshness(item, Date.now());
+  if (freshness !== "CURRENT") return freshness;
+  // A Node-reported resource counter never proves physical availability.
+  if (item.resource?.kind === "NodeGPUResource") return "UNKNOWN";
   return item.status;
 }
 
@@ -110,8 +118,30 @@ function reportedQuantity(item, key) {
   return typeof value === "string" && /^[0-9]+$/.test(value) ? value : null;
 }
 
-function sumReported(items, key) {
+function reportedResourceName(item) {
+  const name = item.reported_quantity?.resource_name;
+  return typeof name === "string" && /^[A-Za-z0-9.-]+\/[A-Za-z0-9._-]+$/.test(name) ? name : null;
+}
+
+function groupReported(items) {
+  const groups = new Map();
+  for (const item of items) {
+    const name = reportedResourceName(item);
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name).push(item);
+  }
+  return groups;
+}
+
+// Only combine counters with the exact same extended resource name. A
+// Node-reported whole GPU, MIG slice and another accelerator are not one unit.
+function sumReported(items, key, now) {
   if (items.length === 0) return "未上报";
+  if (!reportedResourceName(items[0]) ||
+      items.some(item => reportedResourceName(item) !== reportedResourceName(items[0]))) return "数据不完整";
+  const freshness = items.map(item => observationFreshness(item, now));
+  if (freshness.includes("STALE")) return "观察过期";
+  if (freshness.some(value => value !== "CURRENT")) return "时间未验证";
   let sum = 0n;
   for (const item of items) {
     const value = reportedQuantity(item, key);
@@ -119,6 +149,34 @@ function sumReported(items, key) {
     sum += BigInt(value);
   }
   return sum.toString();
+}
+
+function aggregateReported(groups, key, now) {
+  if (groups.size === 0) return "未上报";
+  if (groups.has(null)) return "数据不完整";
+  if (groups.size > 1) return "按资源名查看";
+  return sumReported(groups.values().next().value, key, now);
+}
+
+function reportedGroupRows(groups, now) {
+  return [...groups].sort(([a], [b]) => {
+    if (a === b) return 0;
+    if (a === null) return 1;
+    if (b === null) return -1;
+    return a < b ? -1 : 1;
+  }).map(([name, items]) => [
+    node("strong", "name", name ?? "资源名缺失或无效"),
+    items.length,
+    sumReported(items, "capacity", now),
+    sumReported(items, "allocatable", now),
+  ]);
+}
+
+function renderReportedGroups(root, groups, now) {
+  if (groups.size > 1 || groups.has(null)) {
+    root.append(panel("按资源名汇总", "不同资源单位不相加 · 过期或无效记录不计为当前总量",
+      ["扩展资源名", "上报记录数", "Capacity", "Allocatable"], reportedGroupRows(groups, now)));
+  }
 }
 
 function nodeRows(items) {
@@ -133,14 +191,16 @@ function nodeRows(items) {
 
 function renderDashboard(root) {
   const nodes = clusterItems();
-  const gpus = gpuItems();
+  const groups = groupReported(gpuItems());
+  const now = Date.now();
   const cards = node("div", "card-grid");
   cards.append(metric(liveMode ? "已观察集群" : "纳管集群（演示）", new Set(nodes.map((item) => item.resource?.cluster_id)).size,
     liveMode ? "仅当前授权项目的观察结果" : "集群连接未实际建立"));
   cards.append(metric("节点上报数量", nodes.length, "包含正常与异常节点"));
-  cards.append(metric("GPU 资源上报容量", sumReported(gpus, "capacity"),
-    "来自 Node.status.capacity · 非空闲数量"));
+  cards.append(metric("GPU 资源上报容量", aggregateReported(groups, "capacity", now),
+    "来自 Node.status.capacity · 不同资源名不相加；详情见 GPUs"));
   root.append(cards);
+  renderReportedGroups(root, groups, now);
   root.append(panel("节点状态", liveMode ? "观察来源：Kubernetes Node.status" : "观察来源：synthetic/demo", ["节点", "集群", "状态", "诊断代码", "观察时间"], nodeRows(nodes)));
   root.append(note("注意：节点的 allocatable 是 Kubernetes 声明的可分配资源总量，不代表当前空闲 GPU；GPU 物理 UID、占用和释放状态需要独立证据。"));
 }
@@ -160,13 +220,16 @@ function renderClusters(root) {
 
 function renderGPUs(root) {
   const items = gpuItems();
+  const groups = groupReported(items);
+  const now = Date.now();
   const cards = node("div", "card-grid");
-  cards.append(metric("GPU 扩展资源类型", items.length, "按节点与资源名称统计"));
-  cards.append(metric("Node 上报 Capacity", sumReported(items, "capacity"), "节点声明总量 · 非可用卡数"));
-  cards.append(metric("Node 上报 Allocatable", sumReported(items, "allocatable"), "非空闲数 · 不扣除运行中 Pod"));
+  cards.append(metric("GPU 扩展资源类型", groups.has(null) ? "数据不完整" : groups.size, "按扩展资源名称去重"));
+  cards.append(metric("Node 上报 Capacity", aggregateReported(groups, "capacity", now), "节点声明总量 · 非可用卡数"));
+  cards.append(metric("Node 上报 Allocatable", aggregateReported(groups, "allocatable", now), "非空闲数 · 不扣除运行中 Pod"));
   root.append(cards);
+  renderReportedGroups(root, groups, now);
   const rows = items.map((item) => [
-    node("strong", "name", item.reported_quantity?.resource_name ?? "未知资源类型"),
+    node("strong", "name", reportedResourceName(item) ?? "资源名缺失或无效"),
     node("span", "mono", item.resource?.name?.split("/")[0] ?? "—"),
     node("span", "mono", reportedQuantity(item, "capacity") ?? "—"),
     node("span", "mono", reportedQuantity(item, "allocatable") ?? "—"),
@@ -174,7 +237,7 @@ function renderGPUs(root) {
     node("span", "mono", item.reason_code || "—"),
     timeLabel(item.observed_at),
   ]);
-  root.append(panel("GPU 资源记录", "不是设备清单，也不是实际使用率", ["资源名", "节点", "容量", "Allocatable", "状态", "证据原因", "观察时间"], rows));
+  root.append(panel("GPU 资源记录", "原始上报含过期记录 · 不是设备清单或使用率", ["资源名", "节点", "容量", "Allocatable", "状态", "证据原因", "观察时间"], rows));
   root.append(note("该视图不包含 PCIe 拓扑、HBM、GPU 使用率、物理设备 UID 或 GPU RELEASED。引入真实 DRA/HAMi 证据前，不得用于成本 FINAL。"));
 }
 

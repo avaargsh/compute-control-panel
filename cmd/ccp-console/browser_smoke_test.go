@@ -43,7 +43,7 @@ func TestLiveConsoleChromium(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"metadata":{"resourceVersion":"42"},"items":[{"metadata":{"name":"browser-live-node","uid":"uid-live","resourceVersion":"42"},"status":{"conditions":[{"type":"Ready","status":"True"}],"capacity":{"nvidia.com/gpu":"4"},"allocatable":{"nvidia.com/gpu":"3"}}}]}`))
+		_, _ = w.Write([]byte(`{"metadata":{"resourceVersion":"42"},"items":[{"metadata":{"name":"browser-live-node","uid":"uid-live","resourceVersion":"42"},"status":{"conditions":[{"type":"Ready","status":"True"}],"capacity":{"nvidia.com/gpu":"4","nvidia.com/mig-1g.10gb":"8","huawei.com/Ascend910":"2"},"allocatable":{"nvidia.com/gpu":"3","nvidia.com/mig-1g.10gb":"6","huawei.com/Ascend910":"1"}}}]}`))
 	}))
 	defer source.Close()
 	dir := t.TempDir()
@@ -69,7 +69,7 @@ func TestLiveConsoleChromium(t *testing.T) {
 		},
 		Inventory: kubeinventory.Config{
 			APIServer: source.URL, CAFile: ca, TokenFile: token, ClusterID: "cluster-a",
-			TenantID: "tenant-a", ProjectID: "project-a", ResourceNames: []string{"nvidia.com/gpu"},
+			TenantID: "tenant-a", ProjectID: "project-a", ResourceNames: []string{"nvidia.com/gpu", "nvidia.com/mig-1g.10gb", "huawei.com/Ascend910"},
 			ObservationTTL: time.Minute, Timeout: 3 * time.Second,
 		},
 	}

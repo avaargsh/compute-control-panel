@@ -99,12 +99,20 @@ async function main() {
     await until(async () => (await connection()) === "Live 数据已验证", "authenticated live observation");
     assert.equal(await evaluate(byID("password") + ".value"), "");
     assert.ok((await view()).includes("browser-live-node"));
+    assert.ok((await view()).includes("按资源名查看"), "dashboard must not sum different resource units");
     await evaluate('document.querySelector(\'[data-page="clusters"]\').click()');
     assert.ok((await view()).includes("browser-live-node"));
     await evaluate('document.querySelector(\'[data-page="gpus"]\').click()');
     const gpu = await view();
     assert.ok(gpu.includes("nvidia.com/gpu") && gpu.includes("Allocatable") && gpu.includes("非空闲数"), "GPU resource rendering");
-    assert.ok(gpu.includes("4") && gpu.includes("3"), "fixture resource counts");
+    const metrics = await evaluate('Array.from(document.querySelectorAll("#view .metric-value"), e => e.textContent)');
+    assert.deepEqual(metrics, ["3", "按资源名查看", "按资源名查看"], "three distinct resource types, no cross-unit sum");
+    const rows = await evaluate('Array.from(document.querySelectorAll("#view .panel:first-of-type tbody tr"), row => Array.from(row.cells, cell => cell.textContent))');
+    assert.deepEqual(rows, [
+      ["huawei.com/Ascend910", "1", "2", "1"],
+      ["nvidia.com/gpu", "1", "4", "3"],
+      ["nvidia.com/mig-1g.10gb", "1", "8", "6"],
+    ], "exact per-type resource counts in the authenticated UI");
     await evaluate(byID("refresh") + ".click()");
     await until(async () => (await connection())?.includes("Live 会话或数据读取失败"), "upstream denial");
     assert.ok(!(await view()).includes("nvidia.com/gpu"), "old resource retained");

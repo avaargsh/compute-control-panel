@@ -7,7 +7,8 @@ const vm = require("node:vm");
 const app = fs.readFileSync(path.join(__dirname, "../../internal/consoleui/assets/app.js"), "utf8");
 
 class Element {
-  constructor() {
+  constructor(tag) {
+    this.tag = tag;
     this.children = [];
     this.classList = { add() {}, remove() {}, toggle() {} };
   }
@@ -21,6 +22,13 @@ function text(element) {
   return [element.textContent, ...element.children.flatMap(text)].filter(value => value !== undefined);
 }
 
+function rows(element) {
+  return [
+    ...(element.tag === "tr" ? [text(element)] : []),
+    ...element.children.flatMap(rows),
+  ];
+}
+
 async function preview(items) {
   const ids = new Map();
   const get = (id) => {
@@ -30,10 +38,14 @@ async function preview(items) {
   const gpus = new Element();
   gpus.dataset = { page: "gpus" };
   // Run the actual embedded JS, including its first fetch and tab listener.
+  class Clock extends Date {
+    static now() { return Date.parse("2026-11-25T00:00:00Z"); }
+  }
   const context = vm.createContext({
+    Date: Clock,
     document: {
       getElementById: get,
-      createElement: () => new Element(),
+      createElement: (tag) => new Element(tag),
       querySelectorAll: () => [gpus],
       addEventListener() {},
     },
@@ -47,15 +59,19 @@ async function preview(items) {
   });
   await vm.runInContext(app, context, { filename: "app.js" });
   const dashboard = text(get("view"));
+  const dashboardRows = rows(get("view"));
   gpus.click();
-  return { dashboard, gpus: text(get("view")), readSnapshot: vm.runInContext("readObservationSnapshot", context), login: vm.runInContext("liveLogin", context), logout: vm.runInContext("liveLogout", context) };
+  return { dashboard, dashboardRows, gpus: text(get("view")), gpuRows: rows(get("view")), readSnapshot: vm.runInContext("readObservationSnapshot", context), login: vm.runInContext("liveLogin", context), logout: vm.runInContext("liveLogout", context) };
 }
 
-function quantity(capacity, allocatable = capacity) {
+function quantity(capacity, allocatable = capacity, name = "example.com/gpu") {
   return {
     source: "synthetic/demo",
-    resource: { kind: "NodeGPUResource", name: "demo-node/example.com/gpu" },
-    reported_quantity: { resource_name: "example.com/gpu", capacity, allocatable },
+    resource: { kind: "NodeGPUResource", name: "demo-node/" + name },
+    reported_quantity: { resource_name: name, capacity, allocatable },
+    status: "UNKNOWN",
+    observed_at: "2026-11-24T23:59:59Z",
+    expires_at: "2026-11-25T00:01:00Z",
   };
 }
 
@@ -89,7 +105,67 @@ test("reported GPU quantities are summed without rounding", async () => {
   assert.equal(metric(result.gpus, "Node 上报 Allocatable"), "9007199254740993");
 });
 
-async function transitions({ observedIn = 0 } = {}) {
+test("heterogeneous whole GPUs and accelerator slices are never summed together", async () => {
+  const result = await preview([
+    quantity("4", "3", "nvidia.com/gpu"),
+    quantity("2", "1", "nvidia.com/gpu"),
+    quantity("8", "4", "nvidia.com/mig-1g.10gb"),
+    quantity("8", "6", "huawei.com/Ascend910"),
+  ]);
+  assert.equal(metric(result.dashboard, "GPU 资源上报容量"), "按资源名查看");
+  assert.equal(metric(result.gpus, "GPU 扩展资源类型"), "3");
+  assert.equal(metric(result.gpus, "Node 上报 Capacity"), "按资源名查看");
+  assert.equal(metric(result.gpus, "Node 上报 Allocatable"), "按资源名查看");
+  for (const expected of [
+    ["huawei.com/Ascend910", "1", "8", "6"],
+    ["nvidia.com/gpu", "2", "6", "4"],
+    ["nvidia.com/mig-1g.10gb", "1", "8", "4"],
+  ]) {
+    for (const rows of [result.dashboardRows, result.gpuRows]) {
+      assert.ok(rows.some(row => JSON.stringify(row) === JSON.stringify(expected)), expected.join(" "));
+    }
+  }
+});
+
+test("an unknown resource name cannot contribute to any aggregate", async () => {
+  const result = await preview([quantity("4", "3"), quantity("8", "6", "")]);
+  assert.equal(metric(result.dashboard, "GPU 资源上报容量"), "数据不完整");
+  assert.equal(metric(result.gpus, "GPU 扩展资源类型"), "数据不完整");
+  assert.equal(metric(result.gpus, "Node 上报 Capacity"), "数据不完整");
+  assert.ok(result.gpuRows.some(row => row[0] === "example.com/gpu" && row[2] === "4"));
+  assert.ok(result.gpuRows.some(row => row[0] === "资源名缺失或无效" && row[2] === "数据不完整"));
+});
+
+test("expired or invalid-time records prevent a misleading current total", async () => {
+  const expired = { ...quantity("8"), expires_at: "2026-11-25T00:00:00Z" };
+  const stale = await preview([quantity("4"), expired]);
+  assert.equal(metric(stale.dashboard, "GPU 资源上报容量"), "观察过期");
+  assert.equal(metric(stale.gpus, "Node 上报 Allocatable"), "观察过期");
+  assert.ok(stale.gpus.includes("观察过期"));
+  const mixed = await preview([quantity("4"), { ...expired, reported_quantity: {
+    ...expired.reported_quantity, resource_name: "nvidia.com/mig-1g.10gb",
+  }}]);
+  assert.equal(metric(mixed.dashboard, "GPU 资源上报容量"), "按资源名查看");
+  assert.ok(mixed.dashboardRows.some(row => row[0] === "nvidia.com/mig-1g.10gb" && row[2] === "观察过期"));
+  for (const record of [
+    { ...quantity("8"), observed_at: "2026-11-25T00:00:10Z" },
+    { ...quantity("8"), expires_at: "bad" },
+    { ...quantity("8"), observed_at: "2026-11-25T00:01:00Z" },
+  ]) {
+    const result = await preview([quantity("4"), record]);
+    assert.equal(metric(result.dashboard, "GPU 资源上报容量"), "时间未验证");
+    assert.equal(metric(result.gpus, "Node 上报 Allocatable"), "时间未验证");
+  }
+});
+
+test("a fresh GPU counter cannot display an available physical-device status", async () => {
+  const result = await preview([{ ...quantity("4"), status: "AVAILABLE" }]);
+  assert.equal(metric(result.gpus, "Node 上报 Capacity"), "4");
+  assert.ok(result.gpus.includes("未验证"));
+  assert.equal(result.gpus.includes("正常"), false);
+});
+
+async function transitions({ observedIn = 0, includeGPU = false } = {}) {
   let now = Date.parse("2026-11-25T00:00:00Z");
   let result = "success";
   let reads = 0;
@@ -103,6 +179,8 @@ async function transitions({ observedIn = 0 } = {}) {
   const events = new Element();
   const clusters = new Element();
   clusters.dataset = { page: "clusters" };
+  const gpus = new Element();
+  gpus.dataset = { page: "gpus" };
   class Clock extends Date {
     static now() { return now; }
   }
@@ -113,7 +191,7 @@ async function transitions({ observedIn = 0 } = {}) {
     document: {
       getElementById: get,
       createElement: () => new Element(),
-      querySelectorAll: () => [clusters],
+      querySelectorAll: () => [clusters, gpus],
       addEventListener: events.addEventListener.bind(events),
       visibilityState: "visible",
     },
@@ -131,7 +209,11 @@ async function transitions({ observedIn = 0 } = {}) {
             observed_at: new Date(now + observedIn).toISOString(),
             expires_at: new Date(now + 1000).toISOString(),
             resource: { kind: "Node", name: "fixture-node" },
-          }],
+          }, ...(includeGPU ? [{
+            ...quantity("4", "3"),
+            observed_at: new Date(now).toISOString(),
+            expires_at: new Date(now + 1000).toISOString(),
+          }] : [])],
         }),
       };
     },
@@ -143,6 +225,7 @@ async function transitions({ observedIn = 0 } = {}) {
   clusters.click();
   return {
     view: () => text(get("view")),
+    showGPUs: () => gpus.click(),
     readCount: () => reads,
     timers: () => timers.size,
     advance: (ms, run = true) => {
@@ -168,6 +251,17 @@ test("healthy observation becomes stale at its expiry without an HTTP request", 
   ui.advance(1);
   assert.equal(metric(ui.view(), "Ready 节点"), "0");
   assert.equal(ui.view().includes("观察过期"), true);
+  assert.equal(ui.readCount(), 1);
+});
+
+test("GPU summary expires automatically without a new request", async () => {
+  const ui = await transitions({ includeGPU: true });
+  ui.showGPUs();
+  assert.equal(metric(ui.view(), "Node 上报 Capacity"), "4");
+  ui.advance(999);
+  assert.equal(metric(ui.view(), "Node 上报 Capacity"), "4");
+  ui.advance(1);
+  assert.equal(metric(ui.view(), "Node 上报 Capacity"), "观察过期");
   assert.equal(ui.readCount(), 1);
 });
 
