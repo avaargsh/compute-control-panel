@@ -904,11 +904,17 @@ class ConsoleHTTPError extends Error {
   }
 }
 
+// Leave room for the server's 30s write deadline. The browser signal also
+// covers response-body reads and lets a stalled request unlock the controls.
+// Never automatically retry an authentication mutation.
+const consoleRequestTimeoutMs = 35000;
+
 async function readObservationSnapshot(mode, fetcher = fetch, onSession = null) {
   if (mode !== "demo" && mode !== "live") throw new Error("unknown observation mode");
   const read = async (path) => {
     const response = await fetcher(path, {
       cache: "no-store", credentials: "same-origin", redirect: "error",
+      signal: AbortSignal.timeout(consoleRequestTimeoutMs),
       headers: { Accept: "application/json" },
     });
     if (!response.ok) {
@@ -983,6 +989,7 @@ async function readObservationSnapshot(mode, fetcher = fetch, onSession = null) 
 async function consoleRequest(path, options = {}, fetcher = fetch) {
   const response = await fetcher(path, {
     ...options, cache: "no-store", credentials: "same-origin", redirect: "error",
+    signal: AbortSignal.timeout(consoleRequestTimeoutMs),
     headers: { Accept: "application/json", ...options.headers },
   });
   if (!response.ok) throw new ConsoleHTTPError(path, response.status);

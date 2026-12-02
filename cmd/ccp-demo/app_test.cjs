@@ -64,7 +64,7 @@ async function preview(items) {
   }
   let reads = 0;
   const context = vm.createContext({
-    Date: Clock,
+    Date: Clock, AbortSignal,
     document: {
       getElementById: get,
       createElement: (tag) => new Element(tag),
@@ -701,7 +701,7 @@ async function transitions({ observedIn = 0, includeGPU = false } = {}) {
   }
 
   await vm.runInNewContext(app, {
-    Date: Clock,
+    Date: Clock, AbortSignal,
     Node: Element,
     document: Object.assign(doc, {
       getElementById: get,
@@ -1037,6 +1037,7 @@ test("explicit observation mode and live session fences never fall back", async 
       assert.equal(options.cache, "no-store");
       assert.equal(options.credentials, "same-origin");
       assert.equal(options.redirect, "error");
+      assert.ok(options.signal instanceof AbortSignal);
       const reply = replies[paths.length - 1];
       return { ok: reply != null, json: async () => reply };
     };
@@ -1082,6 +1083,7 @@ test("live login and logout reuse same-origin endpoints and reject unverified re
     assert.equal(options.cache, "no-store");
     assert.equal(options.credentials, "same-origin");
     assert.equal(options.redirect, "error");
+    assert.ok(options.signal instanceof AbortSignal);
     return { ok: true, status: path.endsWith("/logout") ? 204 : 200,
       json: async () => ({ authenticated: true, csrf_token: "fixture-token" }) };
   };
@@ -1122,6 +1124,12 @@ async function liveLifecycle(load, snapshot = (n, record) => record(n === 2 ? "i
   });
   let resolveRead, reads = 0, sessionReads = 0, authenticated = initiallyAuthenticated;
   let failLogout = false, loginStatus = 0, observationStatus = 0, observationError, interval;
+  let deadlineController, stalledSignal;
+  const deadlines = { timeout(ms) {
+    assert.equal(ms, 35000, "browser deadline must allow the 30s server write timeout");
+    deadlineController = new AbortController();
+    return deadlineController.signal;
+  } };
   const loginAttempts = [];
   const gate = new Promise(resolve => { resolveRead = resolve; });
   const fetcher = async (path, options) => {
@@ -1142,7 +1150,12 @@ async function liveLifecycle(load, snapshot = (n, record) => record(n === 2 ? "i
     }
     if (path.endsWith("/observations")) {
       const n = ++reads;
-      if (n === 2) await gate;
+      if (n === 2) {
+        stalledSignal = options.signal;
+        await Promise.race([gate, new Promise((_, reject) => {
+          stalledSignal?.addEventListener("abort", () => reject(stalledSignal.reason), { once: true });
+        })]);
+      }
       if (observationStatus) return { ok: false, status: observationStatus, json: async () => observationError };
       return { ok: true, json: async () => snapshot(n, record) };
     }
@@ -1153,10 +1166,15 @@ async function liveLifecycle(load, snapshot = (n, record) => record(n === 2 ? "i
     assert.equal(algorithm, "SHA-256");
     return createHash("sha256").update(bytes).digest();
   } } };
-  const ready = load({ document: doc, window: win, Node: Element, fetch: fetcher, crypto, TextEncoder,
+  const ready = load({ document: doc, window: win, Node: Element, fetch: fetcher, crypto, TextEncoder, AbortSignal: deadlines,
     setTimeout: () => 1, clearTimeout: () => {}, setInterval: fn => { interval = fn; } });
   await ready;
   return { get, doc, win, selectClusters: () => clusters.click(), reads: () => reads, resolveRead, tick: () => interval(),
+    expireRead: () => {
+      assert.ok(stalledSignal, "stalled browser fetch has no deadline");
+      assert.equal(stalledSignal, deadlineController.signal);
+      deadlineController.abort(new DOMException("deadline elapsed", "TimeoutError"));
+    },
     failLogout: (fail = true) => { failLogout = fail; },
     failLogin: (status) => { loginStatus = status; },
     failObservation: (status, error) => { observationStatus = status; observationError = error; },
@@ -1583,4 +1601,27 @@ test("Live mid-read session replacement still fails closed and only a new verifi
   await ui.get("refresh").click();
   assert.equal(ui.get("connection").textContent, "Live 数据已验证");
   assert.ok(ui.view().includes("current-node") && !ui.view().includes("节点观测详情"));
+});
+
+
+test("Live stalled observation expires without keeping the Console locked or restoring old data", async () => {
+  const ui = await liveLifecycle(ctx => vm.runInNewContext(app, ctx, { filename: "app.js" }));
+  assert.ok(ui.view().includes("current-node"));
+  const pending = ui.get("refresh").click();
+  for (let i = 0; i < 32 && ui.reads() < 2; i++) await Promise.resolve();
+  assert.equal(ui.reads(), 2);
+  assert.ok(!ui.view().includes("current-node"));
+  assert.equal(ui.get("logout").disabled, true);
+  ui.expireRead();
+  await pending;
+  assert.equal(ui.get("logout").disabled, false);
+  assert.equal(ui.get("refresh").disabled, false);
+  assert.ok(ui.view().includes("重新读取"));
+  assert.ok(!ui.view().includes("current-node"));
+  // Only a fresh, fully fenced read can restore data.
+  await ui.get("refresh").click();
+  assert.equal(ui.reads(), 3);
+  assert.ok(ui.view().includes("current-node"));
+  ui.resolveRead();
+  assert.ok(!ui.view().includes("invalidated-node"));
 });
