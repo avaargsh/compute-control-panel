@@ -28,6 +28,9 @@ VERIFIER = "$2b$10$w64uM29GvAguxtq4nQ0.MuJBL21L7TZtfweGLrB07cEnfC2.y1ag6"
 TOKEN_A = "fixture-token-before"
 TOKEN_B = "fixture-token-replacement"
 DENIED_TOKEN = "fixture-token-denied"
+UNAUTHENTICATED_TOKEN = "fixture-token-unauthenticated"
+UNAVAILABLE_TOKEN = "fixture-token-unavailable"
+INVALID_RESPONSE_TOKEN = "fixture-token-invalid-response"
 OBSERVATIONS = "/api/v1/observations"
 LOGIN = "/api/v1/console/login"
 SESSION = "/api/v1/console/session"
@@ -82,8 +85,19 @@ def smoke(binary, directory):
                     private_write(token, DENIED_TOKEN)
                 elif authorization == "Bearer " + DENIED_TOKEN:
                     private_write(token, TOKEN_B)
+            if authorization == "Bearer " + UNAUTHENTICATED_TOKEN:
+                self.send_error(401, "PRIVATE_UPSTREAM_MARKER")
+                return
+            if authorization == "Bearer " + UNAVAILABLE_TOKEN:
+                self.send_error(503, "PRIVATE_UPSTREAM_MARKER")
+                return
+            if authorization == "Bearer " + INVALID_RESPONSE_TOKEN:
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"PRIVATE_UPSTREAM_MARKER")
+                return
             if authorization not in ("Bearer " + TOKEN_A, "Bearer " + TOKEN_B):
-                self.send_error(403)
+                self.send_error(403, "PRIVATE_UPSTREAM_MARKER")
                 return
             rotated = authorization == "Bearer " + TOKEN_B
             version = "43" if rotated else "42"
@@ -229,12 +243,21 @@ def smoke(binary, directory):
                 assert gpu["status"] == "UNKNOWN"
                 assert gpu["reason_code"] == "NODE_ALLOCATABLE_NOT_FREE_CAPACITY"
 
-            def rejected(cookie, expected):
+            def rejected(cookie, expected, reason=None):
                 body, _ = request("GET", OBSERVATIONS, expected, cookie=cookie)
                 assert b"consumer-fixture-node" not in body and b'"items"' not in body
                 assert b'"data_mode":"demo"' not in body
                 assert TOKEN_A.encode() not in body and TOKEN_B.encode() not in body
                 assert DENIED_TOKEN.encode() not in body
+                assert b"PRIVATE_UPSTREAM_MARKER" not in body
+                if reason:
+                    assert json.loads(body) == {
+                        "code": "OBSERVATION_SOURCE_FAILED",
+                        "message": "The observation source cannot be verified",
+                        "reason_code": reason,
+                    }, "incorrect or unsafe source diagnosis"
+                else:
+                    assert b'"reason_code"' not in body, "unauthorized caller saw source diagnosis"
 
             def start():
                 log_path = directory / "console.log"
@@ -272,10 +295,10 @@ def smoke(binary, directory):
                 old_cookie = login()
                 observe(old_cookie, "42", "2")
                 private_write(token, DENIED_TOKEN)
-                rejected(old_cookie, 502)
+                rejected(old_cookie, 502, "SOURCE_PERMISSION")
                 private_write(token, "invalid credential with spaces")
                 before = len(calls)
-                rejected(old_cookie, 502)
+                rejected(old_cookie, 502, "SOURCE_CREDENTIALS")
                 assert len(calls) == before, "malformed credential contacted upstream"
                 private_write(token, TOKEN_B)
                 observe(old_cookie, "43", "1")
@@ -301,6 +324,33 @@ def smoke(binary, directory):
                     ("/api/v1/nodes?limit=100", "Bearer " + value)
                     for value in (TOKEN_A, DENIED_TOKEN, TOKEN_B, TOKEN_B)
                 ], "unexpected upstream request sequence"
+            finally:
+                stop(process)
+
+            # The preceding recovery test already covered local credential and
+            # RBAC failures. Exercise the other three diagnostic categories on
+            # a separate actual process, then prove recovery with the same
+            # session after restoring the initial valid token.
+            before = len(calls)
+            process = start()
+            try:
+                rejected(None, 401)
+                cookie = login()
+                for value, reason in (
+                    (UNAUTHENTICATED_TOKEN, "SOURCE_AUTHENTICATION"),
+                    (UNAVAILABLE_TOKEN, "SOURCE_UNAVAILABLE"),
+                    (INVALID_RESPONSE_TOKEN, "SOURCE_INVALID"),
+                ):
+                    private_write(token, value)
+                    rejected(cookie, 502, reason)
+                private_write(token, TOKEN_B)
+                observe(cookie, "43", "1")
+                assert calls[before:] == [
+                    ("/api/v1/nodes?limit=100", "Bearer " + value)
+                    for value in (UNAUTHENTICATED_TOKEN, UNAVAILABLE_TOKEN, INVALID_RESPONSE_TOKEN, TOKEN_B)
+                ]
+                print("installed_live_source_diagnostics=PASS categories=5 http=502"
+                      " anonymous=denied redaction=verified recovery=verified")
             finally:
                 stop(process)
 

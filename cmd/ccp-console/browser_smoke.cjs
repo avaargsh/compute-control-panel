@@ -211,6 +211,8 @@ async function main() {
       }
       assert.ok(failedView.includes("没有模拟数据回退"));
       assert.ok(failedView.includes("Node 读取权限"));
+      assert.equal(await evaluate(byID("live-recovery-title") + ".textContent"), "Kubernetes 读取权限不足");
+      assert.ok(!failedView.includes("PRIVATE_UPSTREAM_MARKER") && !failedView.includes("fixture-token-denied"));
       assert.equal(await evaluate(byID("record-resource") + ".value"), "");
       assert.equal(await evaluate(byID("record-filter") + ".hidden"), true);
       assert.equal(await evaluate(byID("live-recovery-action") + ".textContent"), "重新读取");
@@ -236,6 +238,7 @@ async function main() {
       assert.deepEqual(exceptions, [], "uncaught browser exceptions");
       console.log("installed_live_chromium=PASS upstream=fixture tls=verified rotation=verified recovery=verified logout=verified physical_gpu=false");
       console.log("installed_live_recovery_ui=PASS sign_in_action=verified mobile=verified retry_action=verified keyboard_focus=verified");
+      console.log("installed_live_source_diagnostics_ui=PASS rbac_hint=verified redaction=verified recovery=verified");
       return;
     }
     await until(async () => (await connection())?.includes("未登录或会话已过期，请登录"), "anonymous login guidance");

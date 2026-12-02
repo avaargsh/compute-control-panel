@@ -23,11 +23,11 @@ import (
 
 var (
 	ErrScope           = errors.New("cluster inventory scope is not authorized")
-	ErrCredentials     = errors.New("Kubernetes client credentials are unavailable")
-	ErrUnauthorized    = errors.New("Kubernetes API authentication failed")
-	ErrForbidden       = errors.New("Kubernetes API inventory read permission denied")
-	ErrUnavailable     = errors.New("Kubernetes API inventory unavailable")
-	ErrInvalidResponse = errors.New("Kubernetes API returned invalid node inventory")
+	ErrCredentials     = fmt.Errorf("Kubernetes client credentials are unavailable: %w", observation.ErrSourceCredentials)
+	ErrUnauthorized    = fmt.Errorf("Kubernetes API authentication failed: %w", observation.ErrSourceAuthentication)
+	ErrForbidden       = fmt.Errorf("Kubernetes API inventory read permission denied: %w", observation.ErrSourcePermission)
+	ErrUnavailable     = fmt.Errorf("Kubernetes API inventory unavailable: %w", observation.ErrSourceUnavailable)
+	ErrInvalidResponse = fmt.Errorf("Kubernetes API returned invalid node inventory: %w", observation.ErrSourceInvalid)
 )
 
 const (

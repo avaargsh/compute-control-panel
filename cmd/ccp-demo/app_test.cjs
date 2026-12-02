@@ -1053,6 +1053,27 @@ test("explicit observation mode and live session fences never fall back", async 
   }
 });
 
+test("Live source diagnosis is fenced to the same session as its read", async () => {
+  const { readSnapshot } = await preview([]);
+  const session = { authenticated: true, project_id: "project-a", csrf_token: "session-a" };
+  const failure = { ok: false, status: 502, json: async () => ({
+    code: "OBSERVATION_SOURCE_FAILED", reason_code: "SOURCE_PERMISSION",
+  }) };
+  for (const [after, expected] of [
+    [session, "source-permission"],
+    [{ ...session, csrf_token: "session-b" }, undefined],
+    [null, null],
+  ]) {
+    let calls = 0;
+    await assert.rejects(readSnapshot("live", async () => {
+      if (++calls === 2) return failure;
+      const identity = calls === 1 ? session : after;
+      return { ok: identity !== null, status: identity ? 200 : 401, json: async () => identity };
+    }), error => error.recovery === expected);
+    assert.equal(calls, 3);
+  }
+});
+
 test("live login and logout reuse same-origin endpoints and reject unverified responses", async () => {
   const { login, logout } = await preview([]);
   const calls = [];
@@ -1100,7 +1121,7 @@ async function liveLifecycle(load, snapshot = (n, record) => record(n === 2 ? "i
     })(),
   });
   let resolveRead, reads = 0, sessionReads = 0, authenticated = initiallyAuthenticated;
-  let failLogout = false, loginStatus = 0, observationStatus = 0, interval;
+  let failLogout = false, loginStatus = 0, observationStatus = 0, observationError, interval;
   const loginAttempts = [];
   const gate = new Promise(resolve => { resolveRead = resolve; });
   const fetcher = async (path, options) => {
@@ -1122,7 +1143,7 @@ async function liveLifecycle(load, snapshot = (n, record) => record(n === 2 ? "i
     if (path.endsWith("/observations")) {
       const n = ++reads;
       if (n === 2) await gate;
-      if (observationStatus) return { ok: false, status: observationStatus };
+      if (observationStatus) return { ok: false, status: observationStatus, json: async () => observationError };
       return { ok: true, json: async () => snapshot(n, record) };
     }
     throw new Error("unexpected path");
@@ -1138,7 +1159,7 @@ async function liveLifecycle(load, snapshot = (n, record) => record(n === 2 ? "i
   return { get, doc, win, selectClusters: () => clusters.click(), reads: () => reads, resolveRead, tick: () => interval(),
     failLogout: (fail = true) => { failLogout = fail; },
     failLogin: (status) => { loginStatus = status; },
-    failObservation: (status) => { observationStatus = status; },
+    failObservation: (status, error) => { observationStatus = status; observationError = error; },
     expireSession: () => { authenticated = false; },
     replaceSession: () => { session.csrf_token += "-replacement"; },
     sessionReads: () => sessionReads,
@@ -1261,6 +1282,34 @@ test("Live recovery panel offers the appropriate safe action without creating a 
   assert.equal(ui.get("connection").textContent, "Live 数据已验证");
   assert.ok(ui.view().includes("invalidated-node"));
   assert.ok(!ui.view().includes("重新读取"));
+});
+
+test("Live recovery displays only allowlisted source diagnoses and never raw error text", async () => {
+  for (const [reason, title, code, status = 502] of [
+    ["SOURCE_CREDENTIALS", "集群凭据文件异常"],
+    ["SOURCE_AUTHENTICATION", "Kubernetes 身份验证失败"],
+    ["SOURCE_PERMISSION", "Kubernetes 读取权限不足"],
+    ["SOURCE_UNAVAILABLE", "Kubernetes API 暂不可用"],
+    ["SOURCE_INVALID", "观察证据无法验证"],
+    ["__proto__", "数据读取未完成"],
+    ["SOURCE_PERMISSION", "数据读取未完成", "OTHER_ERROR"],
+    ["SOURCE_PERMISSION", "数据读取未完成", undefined, 403],
+  ]) {
+    const ui = await liveLifecycle(ctx => vm.runInNewContext(app, ctx, { filename: "app.js" }), undefined, false);
+    ui.failObservation(status, { code: code ?? "OBSERVATION_SOURCE_FAILED", reason_code: reason, message: "PRIVATE_TOKEN_AND_ENDPOINT" });
+    ui.get("username").value = "admin";
+    ui.get("password").value = "fixture-password";
+    await ui.get("login-form").submit({ preventDefault() {} });
+    assert.ok(ui.view().includes(title), reason + " / " + status);
+    assert.ok(!ui.view().some(value => value.includes("PRIVATE_TOKEN_AND_ENDPOINT") || value.includes("current-node")));
+    assert.ok(ui.view().includes("重新读取"));
+    assert.match(ui.get("connection").textContent, /Live 数据读取或验证失败/);
+    ui.failObservation(0);
+    ui.resolveRead();
+    await ui.click("重新读取");
+    assert.equal(ui.get("connection").textContent, "Live 数据已验证");
+    assert.ok(!ui.view().includes(title));
+  }
 });
 
 test("Live rejected login never automatically restores an older session or loses retry guidance", async () => {

@@ -765,7 +765,20 @@ const liveRecoveryViews = {
   throttled: ["请稍后再试", "服务已限制登录频率，请等待后再输入密码，避免连续提交。", "返回登录", "login"],
   login: ["登录未确认", "确认 Console 服务和网络连接后，再重新登录。", "返回登录", "login"],
   upstream: ["数据读取未完成", "先重新读取。如果仍失败，请管理员检查 Console 到 Kubernetes API 的连接、CA、凭据文件和 Node 读取权限。", "重新读取", "refresh"],
+  "source-credentials": ["集群凭据文件异常", "请管理员检查 Console 的 ServiceAccount Token 文件是否存在、可读且格式正确。修复文件后重新读取，无需在网页输入集群凭据。", "重新读取", "refresh"],
+  "source-authentication": ["Kubernetes 身份验证失败", "请管理员核对 ServiceAccount Token 的有效期及 audience，按集群策略轮换凭据后重新读取。无需重新输入 Console 密码。", "重新读取", "refresh"],
+  "source-permission": ["Kubernetes 读取权限不足", "请管理员核对当前 ServiceAccount 的 RBAC 绑定及 list Node 读取权限。不要扩大为集群管理员权限；修复后重新读取。", "重新读取", "refresh"],
+  "source-unavailable": ["Kubernetes API 暂不可用", "请管理员检查配置的 HTTPS API 地址、网络连通性、CA 信任和上游服务状态，再重新读取。", "重新读取", "refresh"],
+  "source-invalid": ["观察证据无法验证", "请管理员检查 Node 上报的身份、版本、资源数量和观察时间是否完整一致。未通过验证的数据不会展示。", "重新读取", "refresh"],
   logout: ["确认退出登录", "页面数据已清除。请重试退出以确认服务端会话已撤销。", "重试退出", "logout"],
+};
+
+const sourceRecoveryByReason = {
+  SOURCE_CREDENTIALS: "source-credentials",
+  SOURCE_AUTHENTICATION: "source-authentication",
+  SOURCE_PERMISSION: "source-permission",
+  SOURCE_UNAVAILABLE: "source-unavailable",
+  SOURCE_INVALID: "source-invalid",
 };
 
 function renderLiveRecovery(root) {
@@ -883,10 +896,11 @@ function renderTimed(preserveViewport = false) {
 // A future authenticated Live entry point must opt in explicitly. Never fall
 // back to demo when a live request or its session fence fails.
 class ConsoleHTTPError extends Error {
-  constructor(path, status) {
+  constructor(path, status, recovery = null) {
     super("console request failed");
     this.path = path;
     this.status = status;
+    this.recovery = recovery;
   }
 }
 
@@ -897,7 +911,21 @@ async function readObservationSnapshot(mode, fetcher = fetch, onSession = null) 
       cache: "no-store", credentials: "same-origin", redirect: "error",
       headers: { Accept: "application/json" },
     });
-    if (!response.ok) throw new ConsoleHTTPError(path, response.status);
+    if (!response.ok) {
+      let recovery = null;
+      // Only the authenticated Live observation endpoint may supply a known
+      // diagnostic category. Never use its message or arbitrary reason text.
+      if (mode === "live" && path === "/api/v1/observations" && response.status === 502) {
+        try {
+          const failure = await response.json();
+          if (failure?.code === "OBSERVATION_SOURCE_FAILED" && typeof failure.reason_code === "string" &&
+              Object.hasOwn(sourceRecoveryByReason, failure.reason_code)) {
+            recovery = sourceRecoveryByReason[failure.reason_code];
+          }
+        } catch { /* Unrecognized error bodies remain a generic denial. */ }
+      }
+      throw new ConsoleHTTPError(path, response.status, recovery);
+    }
     return response.json();
   };
   const sessionFence = async () => {
@@ -921,7 +949,20 @@ async function readObservationSnapshot(mode, fetcher = fetch, onSession = null) 
     const digest = await crypto.subtle.digest("SHA-256", bytes);
     onSession(Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join(""));
   }
-  const payload = await read("/api/v1/observations");
+  let payload;
+  try {
+    payload = await read("/api/v1/observations");
+  } catch (error) {
+    // A source diagnosis is available only to the same verified session
+    // that initiated the read. A changed/revoked session cannot inherit it.
+    if (before && error instanceof ConsoleHTTPError && error.recovery) {
+      const after = await sessionFence();
+      if (after.project !== before.project || after.token !== before.token) {
+        throw new Error("console session or scope changed");
+      }
+    }
+    throw error;
+  }
   if (payload?.data_mode !== mode || !Array.isArray(payload.items) ||
       !payload.items.every((item) => item && (mode === "demo"
         ? item.source === "synthetic/demo"
@@ -1069,7 +1110,9 @@ async function runLiveAction(action) {
       livePaused = true;
       clearLive("未登录或会话已过期，请登录。", { neutral: true, recovery: "signed-out" });
     } else {
-      clearLive("Live 数据读取或验证失败，请刷新重试。", { recovery: "upstream" });
+      clearLive("Live 数据读取或验证失败，请刷新重试。", {
+        recovery: error instanceof ConsoleHTTPError && error.recovery ? error.recovery : "upstream",
+      });
     }
   } finally {
     liveBusy = false;

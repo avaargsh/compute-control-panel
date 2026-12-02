@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -148,6 +149,46 @@ func TestObservationReadFailsClosedForUnauthorizedOrMixedScope(t *testing.T) {
 			}
 			if strings.Contains(w.Body.String(), "other-tenant") || strings.Contains(w.Body.String(), "other-project") || strings.Contains(w.Body.String(), "confidential") || strings.Contains(w.Body.String(), "internal storage secret") {
 				t.Fatalf("sensitive error leaked: %s", w.Body.String())
+			}
+		})
+	}
+}
+
+func TestObservationSourceFailureAddsOnlyKnownRedactedReason(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		code string
+	}{
+		{observation.ErrSourceCredentials, "SOURCE_CREDENTIALS"},
+		{observation.ErrSourceAuthentication, "SOURCE_AUTHENTICATION"},
+		{observation.ErrSourcePermission, "SOURCE_PERMISSION"},
+		{observation.ErrSourceUnavailable, "SOURCE_UNAVAILABLE"},
+		{observation.ErrSourceInvalid, "SOURCE_INVALID"},
+		{errors.New("SOURCE_PERMISSION"), ""},
+	} {
+		t.Run(tc.err.Error(), func(t *testing.T) {
+			deps, src, authz := observationFixture()
+			src.err = fmt.Errorf("PRIVATE_TOKEN_AND_ENDPOINT: %w", tc.err)
+			h, err := NewObservationReadHandler(deps)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := observationRequest(h, http.MethodGet, observationReadPath)
+			var body map[string]string
+			expectedFields := 2
+			if tc.code != "" {
+				expectedFields++
+			}
+			if w.Code != 502 || w.Header().Get("Cache-Control") != "no-store" ||
+				json.Unmarshal(w.Body.Bytes(), &body) != nil || len(body) != expectedFields ||
+				body["code"] != "OBSERVATION_SOURCE_FAILED" || body["message"] != "The observation source cannot be verified" ||
+				body["reason_code"] != tc.code || strings.Contains(w.Body.String(), "PRIVATE_TOKEN_AND_ENDPOINT") {
+				t.Fatalf("unsafe or incompatible source error: %d %s", w.Code, w.Body.String())
+			}
+			authz.err = errors.New("denied")
+			w = observationRequest(h, http.MethodGet, observationReadPath)
+			if w.Code != 403 || strings.Contains(w.Body.String(), "reason_code") || src.calls != 1 {
+				t.Fatalf("denied caller saw a source diagnostic: %d %s", w.Code, w.Body.String())
 			}
 		})
 	}
