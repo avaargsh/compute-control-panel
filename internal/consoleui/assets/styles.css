@@ -72,7 +72,9 @@ h1 { font-size: 25px; margin: 0; letter-spacing: -.8px; font-weight: 750; }
 .record-filter-footer { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-top: 14px; color: #425570; font-size: 12px; }
 .record-filter-hint { display: block; margin-top: 4px; font-size: 11px; color: #61758a; }
 .record-pagination { display: flex; gap: 8px; }
-.record-filter button:disabled { opacity: .5; cursor: not-allowed; }
+.record-page-footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 16px 20px; border-top: 1px solid #e3e9f0; color: #425570; font-size: 12px; }
+.record-page-footer .refresh-btn { min-height: 44px; }
+.record-filter button:disabled, .record-page-footer button:disabled { opacity: .5; cursor: not-allowed; }
 .card-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-bottom: 24px; }
 .metric-card { padding: 20px; border: 1px solid #e6ebf1; background: white; border-radius: 12px; box-shadow: 0 2px 9px #142c4305; min-width: 0; }
 .metric-label { color: #7c8a9c; font-size: 12px; }
@@ -152,6 +154,8 @@ tbody tr:hover { background: #fafdfd; }
   .recovery-panel { padding: 18px; }
   .recovery-panel button { width: 100%; }
   .resource-group-action { min-height: 44px; }
+  .record-page-footer .record-pagination { width: 100%; }
+  .record-page-footer .record-pagination button { flex: 1; }
   .table-scroll-hint { display: block; padding: 7px 12px; }
   .panel-compact table, .panel-compact tbody { display: block; }
   .panel-compact thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

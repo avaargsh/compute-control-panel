@@ -156,6 +156,7 @@ async function main() {
       assert.equal(await evaluate(byID("record-query") + ".value"), "");
       assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 1 / 2 · 显示 1–1");
       assert.deepEqual(await metrics(), fullMetrics);
+      assert.equal(await evaluate(byID("record-bottom-next") + " === null"), true, "single-page reports need no second pager");
       assert.equal(await evaluate('document.querySelector("#view .panel:last-of-type .node-detail-link").textContent'), "huawei.com/Ascend910");
       await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
       await until(() => evaluate("innerWidth === 390"), "installed Demo narrow viewport");
@@ -517,6 +518,43 @@ async function main() {
     assert.equal(refreshed[0]["Capacity（上报）"], "4");
     assert.equal(await evaluate(byID("record-prev") + ".disabled"), false);
     assert.equal(await evaluate(byID("record-next") + ".disabled"), true);
+    // The second page has a single result, but its bottom pager still
+    // navigates back to the full page without returning to the toolbar.
+    await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+    await until(() => evaluate("innerWidth === 390"), "narrow paginated GPU viewport");
+    const bottomPrev = byID("record-bottom-prev");
+    const bottomNext = byID("record-bottom-next");
+    const bottomCount = () => evaluate('document.querySelector(".record-bottom-count").textContent');
+    assert.equal(await bottomCount(), "匹配 51 / 53 · 显示 51–51");
+    assert.equal(await evaluate(bottomNext + ".disabled && !" + bottomPrev + ".disabled"), true);
+    assert.equal(await evaluate(`(() => {
+      const prev = ${bottomPrev}.getBoundingClientRect();
+      const next = ${bottomNext}.getBoundingClientRect();
+      return prev.height >= 44 && next.height >= 44 && prev.left >= 0 && next.right <= innerWidth &&
+        document.documentElement.scrollWidth <= innerWidth;
+    })()`), true, "bottom pager fits on a phone");
+    await evaluate(bottomPrev + ".focus();renderTimed(true)");
+    assert.equal(await evaluate("document.activeElement.id"), "record-bottom-prev");
+    await evaluate(bottomPrev + ".click()");
+    assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 51 / 53 · 显示 1–50");
+    assert.equal(await bottomCount(), "匹配 51 / 53 · 显示 1–50");
+    assert.equal(await evaluate(bottomPrev + ".disabled && !" + bottomNext + ".disabled"), true);
+    assert.equal(await evaluate("document.activeElement.id"), "record-table-GPU-资源记录");
+    assert.equal(await evaluate('document.querySelectorAll("#view .panel:last-of-type tbody tr").length'), 50);
+    assert.equal(await evaluate('document.querySelector(".gpu-detail") === null'), true);
+    await evaluate(bottomNext + ".scrollIntoView({block:'center'});" + bottomNext + ".click()");
+    assert.equal(await bottomCount(), "匹配 51 / 53 · 显示 51–51");
+    assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 51 / 53 · 显示 51–51");
+    assert.equal(await evaluate("document.activeElement.id"), "record-table-GPU-资源记录");
+    assert.equal(await evaluate(`(() => {
+      const box = document.activeElement.getBoundingClientRect();
+      return box.top < innerHeight && box.bottom > 0;
+    })()`), true, "next page is in the viewport");
+    assert.equal(await evaluate(byID("record-resource") + ".value"), "nvidia.com/gpu");
+    assert.equal(await evaluate(byID("record-query") + ".value"), "nvidia.com/gpu");
+    await evaluate('document.querySelector("#view .panel:last-of-type .node-detail-link").click()');
+    assert.equal((await evidence("#view .gpu-detail"))[0]["所属 Node UID（非设备 UID）"], "uid-live");
+    console.log("live_console_bottom_pagination=PASS previous_next=verified exact_filter=preserved focus=verified mobile=verified");
     // Replace the actual server session via the same-origin login API, as
     // another tab could. No UI login handler or visibility transition can
     // clear the existing choices on our behalf. The next read is authorized
@@ -532,6 +570,7 @@ async function main() {
     await evaluate(byID("refresh") + ".click()");
     await until(async () => (await connection()) === "Live 数据已验证" &&
       (await evaluate(byID("record-count") + ".textContent")) === "匹配 3 / 3 · 显示 1–3", "new session reads without previous filters");
+    assert.equal(await evaluate(byID("record-bottom-next") + " === null"), true);
     assert.equal(await evaluate(byID("record-query") + ".value"), "");
     assert.equal(await evaluate(byID("record-resource") + ".value"), "");
     assert.equal(await evaluate(byID("record-status") + ".value"), "ALL");

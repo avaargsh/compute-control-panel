@@ -402,14 +402,53 @@ function recordPage(items, now) {
   filter.page = Math.max(0, Math.min(lastPage, filter.page));
   const start = filter.page * recordPageSize;
   const end = Math.min(start + recordPageSize, matched.length);
-  $("record-count").textContent = "匹配 " + matched.length + " / " + items.length +
+  const count = "匹配 " + matched.length + " / " + items.length +
     (matched.length ? " · 显示 " + (start + 1) + "–" + end : "");
-  $("record-prev").disabled = filter.page === 0;
-  $("record-next").disabled = filter.page === lastPage;
+  $("record-count").textContent = count;
+  const hasPrevious = filter.page > 0;
+  const hasNext = filter.page < lastPage;
+  $("record-prev").disabled = !hasPrevious;
+  $("record-next").disabled = !hasNext;
   return {
     items: matched.slice(start, end),
+    count, hasPrevious, hasNext,
     emptyText: matched.length === 0 && items.length > 0 ? "没有符合筛选条件的记录" : "没有可显示的观察记录",
   };
+}
+
+// Keep the same filter and page as the toolbar; the bottom controls are
+// useful when the operator has scrolled through a full page of records.
+function appendRecordPageFooter(table, page, title) {
+  if (!page.hasPrevious && !page.hasNext) return;
+  const snapshot = state.items;
+  const viewPage = state.page;
+  const footer = node("nav", "record-page-footer");
+  footer.setAttribute("aria-label", "底部明细分页");
+  footer.append(node("span", "record-bottom-count", page.count));
+  const controls = node("div", "record-pagination");
+  for (const [id, label, direction, enabled] of [
+    ["record-bottom-prev", "上一页", -1, page.hasPrevious],
+    ["record-bottom-next", "下一页", 1, page.hasNext],
+  ]) {
+    const action = node("button", "refresh-btn", label);
+    action.id = id;
+    action.type = "button";
+    action.disabled = !enabled;
+    action.setAttribute("aria-label", label + "（明细底部）");
+    action.addEventListener("click", () => {
+      if (action.disabled || action.isConnected === false || state.failed || !state.loaded ||
+          state.page !== viewPage || state.items !== snapshot) return;
+      changeRecordFilter(filter => { filter.page += direction; });
+      // Start the next page at its first record, not at the top of the
+      // toolbar or within a now-replaced row. The region is keyboard accessible.
+      const region = $("record-table-" + title.replace(/\s+/g, "-"));
+      region?.focus({ preventScroll: true });
+      region?.scrollIntoView?.({ block: "start" });
+    });
+    controls.append(action);
+  }
+  footer.append(controls);
+  table.append(footer);
 }
 
 function changeRecordFilter(update) {
@@ -745,7 +784,9 @@ function renderClusters(root, now) {
     if (matching.length === 1 && page.items.includes(matching[0])) root.append(renderNodeDetail(matching[0], now));
     else state.selectedNode = null;
   }
-  root.append(panel("集群节点", "只读 · 筛选仅影响明细", ["节点", "集群", "身份与来源", "状态", "诊断", "观察窗口"], nodeRows(page.items, now), page.emptyText));
+  const table = panel("集群节点", "只读 · 筛选仅影响明细", ["节点", "集群", "身份与来源", "状态", "诊断", "观察窗口"], nodeRows(page.items, now), page.emptyText);
+  appendRecordPageFooter(table, page, "集群节点");
+  root.append(table);
   root.append(note("源数据缺失、过期或状态不明确时，界面会展示 UNKNOWN/STALE；不将未知状态默认渲染为正常。"));
 }
 
@@ -775,7 +816,9 @@ function renderGPUs(root, now) {
     diagnosticCell(item, now),
     observationWindow(item),
   ]);
-  root.append(panel("GPU 资源记录", "原始上报含过期记录 · 不是设备清单或使用率", ["资源名", "节点", "身份与来源", "容量", "Allocatable", "状态", "诊断", "观察窗口"], rows, page.emptyText, true));
+  const table = panel("GPU 资源记录", "原始上报含过期记录 · 不是设备清单或使用率", ["资源名", "节点", "身份与来源", "容量", "Allocatable", "状态", "诊断", "观察窗口"], rows, page.emptyText, true);
+  appendRecordPageFooter(table, page, "GPU 资源记录");
+  root.append(table);
   root.append(note("该视图不包含 PCIe 拓扑、HBM、GPU 使用率、物理设备 UID 或 GPU RELEASED。引入真实 DRA/HAMi 证据前，不得用于成本 FINAL。"));
 }
 
@@ -870,7 +913,7 @@ function renderTimed(preserveViewport = false) {
   const samePage = renderedPage === state.page;
   const sameSnapshot = renderedItems === state.items;
   const viewFocus = typeof activeID === "string" &&
-    (/^(node-record-|gpu-report-|gpu-group-|record-table-)/.test(activeID) ||
+    (/^(node-record-|gpu-report-|gpu-group-|record-table-|record-bottom-)/.test(activeID) ||
       ["node-detail-close", "gpu-detail-close", "gpu-owner-link"].includes(activeID));
   // Only passive, same-snapshot repaints retain table scroll. Explicit
   // filters/page switches and new/denied snapshots must not inherit positions
@@ -888,7 +931,7 @@ function renderTimed(preserveViewport = false) {
   }
   if (samePage && document.visibilityState !== "hidden") {
     const replacement = viewFocus && sameSnapshot ? $(activeID) : null;
-    if (replacement && replacement.tabIndex !== -1) {
+    if (replacement && !replacement.disabled && replacement.tabIndex !== -1) {
       replacement.focus({ preventScroll: true });
     } else if (viewFocus || (activeID?.startsWith("record-") && $("record-filter").hidden)) {
       const fallback = $("record-filter").hidden

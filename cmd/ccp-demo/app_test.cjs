@@ -88,6 +88,7 @@ async function preview(items) {
   gpus.click();
   return { get, selectDashboard: () => dashboardNav.click(), selectClusters: () => clusters.click(), selectGPUs: () => gpus.click(),
     click: (label) => clickViewButton(get("view"), label),
+    bottomAction: direction => findViewButton(get("view"), direction, "record-bottom-" + direction),
     groupAction: name => findViewButton(get("view"), "查看明细", "gpu-group-" + (name === null ? "!invalid" : encodeURIComponent(name))),
     replaceItems: async (next) => { items = next; await get("refresh").click(); },
     view: () => text(get("view")), rowTexts: () => rows(get("view")), readCount: () => reads,
@@ -286,17 +287,29 @@ test("large node lists paginate and filter the raw details without changing auth
   assert.equal(ui.get("record-count").textContent, "匹配 120 / 120 · 显示 1–50");
   assert.equal(metric(ui.view(), "节点总量"), "120");
   assert.equal(ui.get("record-prev").disabled, true);
-  ui.get("record-next").click();
+  assert.equal(ui.bottomAction("prev").disabled, true);
+  assert.equal(ui.bottomAction("next").disabled, false);
+  assert.ok(ui.view().includes("匹配 120 / 120 · 显示 1–50"));
+  ui.bottomAction("next").click();
   assert.equal(visible().length, 50);
   assert.ok(visible().some(row => row.includes("worker-50")));
+  assert.equal(ui.get("record-count").textContent, "匹配 120 / 120 · 显示 51–100");
+  assert.equal(ui.bottomAction("prev").disabled, false);
+  assert.ok(ui.view().includes("匹配 120 / 120 · 显示 51–100"));
   ui.get("record-next").click();
   assert.equal(visible().length, 20);
   assert.equal(ui.get("record-next").disabled, true);
+  assert.equal(ui.bottomAction("next").disabled, true);
   assert.equal(ui.get("record-count").textContent, "匹配 120 / 120 · 显示 101–120");
+  ui.bottomAction("next").click();  // mocked DOM cannot suppress a disabled click
+  assert.equal(ui.get("record-count").textContent, "匹配 120 / 120 · 显示 101–120");
+  ui.bottomAction("prev").click();
+  assert.equal(ui.get("record-count").textContent, "匹配 120 / 120 · 显示 51–100");
   query(ui, "  UID-119  ");
   assert.equal(visible().length, 1);
   assert.ok(visible()[0].includes("worker-119"));
   assert.equal(ui.get("record-count").textContent, "匹配 1 / 120 · 显示 1–1");
+  assert.ok(!ui.view().includes("上一页") && !ui.view().includes("下一页"));
   assert.equal(metric(ui.view(), "节点总量"), "120");
   assert.equal(metric(ui.view(), "Ready 节点"), "60");
   statusFilter(ui, "AVAILABLE");
@@ -311,6 +324,24 @@ test("large node lists paginate and filter the raw details without changing auth
   statusFilter(ui, "DEGRADED");
   assert.equal(visible().length, 30);
   assert.equal(ui.readCount(), 1, "filtering and pagination are local only");
+});
+
+test("GPU bottom pagination follows exact filters and rejects an action from a replaced snapshot", async () => {
+  const items = Array.from({length: 51}, (_, i) => quantity(String(i + 1), "1", "nvidia.com/gpu"));
+  const ui = await preview([...items, quantity("8", "6", "nvidia.com/mig-1g.10gb")]);
+  resourceFilter(ui, "nvidia.com/gpu");
+  const prior = ui.bottomAction("next");
+  prior.click();
+  assert.equal(ui.get("record-count").textContent, "匹配 51 / 52 · 显示 51–51");
+  assert.equal(ui.get("record-resource").value, "nvidia.com/gpu");
+  assert.equal(ui.bottomAction("next").disabled, true);
+  ui.bottomAction("prev").click();
+  assert.equal(ui.get("record-count").textContent, "匹配 51 / 52 · 显示 1–50");
+  await ui.replaceItems(items);
+  resourceFilter(ui, "nvidia.com/gpu");
+  prior.click();
+  assert.equal(ui.get("record-count").textContent, "匹配 51 / 51 · 显示 1–50");
+  assert.equal(ui.readCount(), 2);
 });
 
 test("exact resource type separates prefix-neighbor accelerators and combines with local filters", async () => {
