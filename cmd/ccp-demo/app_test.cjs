@@ -583,14 +583,45 @@ async function transitions({ observedIn = 0, includeGPU = false } = {}) {
   const timers = new Map();
   let nextTimer = 0;
   const ids = new Map();
+  const doc = { activeElement: null, visibilityState: "visible" };
+  function find(element, predicate) {
+    if (predicate(element)) return element;
+    for (const child of element.children) {
+      const found = find(child, predicate);
+      if (found) return found;
+    }
+  }
+  const create = tag => {
+    const element = new Element(tag);
+    element.scrollLeft = 0;
+    element.focus = () => { doc.activeElement = element; };
+    element.replaceChildren = () => {
+      if (find(element, child => child === doc.activeElement)) doc.activeElement = null;
+      element.children = [];
+    };
+    element.querySelectorAll = selector => {
+      const matches = [];
+      find(element, child => {
+        if (selector === ".table-wrap" && child.className === "table-wrap") matches.push(child);
+        return false;
+      });
+      return matches;
+    };
+    return element;
+  };
   const get = (id) => {
-    if (!ids.has(id)) ids.set(id, new Element());
+    if (ids.has("view")) {
+      const found = find(ids.get("view"), element => element.id === id);
+      if (found) return found;
+    }
+    if (/^(node-record-|gpu-report-|record-table-|node-detail-close$|gpu-detail-close$|gpu-owner-link$)/.test(id)) return null;
+    if (!ids.has(id)) ids.set(id, create());
     return ids.get(id);
   };
   const events = new Element();
-  const clusters = new Element();
+  const clusters = create("button");
   clusters.dataset = { page: "clusters" };
-  const gpus = new Element();
+  const gpus = create("button");
   gpus.dataset = { page: "gpus" };
   class Clock extends Date {
     static now() { return now; }
@@ -599,13 +630,12 @@ async function transitions({ observedIn = 0, includeGPU = false } = {}) {
   await vm.runInNewContext(app, {
     Date: Clock,
     Node: Element,
-    document: {
+    document: Object.assign(doc, {
       getElementById: get,
-      createElement: () => new Element(),
+      createElement: create,
       querySelectorAll: () => [clusters, gpus],
       addEventListener: events.addEventListener.bind(events),
-      visibilityState: "visible",
-    },
+    }),
     fetch: async () => {
       reads++;
       if (result === "failure") return { ok: false };
@@ -639,6 +669,8 @@ async function transitions({ observedIn = 0, includeGPU = false } = {}) {
   clusters.click();
   return {
     get,
+    active: () => doc.activeElement,
+    find: predicate => find(get("view"), predicate),
     view: () => text(get("view")),
     showGPUs: () => gpus.click(),
     click: (label) => clickViewButton(get("view"), label),
@@ -662,6 +694,50 @@ async function transitions({ observedIn = 0, includeGPU = false } = {}) {
     refresh: async (next) => { result = next; await get("refresh").click(); },
   };
 }
+
+test("passive expiry restores the exact focused Node row and horizontal reading position", async () => {
+  const ui = await transitions();
+  const old = ui.find(element => element.textContent === "fixture-node" && typeof element.click === "function");
+  const table = ui.get("view").querySelectorAll(".table-wrap")[0];
+  old.focus();
+  table.scrollLeft = 240;
+  ui.advance(1000);
+  const next = ui.find(element => element.textContent === "fixture-node" && typeof element.click === "function");
+  assert.notEqual(next, old, "the view was repainted");
+  assert.equal(ui.active(), next, "keyboard focus stays on the exact row");
+  assert.equal(ui.get("view").querySelectorAll(".table-wrap")[0].scrollLeft, 240);
+  assert.equal(ui.readCount(), 1);
+});
+
+test("GPU table is keyboard reachable and its scroll position survives passive repaint", async () => {
+  const ui = await transitions({ includeGPU: true });
+  ui.showGPUs();
+  const table = ui.get("view").querySelectorAll(".table-wrap").at(-1);
+  assert.equal(table.tabIndex, 0, "read-only table can be scrolled with keyboard");
+  table.focus();
+  table.scrollLeft = 312;
+  ui.advance(1000);
+  const updated = ui.get("view").querySelectorAll(".table-wrap").at(-1);
+  assert.equal(ui.active(), updated);
+  assert.equal(updated.scrollLeft, 312);
+});
+
+test("a refresh cannot transfer focus by array index to a recreated Node", async () => {
+  const ui = await transitions();
+  ui.find(element => element.textContent === "fixture-node" && typeof element.click === "function").focus();
+  ui.replaceUID("fresh-uid");
+  await ui.refresh("success");
+  assert.equal(ui.active(), ui.get("record-query"));
+  assert.ok(ui.view().includes("fresh-uid"));
+});
+
+test("closing a Node detail returns keyboard focus to its visible trigger", async () => {
+  const ui = await transitions();
+  ui.click("fixture-node");
+  assert.equal(ui.active(), ui.get("node-detail-close"));
+  ui.click("关闭详情");
+  assert.equal(ui.active(), ui.find(element => element.textContent === "fixture-node" && typeof element.click === "function"));
+});
 
 test("healthy observation becomes stale at its expiry without an HTTP request", async () => {
   const ui = await transitions();

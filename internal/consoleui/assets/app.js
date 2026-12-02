@@ -6,6 +6,10 @@ const $ = (id) => document.getElementById(id);
 const liveMode = document.body?.dataset?.mode === "live";
 const state = { page: "dashboard", selectedNode: null, selectedGPUReport: null, selectedGPUKey: null, items: [], generatedAt: "", loaded: false, failed: false };
 let freshnessTimer = null;
+// Track the last rendered in-memory snapshot so row indices can never restore
+// focus onto another observation after a fetch.
+let renderedItems = null;
+let renderedPage = null;
 const recordPageSize = 50;
 // Only local presentation choices. Never send filters to the API or persist
 // them in a URL, browser storage, or across a failed/hidden Live session.
@@ -165,6 +169,11 @@ function panel(title, subtitle, labels, rows, emptyText = "没有可显示的观
   header.append(node("span", "", subtitle));
   box.append(header);
   const wrap = node("div", "table-wrap");
+  wrap.id = "record-table-" + title.replace(/\s+/g, "-");
+  wrap.tabIndex = rows.length ? 0 : -1;
+  wrap.setAttribute("role", "region");
+  wrap.setAttribute("aria-label", title + (compact ? "（宽屏表格可横向滚动）" : "（表格可横向滚动）"));
+  if (rows.length && !compact) box.append(node("p", "table-scroll-hint", "左右滑动查看完整表格"));
   const table = node("table");
   const thead = node("thead");
   const tr = node("tr");
@@ -372,6 +381,10 @@ function openNode(item) {
   $("node-detail-close")?.focus();
 }
 
+function nodeButtonID(item) {
+  return "node-record-" + state.items.indexOf(item);
+}
+
 function nodeName(item) {
   const name = item.resource?.name ?? "未知节点";
   const identity = nodeIdentity(item);
@@ -382,6 +395,7 @@ function nodeName(item) {
   }
   const button = node("button", "node-detail-link", name);
   button.type = "button";
+  button.id = nodeButtonID(item);
   button.setAttribute("aria-label", "查看节点 " + name + "（" + item.resource.cluster_id + "）详情");
   button.addEventListener("click", () => openNode(item));
   return button;
@@ -579,9 +593,10 @@ function renderNodeDetail(item) {
   close.type = "button";
   close.id = "node-detail-close";
   close.addEventListener("click", () => {
+    const trigger = nodeButtonID(item);
     state.selectedNode = null;
     renderTimed();
-    $("record-query")?.focus();
+    ($(trigger) ?? $("record-query"))?.focus();
   });
   header.append(close);
   detail.append(header);
@@ -728,13 +743,40 @@ function render() {
 
 // Repaint age-sensitive controls at the next observation boundary. This is
 // only a DOM update: a local clock never substitutes for a successful fetch.
-function renderTimed() {
+function renderTimed(preserveViewport = false) {
   if (freshnessTimer !== null) clearTimeout(freshnessTimer);
   freshnessTimer = null;
   const startedAt = Date.now();
   const activeID = document.activeElement?.id;
+  const samePage = renderedPage === state.page;
+  const sameSnapshot = renderedItems === state.items;
+  const viewFocus = typeof activeID === "string" &&
+    (/^(node-record-|gpu-report-|record-table-)/.test(activeID) ||
+      ["node-detail-close", "gpu-detail-close", "gpu-owner-link"].includes(activeID));
+  // Only passive, same-snapshot repaints retain table scroll. Explicit
+  // filters/page switches and new/denied snapshots must not inherit positions
+  // or index-based focus that belonged to a different record.
+  const scroll = preserveViewport && samePage && sameSnapshot
+    ? Array.from($("view").querySelectorAll?.(".table-wrap") ?? [], table => [table.id, table.scrollLeft])
+    : [];
   render();
-  if (["node-detail-close", "gpu-detail-close", "gpu-owner-link"].includes(activeID)) $(activeID)?.focus();
+  renderedPage = state.page;
+  renderedItems = state.items;
+  for (const [id, left] of scroll) {
+    const table = $(id);
+    if (table) table.scrollLeft = left;
+  }
+  if (samePage && document.visibilityState !== "hidden") {
+    const replacement = viewFocus && sameSnapshot ? $(activeID) : null;
+    if (replacement && replacement.tabIndex !== -1) {
+      replacement.focus({ preventScroll: true });
+    } else if (viewFocus || (activeID?.startsWith("record-") && $("record-filter").hidden)) {
+      const fallback = $("record-filter").hidden
+        ? Array.from(document.querySelectorAll("[data-page]")).find(button => button.dataset.page === state.page)
+        : $("record-query");
+      fallback?.focus({ preventScroll: true });
+    }
+  }
   if (!state.loaded || state.failed) return;
   let next = Infinity;
   for (const item of state.items) {
@@ -746,7 +788,7 @@ function renderTimed() {
   }
   if (next < Infinity) {
     const delay = Math.min(15000, Math.max(0, next - Date.now()));
-    freshnessTimer = setTimeout(renderTimed, delay);
+    freshnessTimer = setTimeout(() => renderTimed(true), delay);
   }
 }
 
@@ -974,7 +1016,7 @@ $("record-next").addEventListener("click", () => changeRecordFilter(filter => { 
 $("refresh").addEventListener("click", refresh);
 document.addEventListener("visibilitychange", () => {
   if (!liveMode) {
-    if (document.visibilityState === "visible") renderTimed();
+    if (document.visibilityState === "visible") renderTimed(true);
     return;
   }
   if (document.visibilityState === "hidden") invalidateLive();

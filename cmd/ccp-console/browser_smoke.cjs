@@ -119,6 +119,12 @@ async function main() {
     assert.equal(nodes[0]["Node UID"], "uid-live");
     assertProvenance(nodes[0]);
     assert.ok((await view()).includes("来源报告节点 Ready；不证明 GPU 可用。"));
+    const nodeTrigger = await evaluate('document.querySelector("#view .node-detail-link").id');
+    assert.ok(nodeTrigger.startsWith("node-record-"));
+    await evaluate(byID(nodeTrigger) + ".click()");
+    assert.equal(await evaluate("document.activeElement.id"), "node-detail-close");
+    await evaluate(byID("node-detail-close") + ".click()");
+    assert.equal(await evaluate("document.activeElement.id"), nodeTrigger);
     await evaluate('document.querySelector(\'[data-page="gpus"]\').click()');
     const gpu = await view();
     assert.ok(gpu.includes("nvidia.com/gpu") && gpu.includes("Allocatable") && gpu.includes("不代表空闲 GPU"), "GPU resource rendering");
@@ -170,6 +176,39 @@ async function main() {
     await evaluate(byID("record-reset") + ".click()");
     assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 3 / 3 · 显示 1–3");
     assert.equal((await evidence("#view .panel:last-of-type tbody tr")).length, 3);
+    // The upstream narrow GPU layout remains compact. In a wider viewport
+    // where the table does scroll, exercise the timer's passive repaint.
+    await send("Emulation.setDeviceMetricsOverride", { width: 720, height: 844, deviceScaleFactor: 1, mobile: false });
+    await until(() => evaluate("innerWidth === 720"), "wide GPU viewport");
+    const resourceTable = byID("record-table-GPU-资源记录");
+    const layout = await evaluate(`(() => {
+      const table = ${resourceTable};
+      return {width: window.innerWidth, documentWidth: document.documentElement.scrollWidth,
+        tableWidth: table.clientWidth, tableScrollWidth: table.scrollWidth,
+        focusable: table.tabIndex === 0, label: table.getAttribute("aria-label")};
+    })()`);
+    assert.ok(layout.documentWidth <= layout.width, "no page-level horizontal overflow");
+    assert.ok(layout.tableScrollWidth > layout.tableWidth && layout.focusable);
+    assert.ok(layout.label.includes("表格可横向滚动"));
+    const position = await evaluate(`(() => {
+      const table = ${resourceTable};
+      table.focus({preventScroll:true});
+      table.scrollLeft = 120;
+      const before = table.scrollLeft;
+      renderTimed(true);
+      return {before, after: ${resourceTable}.scrollLeft, focus: document.activeElement.id};
+    })()`);
+    assert.ok(position.before > 0 && position.after === position.before);
+    assert.equal(position.focus, "record-table-GPU-资源记录");
+    const focusedRow = await evaluate(`(() => {
+      const row = document.querySelector("#view .node-detail-link");
+      row.focus({preventScroll:true});
+      const id = row.id;
+      renderTimed(true);
+      return {id, focused: document.activeElement.id};
+    })()`);
+    assert.ok(focusedRow.id.startsWith("gpu-report-") && focusedRow.focused === focusedRow.id);
+    await send("Emulation.clearDeviceMetricsOverride");
     await evaluate('Array.from(document.querySelectorAll("#view .node-detail-link")).find(b => b.textContent === "nvidia.com/gpu").click()');
     assert.equal(await evaluate("document.activeElement.id"), "gpu-detail-close");
     const gpuDetail = await evaluate('document.querySelector(".gpu-detail").textContent');
