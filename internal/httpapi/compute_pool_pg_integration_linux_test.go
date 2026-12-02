@@ -135,6 +135,53 @@ func TestComputePoolRestrictedLoginPostgres(t *testing.T) {
 	}
 	checkPreflight(grantDB, true)
 	t.Log("pool_reader_preflight=PASS postgres=real admin=denied identity=denied column_drift=denied public_execute=denied restored=accepted")
+	// A dedicated authority-function login must not get raw relation access,
+	// even to unrelated or newly added tables. Use the real inherited group
+	// and PUBLIC in addition to direct grants, then verify restoration.
+	if _, err := admin.ExecContext(ctx, `
+		CREATE TABLE public.ccp_pool_preflight_future_ci (payload text);
+		CREATE VIEW public.ccp_pool_preflight_view_ci AS SELECT payload FROM public.ccp_pool_preflight_future_ci;
+		CREATE SEQUENCE public.ccp_pool_preflight_sequence_ci;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	checkPair(identityDB, grantDB, true)
+	for _, drift := range []struct {
+		name, grant, restore string
+	}{
+		{"audit_read", "GRANT SELECT ON public.compute_identity_directory_audit TO ccp_pool_http_reader_ci",
+			"REVOKE SELECT ON public.compute_identity_directory_audit FROM ccp_pool_http_reader_ci"},
+		{"future_table_write", "GRANT UPDATE ON public.ccp_pool_preflight_future_ci TO ccp_pool_http_reader_ci",
+			"REVOKE UPDATE ON public.ccp_pool_preflight_future_ci FROM ccp_pool_http_reader_ci"},
+		{"inherited_column", "GRANT SELECT(payload) ON public.ccp_pool_preflight_future_ci TO ccp_pool_grant_reader",
+			"REVOKE SELECT(payload) ON public.ccp_pool_preflight_future_ci FROM ccp_pool_grant_reader"},
+		{"public_view", "GRANT SELECT ON public.ccp_pool_preflight_view_ci TO PUBLIC",
+			"REVOKE SELECT ON public.ccp_pool_preflight_view_ci FROM PUBLIC"},
+		{"sequence", "GRANT USAGE ON SEQUENCE public.ccp_pool_preflight_sequence_ci TO ccp_pool_http_reader_ci",
+			"REVOKE USAGE ON SEQUENCE public.ccp_pool_preflight_sequence_ci FROM ccp_pool_http_reader_ci"},
+	} {
+		t.Run("reader_"+drift.name, func(t *testing.T) {
+			if _, err := admin.ExecContext(ctx, drift.grant); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if _, err := admin.ExecContext(ctx, drift.restore); err != nil {
+					t.Fatal(err)
+				}
+			}()
+			if err := postgres.CheckPoolReaderDeployment(ctx, grantDB, "ccp_pool_http_reader_ci", false); !errors.Is(err, postgres.ErrPoolGrantDenied) {
+				t.Fatalf("unexpected preflight result for %s: %v", drift.name, err)
+			}
+			if err := postgres.CheckPoolReadDeployment(ctx, identityDB, grantDB, "ccp_pool_http_identity_ci", "ccp_pool_http_reader_ci", false); !errors.Is(err, postgres.ErrPoolGrantDenied) {
+				t.Fatalf("unexpected paired preflight result for %s: %v", drift.name, err)
+			}
+		})
+		checkPair(identityDB, grantDB, true)
+	}
+	if t.Failed() {
+		return
+	}
+	t.Log("pool_reader_relation_drift=PASS postgres=real audit=denied future_table=denied inherited_column=denied public_view=denied sequence=denied restored=accepted")
 	// Failed DML alone is not ACL evidence: a trigger or a constraint can
 	// reject an operation even when the login was accidentally granted it.
 	for _, db := range []*sql.DB{identityDB, grantDB} {

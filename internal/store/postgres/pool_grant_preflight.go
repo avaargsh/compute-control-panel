@@ -78,14 +78,18 @@ func CheckPoolReaderDeployment(ctx context.Context, db *sql.DB, expectedLogin st
 	}
 	for _, table := range tables {
 		err := conn.QueryRowContext(ctx, `
-			SELECT NOT (
-				pg_catalog.has_table_privilege(current_user, $1, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
-				OR pg_catalog.has_any_column_privilege(current_user, $1, 'SELECT,INSERT,UPDATE,REFERENCES')
-			)
+			SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_class c
+			  WHERE c.oid = pg_catalog.to_regclass($1) AND c.relkind IN ('r','p'))
 		`, table).Scan(&trusted)
 		if err != nil || !trusted {
 			return ErrPoolGrantDenied
 		}
+	}
+	// Required relations must exist even when no ACL is present. The reader
+	// must have no access to ANY public relation, not just those used by the
+	// current authority functions (including optional host tables if present).
+	if err := checkPoolPublicRelations(ctx, conn, false); err != nil {
+		return err
 	}
 	for _, function := range functions {
 		err := conn.QueryRowContext(ctx, `
@@ -171,14 +175,35 @@ func CheckPoolIdentityDeployment(ctx context.Context, db *sql.DB, expectedLogin 
 			return ErrPoolGrantDenied
 		}
 	}
-	// Scan the existing public schema rather than enumerating only known
-	// Pool relations, so future tables and column-level drift fail closed.
+	if err := checkPoolPublicRelations(ctx, conn, true); err != nil {
+		return err
+	}
 	err = conn.QueryRowContext(ctx, `
+		SELECT NOT EXISTS (
+		  SELECT 1 FROM pg_catalog.pg_proc p
+		  JOIN pg_catalog.pg_roles g ON g.oid = p.proowner
+		  JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+		  WHERE n.nspname = 'public' AND g.rolname = 'ccp_pool_grant_owner'
+		    AND pg_catalog.has_function_privilege(current_user, p.oid, 'EXECUTE')
+		)
+	`).Scan(&trusted)
+	if err != nil || !trusted || ctx.Err() != nil {
+		return ErrPoolGrantDenied
+	}
+	return nil
+}
+
+// Scan the existing public schema, including future relations and effective
+// table, column and sequence privileges inherited through groups or PUBLIC.
+// The directory login's two separately checked tables are its only exception.
+func checkPoolPublicRelations(ctx context.Context, conn *sql.Conn, allowDirectory bool) error {
+	var trusted bool
+	err := conn.QueryRowContext(ctx, `
 		SELECT NOT EXISTS (
 		  SELECT 1 FROM pg_catalog.pg_class c
 		  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 		  WHERE n.nspname = 'public'
-		    AND c.relname NOT IN ('compute_service_identities', 'compute_service_project_grants')
+		    AND (NOT $1::boolean OR c.relname NOT IN ('compute_service_identities', 'compute_service_project_grants'))
 		    AND CASE
 		      WHEN c.relkind IN ('r','p','v','m','f') THEN
 		        pg_catalog.has_table_privilege(current_user, c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
@@ -187,14 +212,8 @@ func CheckPoolIdentityDeployment(ctx context.Context, db *sql.DB, expectedLogin 
 		        pg_catalog.has_sequence_privilege(current_user, c.oid, 'USAGE,SELECT,UPDATE')
 		      ELSE FALSE
 		    END
-		) AND NOT EXISTS (
-		  SELECT 1 FROM pg_catalog.pg_proc p
-		  JOIN pg_catalog.pg_roles g ON g.oid = p.proowner
-		  JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-		  WHERE n.nspname = 'public' AND g.rolname = 'ccp_pool_grant_owner'
-		    AND pg_catalog.has_function_privilege(current_user, p.oid, 'EXECUTE')
 		)
-	`).Scan(&trusted)
+	`, allowDirectory).Scan(&trusted)
 	if err != nil || !trusted || ctx.Err() != nil {
 		return ErrPoolGrantDenied
 	}

@@ -33,7 +33,11 @@ Before constructing a handler, call `postgres.CheckPoolReadDeployment`
 with both trusted expected login names and the host-route requirement.
 The check denies missing directory reads, directory writes and grant options,
 access to other public relations, Pool-owner functions and role memberships
-on the identity login, and applies the existing Pool reader ACL preflight.
+on the identity login. The Pool reader must have no effective raw access to
+any public relation (including unrelated audit tables, newly created tables,
+views, column grants, and sequences). Direct, inherited and PUBLIC grants
+are checked before the API can be constructed, even on the no-host-route
+candidate. The required authority tables and functions must also exist.
 
 This is a point-in-time catalog check, not per-connection authentication,
 database-instance identity proof or a complete DBA audit. Pin both DSNs

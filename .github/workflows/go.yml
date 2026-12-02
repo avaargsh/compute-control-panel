@@ -223,7 +223,18 @@ jobs:
               echo 'reused identity credential unexpectedly accepted' >&2; exit 1
             fi
             grep -F 'pool database preflight: invalid configuration or credential file' denied.log
+            # A grant on an unrelated public relation is still a deployment
+            # boundary violation. Verify the standalone CLI fails and recovers.
+            psql --host=127.0.0.1 --username=postgres --dbname=ccp_pool_http_ci --set=ON_ERROR_STOP=1 --command="GRANT SELECT ON public.compute_identity_directory_audit TO ccp_pool_http_reader_ci"
+            if LISTEN_ADDR=invalid ./compute-control-panel --check-pool-database > denied.log 2>&1; then
+              echo 'unrelated raw audit access unexpectedly accepted' >&2; exit 1
+            fi
+            grep -F 'pool database preflight: database connection or authority denied' denied.log
             if grep -F 'pool-http-ci-only' denied.log; then exit 1; fi
+            psql --host=127.0.0.1 --username=postgres --dbname=ccp_pool_http_ci --set=ON_ERROR_STOP=1 --command="REVOKE SELECT ON public.compute_identity_directory_audit FROM ccp_pool_http_reader_ci"
+            LISTEN_ADDR=invalid ./compute-control-panel --check-pool-database | tee check.log
+            grep -Fx 'pool_database_preflight=PASS mode=read-only host_routes=not-required listener=false' check.log
+            echo 'pool_database_cli_relation_drift=PASS postgres=real audit_access=denied restored=accepted listener=none'
             echo 'pool_database_cli=PASS binary=installed postgres=real listener=none host_routes_missing=denied reused_credential=denied'
           )
           go test -race -count=1 -v -run '^TestComputePoolRestrictedLoginPostgres$' ./internal/httpapi | tee "$log"
@@ -232,6 +243,7 @@ jobs:
           grep -F 'pool_http_file_source=PASS mtls=real postgres=real file=real missing=denied malformed=denied tamper=denied atomic_replace=accepted gpu_inventory=fixture' "$log"
           grep -F 'pool_http_acl_catalog=PASS postgres=real raw_table=denied column=denied function=isolated sqlstate=42501' "$log"
           grep -F 'pool_reader_preflight=PASS postgres=real admin=denied identity=denied column_drift=denied public_execute=denied restored=accepted' "$log"
+          grep -F 'pool_reader_relation_drift=PASS postgres=real audit=denied future_table=denied inherited_column=denied public_view=denied sequence=denied restored=accepted' "$log"
           grep -F 'pool_identity_preflight=PASS postgres=real paired_logins=verified admin=denied swapped=denied reused=denied column_write=denied delegate=denied audit_read=denied pool_execute=denied membership=denied missing_read=denied restored=accepted' "$log"
           grep -Eq '^--- PASS: TestComputePoolRestrictedLoginPostgres ' "$log"
           if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
