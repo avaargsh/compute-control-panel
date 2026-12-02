@@ -1,0 +1,46 @@
+name: Fetch pinned CycloneDX 1.5 schemas (evidence only)
+
+on:
+  push:
+    branches: [evidence/cyclonedx-schema-1.5-20261202]
+    paths: ['.github/workflows/evidence-cyclonedx-schema.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  schema-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SCHEMA_REVISION: c320fc0f0b46873864927d9d5684eea7ba439728
+    steps:
+      - name: Fetch official JSON schemas and verify pinned Git blob IDs
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/ccp-cyclonedx-schema"
+          mkdir -m 0700 "$work"
+          cd "$work"
+          for entry in \
+            'bom-1.5.schema.json c149728127117c39317b795032ed6e9a92e2f950 164769' \
+            'spdx.schema.json f04d013c74c48de35726e93e367f0f738f51135d 12322' \
+            'jsf-0.82.schema.json f46bfb1e52731ad1280123ff3e2bd29bd18d4bc2 8058'; do
+            read -r name blob size <<< "$entry"
+            curl --fail --silent --show-error --location --proto '=https' --max-time 30 \
+              "https://raw.githubusercontent.com/CycloneDX/specification/$SCHEMA_REVISION/schema/$name" -o "$name"
+            test "$(wc -c < "$name")" -eq "$size"
+            test "$(git hash-object "$name")" = "$blob"
+            python3 -m json.tool "$name" >/dev/null
+          done
+          sha256sum *.schema.json > SHA256SUMS
+          printf 'schema_revision=%s\nfiles=3\nscope=schema_transport_only\nproduction=false\n' "$SCHEMA_REVISION" > context.txt
+          cat SHA256SUMS
+          printf 'official_schema_transport=PASS revision=%s files=3\n' "$SCHEMA_REVISION"
+      - name: Retain verified upstream schemas for offline validation
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: cyclonedx-1.5-pinned-schemas
+          path: ${{ runner.temp }}/ccp-cyclonedx-schema/
+          if-no-files-found: error
+          retention-days: 7
