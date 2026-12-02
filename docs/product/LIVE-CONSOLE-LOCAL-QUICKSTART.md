@@ -254,6 +254,13 @@ go test -count=1 ./cmd/ccp-console ./internal/consoleauth ./internal/kubeinvento
 
 Source-level tests verify TLS 1.2 rejection, TLS 1.3 handshake, invalid TLS leaf, loopback-only listen, scoped Kubernetes reader behavior, login cookie, CSRF logout and revocation. **These tests do not establish a real cluster installation or independent security acceptance**; exact-head GitHub Go/race verification and a separate authorized reviewer are required before merge.
 
+Hosted CLI Product Smoke also launches the verified, extracted Console binary
+outside the source checkout against a disposable HTTPS Node-list fixture. A
+real Chromium session checks sign-in, resource evidence, upstream denial,
+withdrawal of old rows and details, manual refresh after atomic token
+replacement, and logout. The fixture is not a Kubernetes cluster; this check
+does not establish physical GPU readiness.
+
 Stop the Console process, revoke the disposable ServiceAccount token per cluster policy, remove temporary browser trust and test profile if configured, and securely delete the private workspace. If a TLS certificate is untrusted, fix the certificate/CA chain; never work around it by disabling verification. If observations return `UNKNOWN`, inspect source provenance and Node condition rather than assuming device availability.
 
 Refs: [Console session security boundary](../security/CONSOLE-SESSION-V0.md), [synthetic Demo quickstart](DEMO-CONSOLE-QUICKSTART.md), [Issue #143](https://github.com/avaargsh/compute-control-panel/issues/143).

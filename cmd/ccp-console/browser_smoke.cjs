@@ -1,15 +1,16 @@
 "use strict";
 
-// Real browser + actual Go Console handler, or the verified extracted
-// synthetic Demo binary. Live pins only its disposable Console TLS public key.
+// Real browser + actual Go Console handler or verified extracted binaries.
+// Live pins only its disposable Console TLS public key.
 const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
 const { once } = require("node:events");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
-const [chrome, origin, pin] = process.argv.slice(2);
+const [chrome, origin, pin, scenario] = process.argv.slice(2);
 const demoMode = pin === "--demo";
+const installedLiveMode = scenario === "--installed-live";
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function until(predicate, label, timeout = 10000) {
@@ -23,6 +24,7 @@ async function until(predicate, label, timeout = 10000) {
 
 async function main() {
   assert.equal(typeof WebSocket, "function", "Node with native WebSocket required");
+  assert.ok(scenario === undefined || (installedLiveMode && !demoMode), "unknown browser smoke scenario");
   assert.match(origin, demoMode ? /^http:\/\/127\.0\.0\.1:\d+$/ : /^https:\/\/127\.0\.0\.1:\d+$/);
   if (!demoMode) assert.match(pin, /^[A-Za-z0-9+/]{43}=$/, "disposable TLS public key pin required");
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), "ccp-browser-"));
@@ -157,6 +159,65 @@ async function main() {
       assert.equal(await evaluate("location.href"), origin + "/");
       assert.deepEqual(exceptions, [], "uncaught browser exceptions");
       console.log("installed_demo_chromium=PASS data_mode=demo diagnostic_journey=verified mobile=verified physical_gpu=false");
+      return;
+    }
+    if (installedLiveMode) {
+      // The upstream fixture atomically replaces its projected token after
+      // each of the first two reads: valid A, denied, valid B. Only the
+      // installed Console reads that file; the browser uses its normal UI.
+      await until(async () => (await connection())?.includes("未登录或会话已过期，请登录"), "installed Live sign-in guidance");
+      assert.equal(await evaluate("document.body.dataset.mode"), "live");
+      assert.ok(!(await view()).includes("consumer-fixture-node"));
+      await evaluate(byID("username") + '.value="admin";' +
+        byID("password") + '.value="ccp-consumer-test-only";' + byID("login") + ".click()");
+      await until(async () => (await connection()) === "Live 数据已验证", "installed Live first observation");
+      assert.equal(await evaluate(byID("password") + ".value"), "");
+      await evaluate('document.querySelector(\'[data-page="gpus"]\').click()');
+      await evaluate(byID("record-resource") + '.value="nvidia.com/gpu";' +
+        byID("record-resource") + '.dispatchEvent(new Event("change", {bubbles:true}))');
+      assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 1 / 1 · 显示 1–1");
+      async function openReport(version, allocatable) {
+        await evaluate('document.querySelector("#view .node-detail-link").click()');
+        const fields = (await evidence("#view .gpu-detail"))[0];
+        assert.equal(fields["扩展资源名"], "nvidia.com/gpu");
+        assert.equal(fields["所属 Node UID（非设备 UID）"], "fixture-uid");
+        assert.equal(fields["集群"], "cluster-fixture");
+        assert.equal(fields["项目"], "project-fixture");
+        assert.equal(fields["来源"], "kubernetes/core/v1/node.status");
+        assert.equal(fields["resourceVersion"], version);
+        assert.equal(fields["来源版本"], version);
+        assert.equal(fields["Capacity（上报）"], "2");
+        assert.equal(fields["Allocatable（上报）"], allocatable);
+      }
+      await openReport("42", "2");
+      await evaluate(byID("refresh") + ".click()");
+      await until(async () => (await connection())?.includes("Live 数据读取或验证失败，请刷新重试"), "installed Live upstream denial");
+      assert.equal(await evaluate(byID("connection") + '.classList.contains("error")'), true);
+      const failedView = await view();
+      for (const old of ["GPU 资源上报详情", "fixture-uid", "consumer-fixture-node", "nvidia.com/gpu"]) {
+        assert.ok(!failedView.includes(old), "failed read retained " + old);
+      }
+      assert.ok(failedView.includes("没有模拟数据回退"));
+      assert.equal(await evaluate(byID("record-resource") + ".value"), "");
+      assert.equal(await evaluate(byID("record-filter") + ".hidden"), true);
+      await evaluate(byID("refresh") + ".click()");
+      await until(async () => (await connection()) === "Live 数据已验证", "installed Live rotated credential recovery");
+      assert.equal(await evaluate('document.querySelector(".gpu-detail") === null'), true);
+      assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 1 / 1 · 显示 1–1");
+      await openReport("43", "1");
+      await evaluate(byID("gpu-owner-link") + ".click()");
+      const owner = (await evidence("#view .node-detail"))[0];
+      assert.equal(owner["Node UID"], "fixture-uid");
+      assert.equal(owner["resourceVersion"], "43");
+      assert.equal(owner["项目"], "project-fixture");
+      await evaluate(byID("logout") + ".click()");
+      await until(async () => (await connection()) === "已退出登录", "installed Live logout");
+      assert.ok(!(await view()).includes("fixture-uid") && !(await view()).includes("consumer-fixture-node"));
+      assert.equal(await evaluate('fetch("/api/v1/console/session", {cache:"no-store"}).then(r=>r.status)'), 401);
+      assert.equal(await evaluate("localStorage.length + sessionStorage.length"), 0);
+      assert.equal(await evaluate("location.href"), origin + "/");
+      assert.deepEqual(exceptions, [], "uncaught browser exceptions");
+      console.log("installed_live_chromium=PASS upstream=fixture tls=verified rotation=verified recovery=verified logout=verified physical_gpu=false");
       return;
     }
     await until(async () => (await connection())?.includes("未登录或会话已过期，请登录"), "anonymous login guidance");

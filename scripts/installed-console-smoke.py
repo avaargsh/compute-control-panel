@@ -2,8 +2,11 @@
 """Consumer smoke for an already verified, extracted ccp-console binary.
 
 The HTTPS upstream is a disposable Node-list fixture, not Kubernetes.
-No real cluster, GPU, administrator credential, browser or database is used.
+No real cluster, GPU, administrator credential or database is used.
+When CCP_TEST_CHROME is set, also exercise recovery in a real browser.
 """
+import base64
+import hashlib
 import http.client
 import http.cookies
 import http.server
@@ -60,6 +63,7 @@ def smoke(binary, directory):
     private_write(token, TOKEN_A)
     private_write(verifier, VERIFIER)
     calls = []
+    browser_recovery = False
 
     class Fixture(http.server.BaseHTTPRequestHandler):
         def log_message(self, *_args):
@@ -71,6 +75,13 @@ def smoke(binary, directory):
             if self.path != "/api/v1/nodes?limit=100":
                 self.send_error(404)
                 return
+            if browser_recovery:
+                # Advance the fixture's projected credential between real
+                # reads, without adding any browser-accessible test endpoint.
+                if authorization == "Bearer " + TOKEN_A:
+                    private_write(token, DENIED_TOKEN)
+                elif authorization == "Bearer " + DENIED_TOKEN:
+                    private_write(token, TOKEN_B)
             if authorization not in ("Bearer " + TOKEN_A, "Bearer " + TOKEN_B):
                 self.send_error(403)
                 return
@@ -258,6 +269,45 @@ def smoke(binary, directory):
                 ], "unexpected upstream request sequence"
             finally:
                 stop(process)
+
+            chrome = os.environ.get("CCP_TEST_CHROME")
+            if chrome:
+                # Pin only the disposable Console leaf's public key, so the
+                # browser need not import CA trust or disable TLS checking.
+                public_key = subprocess.run(
+                    ["openssl", "x509", "-in", str(console_cert), "-pubkey", "-noout"],
+                    check=True, capture_output=True, timeout=10,
+                ).stdout
+                der = subprocess.run(
+                    ["openssl", "pkey", "-pubin", "-outform", "DER"], input=public_key,
+                    check=True, capture_output=True, timeout=10,
+                ).stdout
+                pin = base64.b64encode(hashlib.sha256(der).digest()).decode("ascii")
+                browser_script = Path(__file__).resolve().parent.parent / "cmd/ccp-console/browser_smoke.cjs"
+                private_write(token, TOKEN_A)
+                browser_recovery = True
+                before = len(calls)
+                process = start()
+                try:
+                    result = subprocess.run(
+                        ["node", str(browser_script), chrome, origin, pin, "--installed-live"],
+                        cwd=directory, capture_output=True, text=True, timeout=75,
+                    )
+                    print(result.stdout, end="")
+                    if result.returncode:
+                        print(result.stderr, file=sys.stderr, end="")
+                        raise AssertionError("installed Live Chromium journey failed")
+                    assert ("installed_live_chromium=PASS upstream=fixture tls=verified"
+                            " rotation=verified recovery=verified logout=verified physical_gpu=false"
+                            ) in result.stdout.splitlines(), "missing installed Live Chromium evidence"
+                    assert calls[before:] == [
+                        ("/api/v1/nodes?limit=100", "Bearer " + value)
+                        for value in (TOKEN_A, DENIED_TOKEN, TOKEN_B)
+                    ], "unexpected browser upstream request sequence"
+                finally:
+                    stop(process)
+            else:
+                print("installed_live_chromium=SKIP reason=CCP_TEST_CHROME_unset")
         finally:
             source.shutdown()
             worker.join(timeout=5)
