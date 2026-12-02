@@ -165,6 +165,32 @@ async function main() {
       assert.equal(await evaluate(byID("page-title") + ".textContent"), "GPU 资源上报");
       assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 2 / 2 · 显示 1–2");
       assert.equal(await evaluate("document.activeElement.id"), "record-resource");
+      // Compare current declared counts without converting them into utilization.
+      assert.equal(await evaluate(byID("gpu-comparison-counts") + ".textContent"), "差异 1 · 相等 1 · 不可比较 0");
+      await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 667, deviceScaleFactor: 1, mobile: false });
+      await until(() => evaluate("innerWidth === 320"), "GPU comparison narrow viewport");
+      assert.equal(await evaluate(`(() => {
+        const panel = document.querySelector(".gpu-comparison-summary");
+        const b = ${byID("gpu-comparison-LOWER")}.getBoundingClientRect();
+        return b.height >= 44 && b.left >= 0 && b.right <= innerWidth &&
+          panel.scrollWidth <= panel.clientWidth && document.documentElement.scrollWidth <= innerWidth;
+      })()`), true, "GPU comparison action fits on a narrow phone");
+      await evaluate(byID("gpu-comparison-LOWER") + ".focus()");
+      await send("Input.dispatchKeyEvent", { ...taskEnter, type: "keyDown", text: "\r", unmodifiedText: "\r" });
+      await send("Input.dispatchKeyEvent", { ...taskEnter, type: "keyUp" });
+      assert.equal(await evaluate(byID("record-comparison") + ".value"), "LOWER");
+      assert.equal(await evaluate("document.activeElement.id"), "record-comparison");
+      assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 1 / 2 · 显示 1–1");
+      await evaluate('document.querySelector("#view .panel:last-of-type .node-detail-link").click()');
+      const difference = (await evidence("#view .gpu-detail"))[0];
+      assert.equal(difference["扩展资源名"], "huawei.com/Ascend910");
+      assert.equal(difference["上报数量核对"], "Allocatable 比 Capacity 少 2（上报单位）");
+      await evaluate(byID("record-reset") + ".click()");
+      assert.equal(await evaluate(byID("record-comparison") + ".value"), "ALL");
+      assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 2 / 2 · 显示 1–2");
+      await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+      await until(() => evaluate("innerWidth === 1440"), "restore desktop viewport");
+      console.log("installed_demo_gpu_comparison=PASS counts=verified drilldown=verified keyboard=verified mobile=320 physical_gpu=false");
       await evaluate('document.querySelector(\'[data-page="dashboard"]\').click()');
       console.log("installed_demo_dashboard_tasks=PASS attention=verified gpu_entry=verified focus=verified responsive=320,390,768,1024,1440 physical_gpu=false");
       const groupAction = byID("gpu-group-" + encodeURIComponent("huawei.com/Ascend910"));
@@ -307,6 +333,9 @@ async function main() {
         assert.equal(fields["Capacity（上报）"], "2");
         assert.equal(fields["Allocatable（上报）"], allocatable);
       }
+      assert.equal(await evaluate(byID("gpu-comparison-counts") + ".textContent"), "差异 0 · 相等 1 · 不可比较 0");
+      assert.equal(await evaluate(byID("gpu-comparison-LOWER") + " === null"), true);
+      await evaluate(byID("record-comparison") + '.value="EQUAL";' + byID("record-comparison") + '.dispatchEvent(new Event("change", {bubbles:true}))');
       await openReport("42", "2");
       await evaluate(byID("refresh") + ".click()");
       await until(async () => (await connection())?.includes("Live 数据读取或验证失败，请刷新重试"), "installed Live upstream denial");
@@ -330,6 +359,9 @@ async function main() {
       assert.ok(!failedView.includes("PRIVATE_UPSTREAM_MARKER") && !failedView.includes("fixture-token-denied"));
       assert.equal(await evaluate(byID("record-resource") + ".value"), "");
       assert.equal(await evaluate(byID("record-filter") + ".hidden"), true);
+      assert.equal(await evaluate(byID("record-comparison") + ".value"), "ALL");
+      assert.equal(await evaluate(byID("gpu-comparison-counts") + " === null"), true);
+      assert.equal(await evaluate(byID("record-comparison-field") + ".hidden"), true);
       assert.equal(await evaluate(byID("live-recovery-action") + ".textContent"), "重新读取");
       await evaluate(byID("live-recovery-action") + ".focus();" + byID("live-recovery-action") + ".click()");
       await until(async () => (await connection()) === "Live 数据已验证", "installed Live rotated credential recovery");
@@ -339,7 +371,13 @@ async function main() {
       assert.equal(await evaluate("document.activeElement.id"), "refresh", "keyboard focus returns to the available refresh control");
       assert.equal(await evaluate('document.querySelector(".gpu-detail") === null'), true);
       assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 1 / 1 · 显示 1–1");
+      assert.equal(await evaluate(byID("gpu-comparison-counts") + ".textContent"), "差异 1 · 相等 0 · 不可比较 0");
+      await evaluate(byID("gpu-comparison-LOWER") + ".click()");
+      assert.equal(await evaluate(byID("record-comparison") + ".value"), "LOWER");
+      assert.equal(await evaluate("document.activeElement.id"), "record-comparison");
       await openReport("43", "1");
+      assert.equal((await evidence("#view .gpu-detail"))[0]["上报数量核对"], "Allocatable 比 Capacity 少 1（上报单位）");
+      console.log("installed_live_gpu_comparison=PASS equal=verified denial=cleared recovery=verified drilldown=verified physical_gpu=false");
       await evaluate(byID("gpu-owner-link") + ".click()");
       const owner = (await evidence("#view .node-detail"))[0];
       await assertCompactTable("record-table-集群节点", nodeLabels);

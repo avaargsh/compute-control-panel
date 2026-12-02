@@ -197,6 +197,42 @@ test("a fresh GPU counter cannot display an available physical-device status", a
   assert.equal(result.gpus.includes("正常"), false);
 });
 
+test("GPU quantity comparison counts records, not devices, and refuses invalid or expired evidence", async () => {
+  const records = [
+    quantity("9007199254740993", "9007199254740991", "example.com/gpu"),
+    quantity("0", "0", "example.com/slice"),
+    quantity("8", "9"),
+    quantity("bad", "2"),
+    quantity("4", "3", "invalid"),
+    { ...quantity("4", "1"), expires_at: "2026-11-24T23:59:59.500Z" },
+    { ...quantity("4", "1"), observed_at: "2026-11-25T00:00:10Z" },
+  ];
+  const ui = await preview(records);
+  assert.ok(ui.view().includes("差异 1 · 相等 1 · 不可比较 5"));
+  assert.ok(ui.view().includes("不是 GPU 占用、空闲或故障数量。"));
+  assert.ok(ui.rowTexts().some(row => row.includes("Allocatable 比 Capacity 少 2（上报单位）")));
+  for (const reason of ["Allocatable 大于 Capacity", "上报数量缺失或无效", "资源名缺失或无效", "观察已过期", "观察时间未验证"]) {
+    assert.ok(ui.rowTexts().some(row => row.includes("不可比较（" + reason + "）")), reason);
+  }
+  query(ui, "no-match");
+  ui.click("查看差异记录");
+  assert.equal(ui.get("record-comparison").value, "LOWER");
+  assert.equal(ui.get("record-query").value, "");
+  assert.equal(ui.get("record-count").textContent, "匹配 1 / 7 · 显示 1–1");
+  assert.equal(ui.readCount(), 1);
+  resourceFilter(ui, "example.com/slice");
+  assert.equal(ui.get("record-count").textContent, "匹配 0 / 7");
+  ui.click("查看不可比较记录");
+  assert.equal(ui.get("record-comparison").value, "UNVERIFIED");
+  assert.equal(ui.get("record-count").textContent, "匹配 5 / 7 · 显示 1–5");
+  assert.ok(ui.view().includes("差异 1 · 相等 1 · 不可比较 5"), "summary is not filtered");
+  ui.get("record-reset").click();
+  assert.equal(ui.get("record-comparison").value, "ALL");
+  assert.equal(ui.get("record-count").textContent, "匹配 7 / 7 · 显示 1–7");
+  ui.selectClusters();
+  assert.equal(ui.get("record-comparison-field").hidden, true);
+});
+
 function nodeRecord(uid, status = "DEGRADED", reason_code = "NODE_UNSCHEDULABLE") {
   return {
     source: "synthetic/demo", source_revision: "fixture-v42", project_id: "project-a",
@@ -848,7 +884,7 @@ async function transitions({ observedIn = 0, includeGPU = false } = {}) {
       const found = find(ids.get("view"), element => element.id === id);
       if (found) return found;
     }
-    if (/^(node-record-|gpu-report-|gpu-group-|record-table-|node-detail-close$|gpu-detail-close$|gpu-owner-link$|node-attention-action$|dashboard-gpu-action$)/.test(id)) return null;
+    if (/^(node-record-|gpu-report-|gpu-group-|gpu-comparison-|record-table-|node-detail-close$|gpu-detail-close$|gpu-owner-link$|node-attention-action$|dashboard-gpu-action$)/.test(id)) return null;
     if (!ids.has(id)) ids.set(id, create());
     return ids.get(id);
   };
@@ -1103,6 +1139,35 @@ test("GPU summary expires automatically without a new request", async () => {
   ui.advance(1);
   assert.equal(metric(ui.view(), "Node 上报 Capacity"), "观察过期");
   assert.equal(ui.readCount(), 1);
+});
+
+test("GPU comparison updates on expiry and clears on failure without another API read", async () => {
+  const ui = await transitions({ includeGPU: true });
+  ui.showGPUs();
+  assert.ok(ui.view().includes("差异 1 · 相等 0 · 不可比较 0"));
+  const previous = ui.find(item => item.id === "gpu-comparison-LOWER");
+  previous.focus();
+  ui.advance(500);
+  assert.equal(ui.active().id, "gpu-comparison-LOWER");
+  ui.click("查看差异记录");
+  assert.equal(ui.active(), ui.get("record-comparison"));
+  assert.equal(ui.get("record-count").textContent, "匹配 1 / 1 · 显示 1–1");
+  ui.advance(500);
+  assert.ok(ui.view().includes("差异 0 · 相等 0 · 不可比较 1"));
+  assert.equal(ui.get("record-count").textContent, "匹配 0 / 1");
+  assert.equal(ui.readCount(), 1);
+  // The old action cannot switch the filter after its evidence expires.
+  previous.click();
+  assert.equal(ui.get("record-count").textContent, "匹配 0 / 1");
+  ui.click("查看不可比较记录");
+  assert.equal(ui.get("record-count").textContent, "匹配 1 / 1 · 显示 1–1");
+  await ui.refresh("failure");
+  assert.equal(ui.get("record-comparison").value, "ALL");
+  assert.equal(ui.get("record-comparison-field").hidden, true);
+  assert.ok(!ui.view().includes("差异 0 · 相等 0 · 不可比较 1"));
+  await ui.refresh("success");
+  assert.equal(ui.get("record-comparison").value, "ALL");
+  assert.ok(ui.view().includes("差异 1 · 相等 0 · 不可比较 0"));
 });
 
 test("open node details reflect expiry and disappear on a failed refresh", async () => {
@@ -1925,27 +1990,38 @@ test("Live exact resource choices are withdrawn during verification and cleared 
   const ui = await liveLifecycle(ctx => vm.runInNewContext(app, ctx, { filename: "app.js" }));
   ui.click("current-node");
   ui.click("example.com/gpu");
+  ui.click("查看差异记录");
   resourceFilter(ui, "example.com/gpu");
+  assert.equal(ui.get("record-comparison").value, "LOWER");
   assert.equal(ui.get("record-resource").value, "example.com/gpu");
   assert.deepEqual(resourceOptions(ui), ["", "example.com/gpu"]);
   const pending = ui.get("refresh").click();
   for (let i = 0; i < 32 && ui.reads() < 2; i++) await Promise.resolve();
   assert.equal(ui.reads(), 2);
   assert.equal(ui.get("record-resource").disabled, true);
+  assert.equal(ui.get("record-comparison").disabled, true);
+  assert.equal(ui.get("record-comparison").value, "ALL");
+  assert.ok(!ui.view().includes("GPU 上报数量核对"));
   assert.deepEqual(resourceOptions(ui), [""]);
   assert.ok(!ui.view().includes("example.com/gpu"));
   ui.resolveRead();
   await pending;
   assert.equal(ui.get("record-resource").disabled, false);
   assert.equal(ui.get("record-resource").value, "example.com/gpu");
+  assert.equal(ui.get("record-comparison").value, "LOWER");
   ui.hide();
+  assert.equal(ui.get("record-comparison-field").hidden, true);
   assert.equal(ui.get("record-resource-field").hidden, true);
   assert.deepEqual(resourceOptions(ui), [""]);
   ui.show();
   for (let i = 0; i < 64 && ui.get("record-resource").disabled; i++) await Promise.resolve();
   assert.equal(ui.get("record-resource").value, "");
   resourceFilter(ui, "example.com/gpu");
+  assert.equal(ui.get("record-comparison").value, "ALL");
+  ui.click("查看差异记录");
   await ui.get("logout").click();
+  assert.equal(ui.get("record-comparison").value, "ALL");
+  assert.ok(!ui.view().includes("GPU 上报数量核对"));
   assert.equal(ui.get("record-resource").value, "");
   assert.deepEqual(resourceOptions(ui), [""]);
 });
@@ -1977,6 +2053,9 @@ test("Live replacement before a refresh discards exact GPU filter and selected r
   const ui = await liveLifecycle(ctx => vm.runInNewContext(app, ctx, { filename: "app.js" }), (_, record) => record("current-node"));
   ui.click("current-node");
   ui.click("example.com/gpu");
+  ui.click("查看差异记录");
+  assert.equal(ui.get("record-comparison").value, "LOWER");
+  ui.click("example.com/gpu");
   resourceFilter(ui, "example.com/gpu");
   query(ui, "example.com/gpu");
   assert.ok(ui.view().includes("GPU 资源上报详情"));
@@ -1986,6 +2065,7 @@ test("Live replacement before a refresh discards exact GPU filter and selected r
   ui.resolveRead();
   await pending;
   assert.equal(ui.get("record-resource").value, "");
+  assert.equal(ui.get("record-comparison").value, "ALL");
   assert.equal(ui.get("record-query").value, "");
   assert.equal(ui.get("connection").textContent, "Live 数据已验证");
   assert.ok(ui.view().includes("example.com/gpu"));

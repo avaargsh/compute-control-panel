@@ -387,6 +387,7 @@ if [[ -n "${CCP_TEST_CHROME:-}" ]]; then
   browser_log="$(timeout 75s node cmd/ccp-console/browser_smoke.cjs "$CCP_TEST_CHROME" "$base" --demo)"
   printf '%s\n' "$browser_log"
   grep -Fx 'installed_demo_chromium=PASS data_mode=demo diagnostic_journey=verified mobile=verified physical_gpu=false' <<<"$browser_log"
+  grep -Fx 'installed_demo_gpu_comparison=PASS counts=verified drilldown=verified keyboard=verified mobile=320 physical_gpu=false' <<<"$browser_log"
   grep -Fx 'installed_demo_dashboard_tasks=PASS attention=verified gpu_entry=verified focus=verified responsive=320,390,768,1024,1440 physical_gpu=false' <<<"$browser_log"
 else
   printf '%s\n' 'installed_demo_chromium=SKIP reason=CCP_TEST_CHROME_unset'

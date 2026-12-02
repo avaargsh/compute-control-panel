@@ -71,6 +71,15 @@
                 <option value="">全部资源类型</option>
               </select>
             </div>
+            <div class="record-filter-field" id="record-comparison-field" hidden>
+              <label for="record-comparison">上报数量核对</label>
+              <select id="record-comparison" disabled>
+                <option value="ALL">全部上报</option>
+                <option value="LOWER">Allocatable 小于 Capacity</option>
+                <option value="EQUAL">数量相等</option>
+                <option value="UNVERIFIED">不可比较</option>
+              </select>
+            </div>
             <button class="refresh-btn" id="record-reset" type="button">清除筛选</button>
           </div>
           <div class="record-filter-footer">

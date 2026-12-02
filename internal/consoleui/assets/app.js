@@ -18,7 +18,7 @@ const recordPageSize = 50;
 const recordFilters = { clusters: newRecordFilter(), gpus: newRecordFilter() };
 
 function newRecordFilter() {
-  return { query: "", status: "ALL", resourceName: "", page: 0 };
+  return { query: "", status: "ALL", resourceName: "", comparison: "ALL", page: 0 };
 }
 
 function activeRecordFilter() {
@@ -245,6 +245,73 @@ function reportedResourceName(item) {
   return typeof name === "string" && /^[A-Za-z0-9.-]+\/[A-Za-z0-9._-]+$/.test(name) ? name : null;
 }
 
+// Compare only the two counters in one current extended-resource report.
+// This is a declaration difference, not device identity, utilization or free
+// capacity. Do not combine differences across heterogeneous resource names.
+const comparisonKinds = new Set(["ALL", "LOWER", "EQUAL", "UNVERIFIED"]);
+
+function compareReported(item, now) {
+  if (item.resource?.kind !== "NodeGPUResource" || !reportedResourceName(item)) {
+    return { kind: "UNVERIFIED", reason: "资源名缺失或无效" };
+  }
+  const freshness = observationFreshness(item, now);
+  if (freshness !== "CURRENT") return { kind: "UNVERIFIED", reason: freshness === "STALE" ? "观察已过期" : "观察时间未验证" };
+  const capacity = reportedQuantity(item, "capacity");
+  const allocatable = reportedQuantity(item, "allocatable");
+  if (capacity === null || allocatable === null) return { kind: "UNVERIFIED", reason: "上报数量缺失或无效" };
+  const difference = BigInt(capacity) - BigInt(allocatable);
+  if (difference < 0n) return { kind: "UNVERIFIED", reason: "Allocatable 大于 Capacity" };
+  return difference === 0n ? { kind: "EQUAL" } : { kind: "LOWER", difference };
+}
+
+function comparisonText(item, now) {
+  const comparison = compareReported(item, now);
+  if (comparison.kind === "LOWER") return "Allocatable 比 Capacity 少 " + comparison.difference + "（上报单位）";
+  if (comparison.kind === "EQUAL") return "上报数量相等";
+  return "不可比较（" + comparison.reason + "）";
+}
+
+function renderGPUComparison(root, items, now) {
+  if (!items.length) return;
+  const snapshot = state.items;
+  const counts = { LOWER: 0, EQUAL: 0, UNVERIFIED: 0 };
+  for (const item of items) counts[compareReported(item, now).kind]++;
+  const summary = node("div", "attention-summary gpu-comparison-summary");
+  summary.setAttribute("role", "region");
+  summary.setAttribute("aria-labelledby", "gpu-comparison-title");
+  const message = node("div", "dashboard-task-message");
+  const title = node("h2", "", "GPU 上报数量核对");
+  title.id = "gpu-comparison-title";
+  message.append(title);
+  const breakdown = node("p", "dashboard-task-breakdown",
+    `差异 ${counts.LOWER} · 相等 ${counts.EQUAL} · 不可比较 ${counts.UNVERIFIED}`);
+  breakdown.id = "gpu-comparison-counts";
+  message.append(breakdown);
+  message.append(node("p", "", "按当前快照的上报记录计数；差异指 Allocatable 小于 Capacity。"));
+  message.append(node("p", "", "不是 GPU 占用、空闲或故障数量。"));
+  summary.append(message);
+  const actions = node("div", "dashboard-task-actions");
+  for (const [kind, label] of [["LOWER", "查看差异记录"], ["UNVERIFIED", "查看不可比较记录"]]) {
+    if (!counts[kind]) continue;
+    const action = node("button", "refresh-btn", label);
+    action.type = "button";
+    action.id = "gpu-comparison-" + kind;
+    action.addEventListener("click", () => {
+      const clickedAt = Date.now();
+      if (!state.loaded || state.failed || state.page !== "gpus" || state.items !== snapshot ||
+          action.isConnected === false || document.visibilityState === "hidden" ||
+          !gpuItems().some(item => compareReported(item, clickedAt).kind === kind)) return;
+      resetDetails();
+      recordFilters.gpus = { ...newRecordFilter(), comparison: kind };
+      renderTimed();
+      $("record-comparison").focus();
+    });
+    actions.append(action);
+  }
+  if (actions.children.length) summary.append(actions);
+  root.append(summary);
+}
+
 function groupReported(items) {
   const groups = new Map();
   for (const item of items) {
@@ -372,6 +439,11 @@ function syncRecordControls() {
   if ($("record-query").value !== query) $("record-query").value = query;
   if ($("record-status").value !== status) $("record-status").value = status;
   syncResourceFilter(filter);
+  const comparisonVisible = state.page === "gpus" && !state.failed;
+  $("record-comparison-field").hidden = !comparisonVisible;
+  $("record-comparison").disabled = !comparisonVisible || !state.loaded;
+  const comparison = comparisonVisible && state.loaded ? filter.comparison : "ALL";
+  if ($("record-comparison").value !== comparison) $("record-comparison").value = comparison;
   $("record-prev").disabled = true;
   $("record-next").disabled = true;
   $("record-count").textContent = state.loaded && !state.failed ? "" : "正在读取…";
@@ -381,6 +453,7 @@ function syncRecordControls() {
 function recordMatches(item, filter, now) {
   if (filter.resourceName !== "" &&
       (item.resource?.kind !== "NodeGPUResource" || reportedResourceName(item) !== filter.resourceName)) return false;
+  if (filter.comparison !== "ALL" && compareReported(item, now).kind !== filter.comparison) return false;
   const status = effectiveStatus(item, now);
   if (filter.status === "ATTENTION" && status === "AVAILABLE") return false;
   if (filter.status !== "ALL" && filter.status !== "ATTENTION" && status !== filter.status) return false;
@@ -674,6 +747,7 @@ function renderGPUDetail(item, now) {
   primary.append(evidenceField("上报记录名称", item.resource.name));
   primary.append(evidenceField("Capacity（上报）", reportedQuantity(item, "capacity") ?? "未上报或无效"));
   primary.append(evidenceField("Allocatable（上报）", reportedQuantity(item, "allocatable") ?? "未上报或无效"));
+  primary.append(evidenceField("上报数量核对", comparisonText(item, now)));
   primary.append(node("div", "evidence-label", "资源观察状态（非物理设备状态）"));
   primary.append(pill(item, now));
   fields.append(primary);
@@ -904,6 +978,7 @@ function renderGPUReferences() {
 
 function renderGPUs(root, now) {
   const items = gpuItems();
+  renderGPUComparison(root, items, now);
   const groups = groupReported(items);
   const cards = node("div", "card-grid");
   cards.append(metric("GPU 扩展资源类型", groups.has(null) ? "数据不完整" : groups.size, "按扩展资源名称去重"));
@@ -919,16 +994,20 @@ function renderGPUs(root, now) {
     state.selectedGPUReport = null;
     state.selectedGPUKey = null;
   }
-  const rows = page.items.map((item) => [
-    gpuReportName(item),
-    node("span", "mono", item.resource?.name?.split("/")[0] ?? "—"),
-    identityEvidence(item),
-    node("span", "mono", reportedQuantity(item, "capacity") ?? "—"),
-    node("span", "mono", reportedQuantity(item, "allocatable") ?? "—"),
-    pill(item, now),
-    diagnosticCell(item, now),
-    observationWindow(item),
-  ]);
+  const rows = page.items.map((item) => {
+    const diagnostics = diagnosticCell(item, now);
+    diagnostics.append(evidenceField("上报数量核对", comparisonText(item, now)));
+    return [
+      gpuReportName(item),
+      node("span", "mono", item.resource?.name?.split("/")[0] ?? "—"),
+      identityEvidence(item),
+      node("span", "mono", reportedQuantity(item, "capacity") ?? "—"),
+      node("span", "mono", reportedQuantity(item, "allocatable") ?? "—"),
+      pill(item, now),
+      diagnostics,
+      observationWindow(item),
+    ];
+  });
   const table = panel("GPU 资源记录", "原始上报含过期记录 · 不是设备清单或使用率", ["资源名", "节点", "身份与来源", "容量", "Allocatable", "状态", "诊断", "观察窗口"], rows, page.items.length ? undefined : recordEmptyState(page.hasRecords, "gpu", "GPU 资源记录"), true);
   appendRecordPageFooter(table, page, "GPU 资源记录");
   root.append(table);
@@ -1082,7 +1161,7 @@ function renderTimed(preserveViewport = false) {
   const samePage = renderedPage === state.page;
   const sameSnapshot = renderedItems === state.items;
   const viewFocus = typeof activeID === "string" &&
-    (/^(node-record-|gpu-report-|gpu-group-|record-table-|record-bottom-|record-empty-)/.test(activeID) ||
+    (/^(node-record-|gpu-report-|gpu-group-|gpu-comparison-|record-table-|record-bottom-|record-empty-)/.test(activeID) ||
       ["node-detail-close", "gpu-detail-close", "gpu-owner-link", "node-attention-action", "dashboard-gpu-action"].includes(activeID));
   // Only passive, same-snapshot repaints retain table scroll. Explicit
   // filters/page switches and new/denied snapshots must not inherit positions
@@ -1495,6 +1574,14 @@ $("record-resource").addEventListener("change", () => {
   if (name !== "" && !gpuItems().some(item => reportedResourceName(item) === name)) return;
   changeRecordFilter(filter => {
     filter.resourceName = name;
+    filter.page = 0;
+  });
+});
+$("record-comparison").addEventListener("change", () => {
+  if (state.page !== "gpus" || !state.loaded || state.failed) return;
+  changeRecordFilter(filter => {
+    const value = $("record-comparison").value;
+    filter.comparison = comparisonKinds.has(value) ? value : "ALL";
     filter.page = 0;
   });
 });
