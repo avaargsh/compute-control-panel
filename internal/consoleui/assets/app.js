@@ -845,7 +845,7 @@ class ConsoleHTTPError extends Error {
   }
 }
 
-async function readObservationSnapshot(mode, fetcher = fetch) {
+async function readObservationSnapshot(mode, fetcher = fetch, onSession = null) {
   if (mode !== "demo" && mode !== "live") throw new Error("unknown observation mode");
   const read = async (path) => {
     const response = await fetcher(path, {
@@ -868,6 +868,14 @@ async function readObservationSnapshot(mode, fetcher = fetch) {
     return { project: session.project_id, token: session.csrf_token };
   };
   const before = mode === "live" ? await sessionFence() : null;
+  if (before && onSession) {
+    // Compare session continuity across refreshes using a one-way, in-memory
+    // marker. The random CSRF token itself stays inside this call; the marker
+    // is not a credential, is never sent, and is cleared on invalidation.
+    const bytes = new TextEncoder().encode(JSON.stringify([before.project, before.token]));
+    const digest = await crypto.subtle.digest("SHA-256", bytes);
+    onSession(Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join(""));
+  }
   const payload = await read("/api/v1/observations");
   if (payload?.data_mode !== mode || !Array.isArray(payload.items) ||
       !payload.items.every((item) => item && (mode === "demo"
@@ -918,10 +926,11 @@ let liveBusy = false;
 let livePaused = false;
 let liveEpoch = 0;
 let liveRefreshPending = false;
+let liveSessionMarker = null;
 
 function clearLive(message, { pending = false, neutral = false } = {}) {
   const failed = !pending;
-  if (failed) { resetRecordFilters(); resetDetails(); }
+  if (failed) { liveSessionMarker = null; resetRecordFilters(); resetDetails(); }
   state.selectedGPUReport = null;
   state.items = [];
   state.generatedAt = "";
@@ -951,7 +960,7 @@ async function runLiveAction(action) {
   liveBusy = true;
   const epoch = ++liveEpoch;
   let loginPending = action === "login";
-  if (action !== "refresh") { resetRecordFilters(); resetDetails(); }
+  if (action !== "refresh") { liveSessionMarker = null; resetRecordFilters(); resetDetails(); }
   // A loading state must not render even empty success metrics.
   clearLive("正在验证 Live 会话…", { pending: true });
   liveControls(action);
@@ -970,8 +979,21 @@ async function runLiveAction(action) {
       if (epoch === liveEpoch) clearLive("已退出登录", { neutral: true });
       return;
     }
-    const payload = await readObservationSnapshot("live");
+    let marker = null;
+    const payload = await readObservationSnapshot("live", fetch, sessionMarker => {
+      marker = sessionMarker;
+      if (epoch !== liveEpoch || document.visibilityState === "hidden") return;
+      if (liveSessionMarker !== null && liveSessionMarker !== marker) {
+        // A different session may have been established by another tab.
+        // Withdraw old local choices before requesting the new observations,
+        // even when the project and resource identities are unchanged.
+        resetRecordFilters();
+        resetDetails();
+        renderTimed();
+      }
+    });
     if (epoch !== liveEpoch || document.visibilityState === "hidden") return;
+    liveSessionMarker = marker;
     replaceObservationItems(payload.items);
     state.generatedAt = payload.generated_at;
     state.loaded = true;

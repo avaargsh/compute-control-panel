@@ -417,6 +417,29 @@ async function main() {
     assert.equal(refreshed[0]["Capacity（上报）"], "4");
     assert.equal(await evaluate(byID("record-prev") + ".disabled"), false);
     assert.equal(await evaluate(byID("record-next") + ".disabled"), true);
+    // Replace the actual server session via the same-origin login API, as
+    // another tab could. No UI login handler or visibility transition can
+    // clear the existing choices on our behalf. The next read is authorized
+    // for the same project and includes the same owner/counter identities.
+    assert.equal(await evaluate(`(async () => {
+      const response = await fetch("/api/v1/console/login", {
+        method: "POST", cache: "no-store", credentials: "same-origin",
+        redirect: "error", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({ username: "admin", password: "browser-fixture-password" })
+      });
+      return response.ok && (await response.json()).authenticated === true;
+    })()`), true, "replace fixture session");
+    await evaluate(byID("refresh") + ".click()");
+    await until(async () => (await connection()) === "Live 数据已验证" &&
+      (await evaluate(byID("record-count") + ".textContent")) === "匹配 3 / 3 · 显示 1–3", "new session reads without previous filters");
+    assert.equal(await evaluate(byID("record-query") + ".value"), "");
+    assert.equal(await evaluate(byID("record-resource") + ".value"), "");
+    assert.equal(await evaluate(byID("record-status") + ".value"), "ALL");
+    assert.equal(await evaluate('document.querySelector(".gpu-detail") === null'), true);
+    assert.ok((await view()).includes("uid-live"), "new authorized data remains visible");
+    await selectResource("nvidia.com/gpu");
+    await evaluate('document.querySelector("#view .node-detail-link").click()');
+    assert.ok((await view()).includes("GPU 资源上报详情"));
     await evaluate(byID("refresh") + ".click()");
     await until(async () => (await connection())?.includes("Live 数据读取或验证失败，请刷新重试"), "upstream denial");
     assert.equal(await evaluate(byID("connection") + '.classList.contains("error")'), true);

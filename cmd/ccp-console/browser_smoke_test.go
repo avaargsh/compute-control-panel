@@ -40,7 +40,7 @@ func TestLiveConsoleChromium(t *testing.T) {
 			return
 		}
 		call := calls.Add(1)
-		if call > 2 {
+		if call > 3 {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
@@ -108,7 +108,7 @@ func TestLiveConsoleChromium(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Chromium UI test failed: %v\n%s", err, output)
 	}
-	if !strings.Contains(string(output), "live_console_chromium=PASS upstream=fixture physical_gpu=false") || calls.Load() < 3 {
+	if !strings.Contains(string(output), "live_console_chromium=PASS upstream=fixture physical_gpu=false") || calls.Load() < 4 {
 		t.Fatalf("missing browser or source acceptance evidence: calls=%d output=%s", calls.Load(), output)
 	}
 	t.Log("live_console_chromium=PASS upstream=fixture physical_gpu=false")

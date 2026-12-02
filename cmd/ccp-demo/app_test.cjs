@@ -3,6 +3,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
 const vm = require("node:vm");
+const { createHash } = require("node:crypto");
 
 const app = fs.readFileSync(path.join(__dirname, "../../internal/consoleui/assets/app.js"), "utf8");
 
@@ -1125,7 +1126,12 @@ async function liveLifecycle(load, snapshot = (n, record) => record(n === 2 ? "i
     }
     throw new Error("unexpected path");
   };
-  const ready = load({ document: doc, window: win, Node: Element, fetch: fetcher,
+  // Keep the cryptographic comparison real but deterministic in this VM.
+  const crypto = { subtle: { digest: async (algorithm, bytes) => {
+    assert.equal(algorithm, "SHA-256");
+    return createHash("sha256").update(bytes).digest();
+  } } };
+  const ready = load({ document: doc, window: win, Node: Element, fetch: fetcher, crypto, TextEncoder,
     setTimeout: () => 1, clearTimeout: () => {}, setInterval: fn => { interval = fn; } });
   await ready;
   return { get, doc, win, selectClusters: () => clusters.click(), reads: () => reads, resolveRead, tick: () => interval(),
@@ -1133,6 +1139,7 @@ async function liveLifecycle(load, snapshot = (n, record) => record(n === 2 ? "i
     failLogin: (status) => { loginStatus = status; },
     failObservation: (status) => { observationStatus = status; },
     expireSession: () => { authenticated = false; },
+    replaceSession: () => { session.csrf_token += "-replacement"; },
     sessionReads: () => sessionReads,
     loginAttempts: () => loginAttempts,
     view: () => text(get("view")),
@@ -1421,4 +1428,65 @@ test("Live exact resource choices are withdrawn during verification and cleared 
   await ui.get("logout").click();
   assert.equal(ui.get("record-resource").value, "");
   assert.deepEqual(resourceOptions(ui), [""]);
+});
+
+
+
+test("Live replacement before a refresh cannot inherit previous session search or Node detail", async () => {
+  const ui = await liveLifecycle(ctx => vm.runInNewContext(app, ctx, { filename: "app.js" }), (_, record) => record("current-node"));
+  ui.selectClusters();
+  query(ui, "current-node");
+  statusFilter(ui, "AVAILABLE");
+  ui.click("current-node");
+  assert.ok(ui.view().includes("节点观测详情"));
+  ui.replaceSession();
+  const pending = ui.get("refresh").click();
+  for (let i = 0; i < 32 && ui.reads() < 2; i++) await Promise.resolve();
+  assert.equal(ui.reads(), 2);
+  assert.equal(ui.get("record-query").value, "", "withdraw previous session search during the new read");
+  assert.equal(ui.get("record-status").value, "ALL");
+  assert.ok(!ui.view().includes("current-node"));
+  ui.resolveRead();
+  await pending;
+  assert.equal(ui.get("connection").textContent, "Live 数据已验证");
+  assert.ok(ui.view().includes("current-node"));
+  assert.ok(!ui.view().includes("节点观测详情"), "same-owner identity is not a session boundary");
+});
+
+test("Live replacement before a refresh discards exact GPU filter and selected report even for the same project", async () => {
+  const ui = await liveLifecycle(ctx => vm.runInNewContext(app, ctx, { filename: "app.js" }), (_, record) => record("current-node"));
+  ui.click("current-node");
+  ui.click("example.com/gpu");
+  resourceFilter(ui, "example.com/gpu");
+  query(ui, "example.com/gpu");
+  assert.ok(ui.view().includes("GPU 资源上报详情"));
+  ui.replaceSession();
+  const pending = ui.get("refresh").click();
+  for (let i = 0; i < 32 && ui.reads() < 2; i++) await Promise.resolve();
+  ui.resolveRead();
+  await pending;
+  assert.equal(ui.get("record-resource").value, "");
+  assert.equal(ui.get("record-query").value, "");
+  assert.equal(ui.get("connection").textContent, "Live 数据已验证");
+  assert.ok(ui.view().includes("example.com/gpu"));
+  assert.ok(!ui.view().includes("GPU 资源上报详情"));
+});
+
+test("Live mid-read session replacement still fails closed and only a new verified read restores data", async () => {
+  const ui = await liveLifecycle(ctx => vm.runInNewContext(app, ctx, { filename: "app.js" }), (_, record) => record("current-node"));
+  ui.selectClusters();
+  query(ui, "current-node");
+  ui.click("current-node");
+  const pending = ui.get("refresh").click();
+  for (let i = 0; i < 32 && ui.reads() < 2; i++) await Promise.resolve();
+  assert.equal(ui.reads(), 2);
+  ui.replaceSession();
+  ui.resolveRead();
+  await pending;
+  assert.match(ui.get("connection").textContent, /读取或验证失败/);
+  assert.equal(ui.get("record-query").value, "");
+  assert.ok(!ui.view().includes("current-node") && !ui.view().includes("节点观测详情"));
+  await ui.get("refresh").click();
+  assert.equal(ui.get("connection").textContent, "Live 数据已验证");
+  assert.ok(ui.view().includes("current-node") && !ui.view().includes("节点观测详情"));
 });
