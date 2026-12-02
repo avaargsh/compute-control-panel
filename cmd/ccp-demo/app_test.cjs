@@ -339,3 +339,26 @@ test("Live returns from a hidden page with an in-flight read: discard old result
   assert.equal(ui.reads(), reads);
   assert.equal(ui.view().includes("current-node"), false);
 });
+
+test("GPU diagnosis explains node counters while retaining the source code", async () => {
+  const result = await preview([{ ...quantity("4", "3"), status: "UNKNOWN",
+    observed_at: "2000-01-01T00:00:00Z", expires_at: "2099-01-01T00:00:00Z",
+    reason_code: "NODE_ALLOCATABLE_NOT_FREE_CAPACITY" }]);
+  assert.ok(result.gpus.includes("节点上报值不能证明 GPU 空闲"));
+  assert.ok(result.gpus.includes("核对设备观测和工作负载分配后，再判断设备是否可用。"));
+  assert.ok(result.gpus.includes("NODE_ALLOCATABLE_NOT_FREE_CAPACITY"));
+});
+
+test("GPU diagnosis prioritizes expired observations and keeps unfamiliar reasons visible", async () => {
+  const result = await preview([
+    { ...quantity("4"), status: "UNKNOWN", observed_at: "2000-01-01T00:00:00Z",
+      expires_at: "2000-01-02T00:00:00Z", reason_code: "NODE_ALLOCATABLE_NOT_FREE_CAPACITY" },
+    { ...quantity("2"), status: "UNKNOWN", observed_at: "2000-01-01T00:00:00Z",
+      expires_at: "2099-01-01T00:00:00Z", reason_code: "VENDOR_REASON_UNRECOGNIZED" },
+  ]);
+  assert.ok(result.gpus.includes("观察已过期"));
+  assert.ok(!result.gpus.includes("节点上报值不能证明 GPU 空闲"));
+  assert.ok(result.gpus.includes("原因尚未解释"));
+  assert.ok(result.gpus.includes("VENDOR_REASON_UNRECOGNIZED"));
+  assert.ok(result.gpus.includes("NODE_ALLOCATABLE_NOT_FREE_CAPACITY"));
+});
