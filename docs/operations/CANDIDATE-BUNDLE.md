@@ -31,6 +31,44 @@ removes `bin/`, not `dist/`.
 ## Verify before extracting or executing
 
 Download both files from the same trusted candidate CI run or local build.
+GitHub Actions delivers them inside an artifact ZIP; compare its SHA-256
+with the digest shown on the trusted artifact page before unpacking the two
+files. The inner tarball and adjacent sidecar must remain together. Record
+the full source SHA from the CI run, independently of the archive filename.
+
+### One-command pre-install check (recommended on Linux)
+
+Use the trusted source checkout's `scripts/verify-candidate.py`
+from this candidate revision (obtain it from the reviewed source separately,
+not from the unverified archive). The verifier uses only Python 3.9+ standard
+library, does not execute any bundled binary, and does not require Go. It checks
+the outer SHA-256, exact candidate layout, all inner SHA-256 entries, and the
+build revision, platform and numbered migration count. It rejects unexpected
+paths, links, duplicate entries and existing destination directories.
+
+```bash
+revision=REPLACE_WITH_FULL_TRUSTED_SOURCE_SHA
+archive="ccp-candidate-$revision-linux-amd64.tar.gz"
+mkdir -m 0700 "$HOME/ccp-previews" # first use only
+python3 /trusted/ccp-source/scripts/verify-candidate.py --expect-source "$revision" --extract-to "$HOME/ccp-previews" "$archive"
+cd "$HOME/ccp-previews/${archive%.tar.gz}"
+bin/ccp-demo --version
+bin/ccp-demo -addr 127.0.0.1:0
+```
+
+Expected marker: `candidate_verify=PASS` with the requested SHA, five binaries,
+`executed=false`, `signature_verified=false` and `production=false`. Omit
+`--extract-to` to verify without a persistent extraction. Open the exact loopback URL printed by
+the Demo; the OS chooses a free port. Keep the extraction parent operator-owned
+and not writable by other users. The checker stages data privately with a
+256 MiB compressed and 512 MiB uncompressed limit; allow temporary disk space.
+An interrupted extraction may leave an incomplete private directory: use a
+new trusted parent or remove only that incomplete directory before retrying.
+This is an integrity and layout check, **not a signature or approval**. After
+extraction, compare binary version output to the trusted revision.
+
+### Manual verification (without Python)
+
 Replace the example filename with the exact artifact basename.
 
 ```bash

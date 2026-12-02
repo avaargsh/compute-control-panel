@@ -40,7 +40,11 @@ arch="$(go env GOARCH)"
 root="ccp-candidate-$revision-$os-$arch"
 archive="$root.tar.gz"
 (cd dist && sha256sum -c "$archive.sha256")
-tar -xzf "dist/$archive" -C "$run_dir"
+# Exercise the same pre-install verifier offered to consumers; it validates
+# the downloaded archive before writing the new private directory and never
+# executes the payload. The independent checksum and installed checks remain.
+python3 -B scripts/test_verify_candidate.py
+python3 -B scripts/verify-candidate.py --expect-source "$revision" --extract-to "$run_dir" "dist/$archive"
 bundle="$run_dir/$root"
 (cd "$bundle" && sha256sum -c SHA256SUMS)
 test "$(find "$bundle/bin" -maxdepth 1 -type f | wc -l)" -eq 5
