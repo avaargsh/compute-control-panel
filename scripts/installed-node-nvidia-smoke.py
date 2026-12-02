@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import ssl
 import subprocess
 import sys
@@ -18,6 +19,8 @@ CASES = {
     "deleted": 2, "denied": 2, "wrong CA": 0, "GPU mismatch": 1,
     "missing UUIDs": 0, "duplicate UUIDs": 0, "invalid UUID": 0,
     "relative probe": 0, "same collectors": 0,
+    "missing probe": 0, "directory probe": 0, "nonexecutable SMI": 0,
+    "symlink alias": 0, "hardlink alias": 0, "distinct symlink": 2,
 }
 
 
@@ -35,6 +38,15 @@ def smoke(binary, probe, smi, revision, directory):
     token.write_text(TOKEN + "\n", encoding="utf-8")
     token.chmod(0o600)
     invalid_ca.write_text("not a certificate", encoding="utf-8")
+    local_probe, local_alias = directory / "local-probe", directory / "hardlink-alias"
+    shutil.copy2(probe, local_probe)
+    local_alias.hardlink_to(local_probe)
+    symlink_alias, smi_link = directory / "symlink-alias", directory / "smi-link"
+    symlink_alias.symlink_to(probe)
+    smi_link.symlink_to(smi)
+    nonexecutable = directory / "nonexecutable-smi"
+    shutil.copyfile(smi, nonexecutable)
+    nonexecutable.chmod(0o600)
     case = ""
     calls = []
 
@@ -97,12 +109,25 @@ def smoke(binary, probe, smi, revision, directory):
                     env["CCP_NVML_PROBE"] = "nvml"
                 elif case == "same collectors":
                     env["CCP_NVIDIA_SMI"] = str(probe)
+                elif case == "missing probe":
+                    env["CCP_NVML_PROBE"] = str(directory / "missing-probe")
+                elif case == "directory probe":
+                    env["CCP_NVML_PROBE"] = str(directory)
+                elif case == "nonexecutable SMI":
+                    env["CCP_NVIDIA_SMI"] = str(nonexecutable)
+                elif case == "symlink alias":
+                    env["CCP_NVIDIA_SMI"] = str(symlink_alias)
+                elif case == "hardlink alias":
+                    env["CCP_NVML_PROBE"] = str(local_probe)
+                    env["CCP_NVIDIA_SMI"] = str(local_alias)
+                elif case == "distinct symlink":
+                    env["CCP_NVIDIA_SMI"] = str(smi_link)
                 result = subprocess.run([str(binary), "--observe-node-nvidia"], cwd=directory,
                                         env=env, capture_output=True, text=True, timeout=35)
                 assert calls == [("/api/v1/nodes/node", "Bearer " + TOKEN)] * expected_reads, case
                 assert TOKEN not in result.stdout + result.stderr, case
                 assert "control plane listening" not in result.stderr, case
-                if case == "stable":
+                if case in ("stable", "distinct symlink"):
                     assert result.returncode == 0 and not result.stderr
                     report = json.loads(result.stdout)
                     assert report["schema"] == "ccp.node-nvidia-observation.v1"
@@ -122,6 +147,8 @@ def smoke(binary, probe, smi, revision, directory):
                 else:
                     assert result.returncode == 1 and not result.stdout, case
                     assert "Node NVIDIA observation failed" in result.stderr, case
+                    if case in ("missing probe", "directory probe", "nonexecutable SMI", "symlink alias", "hardlink alias"):
+                        assert str(directory) not in result.stderr, case
                 print(f"installed Node NVIDIA case {case}: PASS node_reads={expected_reads}")
         finally:
             source.shutdown()

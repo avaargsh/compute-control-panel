@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -58,8 +59,25 @@ func validateNVIDIAComparisonConfig(probe, smi string, expected []string) error 
 		!filepath.IsAbs(smi) || filepath.Clean(smi) != smi || probe == smi {
 		return errors.New("NVIDIA observation requires distinct clean absolute executable paths")
 	}
-	_, err := expectedGPUUUIDSet(expected)
-	return err
+	if _, err := expectedGPUUUIDSet(expected); err != nil {
+		return err
+	}
+	// Stat follows trusted deployment symlinks (common for vendor tools).
+	// Reject obvious local misconfiguration and two aliases of one file.
+	// This is not an execution-time integrity guarantee: the operator must
+	// protect the executable paths and libraries against replacement.
+	native, err := os.Stat(probe)
+	if err != nil || !native.Mode().IsRegular() || native.Mode().Perm()&0111 == 0 {
+		return errors.New("NVML probe must resolve to a regular executable file")
+	}
+	cli, err := os.Stat(smi)
+	if err != nil || !cli.Mode().IsRegular() || cli.Mode().Perm()&0111 == 0 {
+		return errors.New("NVIDIA SMI must resolve to a regular executable file")
+	}
+	if os.SameFile(native, cli) {
+		return errors.New("NVIDIA observation collectors must resolve to different files")
+	}
+	return nil
 }
 
 func expectedGPUUUIDSet(expected []string) (map[string]bool, error) {

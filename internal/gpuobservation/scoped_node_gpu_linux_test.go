@@ -13,7 +13,7 @@ import (
 
 func TestCollectScopedNodeGPUObservation(t *testing.T) {
 	const uuid = "GPU-aaaaaaaa-0000-1111-2222-bbbbbbbbbbbb"
-	for _, tc := range []string{"stable", "native mismatch", "node revision drift", "pod replaced", "List failure", "foreign claim", "missing UUIDs", "duplicate UUIDs", "invalid UUID", "relative probe", "same collectors"} {
+	for _, tc := range []string{"stable", "native mismatch", "node revision drift", "pod replaced", "List failure", "foreign claim", "missing UUIDs", "duplicate UUIDs", "invalid UUID", "relative probe", "same collectors", "missing probe", "directory probe", "nonexecutable SMI", "symlink alias", "hardlink alias", "distinct symlink"} {
 		t.Run(tc, func(t *testing.T) {
 			dir := t.TempDir()
 			probe, smi := filepath.Join(dir, "nvml"), filepath.Join(dir, "smi")
@@ -88,11 +88,34 @@ func TestCollectScopedNodeGPUObservation(t *testing.T) {
 				cfg.Probe = "nvml"
 			case "same collectors":
 				cfg.SMI = cfg.Probe
+			case "missing probe":
+				cfg.Probe = filepath.Join(dir, "missing-probe")
+			case "directory probe":
+				cfg.Probe = dir
+			case "nonexecutable SMI":
+				if err := os.Chmod(smi, 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "symlink alias", "hardlink alias", "distinct symlink":
+				cfg.SMI = filepath.Join(dir, "alias")
+				var err error
+				switch tc {
+				case "symlink alias":
+					err = os.Symlink(probe, cfg.SMI)
+				case "hardlink alias":
+					err = os.Link(probe, cfg.SMI)
+				case "distinct symlink":
+					err = os.Symlink(smi, cfg.SMI)
+					invalidConfig = false
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
 			default:
 				invalidConfig = false
 			}
 			got, err := CollectScopedNodeGPUObservation(context.Background(), read, reader, cfg)
-			if tc != "stable" {
+			if tc != "stable" && tc != "distinct symlink" {
 				if err == nil || got.NodeName != "" || len(got.Native.NVML.Devices) != 0 || got.References.NodeUID != "" {
 					t.Fatalf("partial or invalid result: %+v %v", got, err)
 				}
