@@ -135,6 +135,12 @@ deny_observation "$uuid" late-fail 8192
 deny_observation "$uuid" normal 8190
 printf '%s\n' 'installed_nvidia_observation=PASS cpu_fixture=true physical_gpu=false signed=false capacity_authority=false mismatch=denied listener=none'
 
+# Test the installed Node-bound mode with the same CPU fixtures and a
+# pinned, disposable TLS Node API; source unit tests alone do not exercise
+# the downloaded binary or its build identity.
+python3 -I scripts/installed-node-nvidia-smoke.py "$bundle/bin/compute-control-panel" \
+  "$run_dir/nvml-fixture" "$run_dir/smi-fixture" "$revision"
+
 # The installed scoped observation CLI must fail before reading credentials
 # or opening a listener if the operator's identity/socket inputs are invalid.
 scoped_binary="$bundle/bin/compute-control-panel"
