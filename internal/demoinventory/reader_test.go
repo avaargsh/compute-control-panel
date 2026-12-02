@@ -23,6 +23,7 @@ func TestDemoReaderUsesSameObservationSnapshotAsKubernetes(t *testing.T) {
 		t.Fatalf("wrong mode or record count: %+v", snapshot)
 	}
 	nodeCount, gpuCount := 0, 0
+	nodesByUID := make(map[string]observation.Record)
 	for _, record := range snapshot.Items {
 		if record.TenantID != "demo-tenant" || record.ProjectID != "demo-project" ||
 			record.Source != "synthetic/demo" || record.SourceRevision != "fixture-v1" ||
@@ -37,11 +38,19 @@ func TestDemoReaderUsesSameObservationSnapshotAsKubernetes(t *testing.T) {
 		switch record.Resource.Kind {
 		case "Node":
 			nodeCount++
+			nodesByUID[record.Resource.UID] = record
 			if record.Resource.UID == "" || record.Quantity != nil {
 				t.Fatalf("unexpected node shape: %+v", record)
 			}
 		case "NodeGPUResource":
 			gpuCount++
+			owner, ok := nodesByUID[record.Resource.NodeUID]
+			if !ok || record.Quantity == nil || record.Resource.Name != owner.Resource.Name+"/"+record.Quantity.ResourceName ||
+				owner.Resource.ClusterID != record.Resource.ClusterID || owner.ProjectID != record.ProjectID ||
+				owner.Resource.ResourceVersion != record.Resource.ResourceVersion || owner.SourceRevision != record.SourceRevision ||
+				!owner.ObservedAt.Equal(record.ObservedAt) || !owner.ExpiresAt.Equal(record.ExpiresAt) {
+				t.Fatalf("demo resource counter does not explicitly identify its same-observation owner: %+v", record)
+			}
 			if record.Resource.UID != "" || record.Quantity == nil ||
 				record.Quantity.ResourceName == "" || record.Quantity.Capacity == "" ||
 				record.Quantity.Allocatable == "" ||

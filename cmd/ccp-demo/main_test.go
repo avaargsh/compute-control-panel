@@ -42,7 +42,7 @@ func TestDemoHTTPProvidesReadOnlySharedObservationSchema(t *testing.T) {
 		if item.Resource.Kind == "NodeGPUResource" {
 			gpuResources++
 			if item.Status != observation.StatusUnknown || item.Quantity == nil ||
-				item.Resource.UID != "" || item.ReasonCode != "NODE_ALLOCATABLE_NOT_FREE_CAPACITY" {
+				item.Resource.UID != "" || item.Resource.NodeUID == "" || item.ReasonCode != "NODE_ALLOCATABLE_NOT_FREE_CAPACITY" {
 				t.Fatalf("GPU resource falsely reported free/verified: %+v", item)
 			}
 		}

@@ -16,7 +16,20 @@ class Element {
   replaceChildren() { this.children = []; }
   setAttribute() {}
   removeAttribute() {}
+  focus() {}
   addEventListener(type, handler) { this[type] = handler; }
+}
+function clickViewButton(element, label) {
+  function findAction(item) {
+    if (item.textContent === label && typeof item.click === "function") return item;
+    for (const child of item.children) {
+      const found = findAction(child);
+      if (found) return found;
+    }
+  }
+  const button = findAction(element);
+  assert.ok(button, "missing action: " + label);
+  button.click();
 }
 function text(element) {
   return [element.textContent, ...element.children.flatMap(text)].filter(value => value !== undefined);
@@ -35,6 +48,8 @@ async function preview(items) {
     if (!ids.has(id)) ids.set(id, new Element());
     return ids.get(id);
   };
+  const dashboardNav = new Element();
+  dashboardNav.dataset = { page: "dashboard" };
   const gpus = new Element();
   gpus.dataset = { page: "gpus" };
   const clusters = new Element();
@@ -49,7 +64,7 @@ async function preview(items) {
     document: {
       getElementById: get,
       createElement: (tag) => new Element(tag),
-      querySelectorAll: () => [clusters, gpus],
+      querySelectorAll: () => [dashboardNav, clusters, gpus],
       addEventListener() {},
     },
     Node: Element,
@@ -66,7 +81,8 @@ async function preview(items) {
   clusters.click();
   const clusterRows = rows(get("view"));
   gpus.click();
-  return { get, selectClusters: () => clusters.click(), selectGPUs: () => gpus.click(),
+  return { get, selectDashboard: () => dashboardNav.click(), selectClusters: () => clusters.click(), selectGPUs: () => gpus.click(),
+    click: (label) => clickViewButton(get("view"), label),
     view: () => text(get("view")), rowTexts: () => rows(get("view")), readCount: () => reads,
     dashboard, dashboardRows, clusterRows, gpus: text(get("view")), gpuRows: rows(get("view")), readSnapshot: vm.runInContext("readObservationSnapshot", context), login: vm.runInContext("liveLogin", context), logout: vm.runInContext("liveLogout", context) };
 }
@@ -308,7 +324,188 @@ test("GPU filters do not change per-resource summaries or search a hidden device
   assert.equal(ui.readCount(), 1);
 });
 
+function linkedQuantity(owner, name = "example.com/gpu", capacity = "4", allocatable = "3") {
+  return {
+    ...quantity(capacity, allocatable, name),
+    source: owner.source,
+    project_id: owner.project_id,
+    source_revision: owner.source_revision,
+    observed_at: owner.observed_at,
+    expires_at: owner.expires_at,
+    resource: {
+      kind: "NodeGPUResource", name: owner.resource.name + "/" + name,
+      cluster_id: owner.resource.cluster_id, node_uid: owner.resource.uid,
+      resource_version: owner.resource.resource_version,
+    },
+  };
+}
+
+test("node detail joins only explicitly owned, same-snapshot GPU resource counters", async () => {
+  const owner = nodeRecord("selected-owner");
+  const linked = linkedQuantity(owner);
+  const reject = (name, extra, resource = {}) => {
+    const record = linkedQuantity(owner, "example.com/" + name, "99", "99");
+    return { ...record, ...extra, resource: { ...record.resource, ...resource } };
+  };
+  const rejected = [
+    reject("wrong-project", { project_id: "foreign-project" }),
+    reject("wrong-cluster", {}, { cluster_id: "foreign-cluster" }),
+    reject("recreated-node", {}, { node_uid: "old-uid" }),
+    reject("missing-owner", {}, { node_uid: undefined, uid: owner.resource.uid }),
+    reject("wrong-name", {}, { name: "other-node/example.com/wrong-name" }),
+    reject("old-version", {}, { resource_version: "41" }),
+    reject("old-source-revision", { source_revision: "fixture-v41" }),
+    reject("old-observation", { observed_at: "2026-11-24T23:59:58Z" }),
+    reject("different-expiry", { expires_at: "2026-11-25T00:00:30Z" }),
+  ];
+  const ui = await preview([owner, nodeRecord("other-owner"), linked,
+    linkedQuantity(owner, "example.com/slice", "8", "6"), ...rejected]);
+  ui.selectClusters();
+  query(ui, "selected-owner");
+  ui.click("worker-a");
+  const detail = ui.view();
+  assert.ok(detail.includes("关联 GPU 资源上报"));
+  assert.ok(detail.includes("example.com/gpu") && detail.includes("example.com/slice"));
+  assert.ok(detail.includes("观察有效") && detail.some(value => value.includes("不代表 GPU 空闲数")));
+  assert.deepEqual(ui.rowTexts().filter(row => row[0]?.startsWith("example.com/")), [
+    ["example.com/gpu", "4", "3", "观察有效"], ["example.com/slice", "8", "6", "观察有效"],
+  ]);
+  assert.ok(!detail.includes("99"), "unrelated counters must not appear");
+  for (const item of rejected) assert.ok(!detail.includes(item.reported_quantity.resource_name));
+  ui.click("关闭详情");
+  assert.ok(!ui.view().includes("example.com/gpu"));
+});
+
+test("missing attribution or revision is not interpreted as zero GPU resources", async () => {
+  const owner = nodeRecord("selected-owner");
+  const noVersion = { ...owner, resource: { ...owner.resource, resource_version: undefined } };
+  const ui = await preview([noVersion, linkedQuantity(noVersion)]);
+  ui.selectClusters();
+  ui.click("worker-a");
+  assert.ok(ui.view().includes("没有符合关联证据的 GPU 上报；不代表节点没有 GPU。"));
+  assert.ok(!ui.view().includes("example.com/gpu"));
+});
+
+test("stale associated counts remain historical, not current capacity", async () => {
+  const owner = { ...nodeRecord("selected-owner"), expires_at: "2026-11-25T00:00:00Z" };
+  const ui = await preview([owner, linkedQuantity(owner)]);
+  ui.selectClusters();
+  ui.click("worker-a");
+  assert.ok(ui.view().includes("example.com/gpu"));
+  assert.ok(ui.view().includes("观察过期"));
+  assert.ok(!ui.view().includes("观察有效"));
+  assert.deepEqual(ui.rowTexts().find(row => row[0] === "example.com/gpu"), ["example.com/gpu", "4", "3", "观察过期"]);
+});
+
+test("GPU reports open a focused evidence view and can navigate both ways to the exact Node", async () => {
+  const owner = { ...nodeRecord("selected-owner"), message: "selected-node-diagnosis" };
+  const unrelated = { ...nodeRecord("other-owner"), project_id: "other-project", message: "wrong-node-diagnosis" };
+  const report = { ...linkedQuantity(owner, "example.com/gpu"), evidence_ref: "gpu-ref-only", message: "gpu-source-message" };
+  const ui = await preview([owner, unrelated, report, linkedQuantity(unrelated, "example.com/other")]);
+  ui.click("example.com/gpu");
+  const detail = ui.view();
+  for (const value of ["GPU 资源上报详情", "gpu-ref-only", "gpu-source-message", "selected-owner",
+    "查看所属节点", "未验证", "Capacity（上报）", "Allocatable（上报）"]) assert.ok(detail.includes(value), value);
+  assert.ok(!detail.includes("节点观测详情"));
+  ui.click("查看所属节点");
+  assert.ok(ui.view().includes("节点观测详情") && ui.view().includes("selected-node-diagnosis"));
+  assert.ok(!ui.view().includes("wrong-node-diagnosis") && !ui.view().includes("example.com/other"));
+  ui.click("example.com/gpu");
+  assert.ok(ui.view().includes("GPU 资源上报详情") && ui.view().includes("gpu-ref-only"));
+  ui.click("关闭 GPU 详情");
+  assert.ok(!ui.view().includes("gpu-ref-only"));
+});
+
+test("GPU detail refuses missing, foreign, mixed-version or ambiguous Node associations", async () => {
+  const owner = nodeRecord("selected-owner");
+  const valid = linkedQuantity(owner);
+  for (const report of [
+    { ...valid, project_id: "foreign-project" },
+    { ...valid, resource: { ...valid.resource, cluster_id: "foreign-cluster" } },
+    { ...valid, resource: { ...valid.resource, node_uid: undefined, uid: "selected-owner" } },
+    { ...valid, resource: { ...valid.resource, node_uid: "recreated-uid" } },
+    { ...valid, resource: { ...valid.resource, name: "another-node/example.com/gpu" } },
+    { ...valid, resource: { ...valid.resource, resource_version: "other-version" } },
+    { ...valid, source_revision: "wrong-source-revision" },
+    { ...valid, expires_at: "2026-11-25T00:00:30Z" },
+  ]) {
+    const ui = await preview([owner, report]);
+    ui.click("example.com/gpu");
+    assert.ok(ui.view().includes("GPU 资源上报详情"));
+    assert.ok(ui.view().includes("没有唯一且同版本的关联节点；不根据名称推断。"));
+    assert.ok(!ui.view().includes("查看所属节点"));
+  }
+  const duplicate = { ...owner, resource: { ...owner.resource, resource_version: "another-revision" } };
+  const ambiguous = await preview([owner, duplicate, valid]);
+  ambiguous.click("example.com/gpu");
+  assert.ok(!ambiguous.view().includes("查看所属节点"));
+  assert.ok(ambiguous.view().includes("没有唯一且同版本的关联节点；不根据名称推断。"));
+});
+
+test("GPU detail marks expired evidence and never claims device readiness", async () => {
+  const owner = { ...nodeRecord("selected-owner", "AVAILABLE"), expires_at: "2026-11-25T00:00:00Z" };
+  const ui = await preview([owner, { ...linkedQuantity(owner), status: "AVAILABLE" }]);
+  ui.click("example.com/gpu");
+  assert.ok(ui.view().includes("GPU 资源上报详情") && ui.view().includes("观察过期"));
+  assert.ok(!ui.view().includes("正常"));
+  ui.click("查看所属节点");
+  assert.ok(ui.view().includes("节点观测详情") && ui.view().includes("观察过期"));
+});
+
+test("details do not reveal a different observation when search removes the selected node", async () => {
+  const ui = await preview([{
+    source: "synthetic/demo", project_id: "demo-project", status: "AVAILABLE",
+    resource: {kind: "Node", name: "demo-node", cluster_id: "demo-cluster", uid: "uid-1"},
+    observed_at: "2026-11-24T23:59:59Z", expires_at: "2026-11-25T00:01:00Z",
+    evidence_ref: "only-ref",
+  }]);
+  ui.selectClusters();
+  ui.click("demo-node");
+  assert.ok(ui.view().includes("only-ref"));
+  query(ui, "nothing-matches");
+  assert.equal(ui.view().includes("only-ref"), false);
+  query(ui, "");
+  assert.equal(ui.view().includes("only-ref"), false);
+});
+
+test("Dashboard attention entry reuses the shared filter and clears focus when filtered out", async () => {
+  const ui = await preview([nodeRecord("ready", "AVAILABLE", ""), nodeRecord("attention")]);
+  ui.selectDashboard();
+  ui.click("查看需关注节点");
+  assert.equal(ui.get("record-status").value, "ATTENTION");
+  assert.equal(ui.get("record-count").textContent, "匹配 1 / 2 · 显示 1–1");
+  ui.click("worker-a");
+  assert.ok(ui.view().includes("节点观测详情"));
+  statusFilter(ui, "AVAILABLE");
+  assert.ok(!ui.view().includes("节点观测详情"));
+  assert.equal(ui.readCount(), 1);
+});
+
+test("GPU and Node cross-links locate the destination page beyond the first 50 records", async () => {
+  const nodes = Array.from({ length: 51 }, (_, i) => {
+    const n = nodeRecord("uid-" + i);
+    return { ...n, resource: { ...n.resource, name: "node-" + i } };
+  });
+  const reports = nodes.map((n, i) => linkedQuantity(n, "example.com/gpu-" + i));
+  const ui = await preview([...nodes, ...reports]);
+  query(ui, "gpu-50");
+  ui.click("example.com/gpu-50");
+  ui.click("查看所属节点");
+  assert.equal(ui.get("record-count").textContent, "匹配 51 / 51 · 显示 51–51");
+  assert.ok(ui.view().includes("节点观测详情") && ui.view().includes("uid-50"));
+  ui.click("example.com/gpu-50");
+  assert.equal(ui.get("record-count").textContent, "匹配 51 / 51 · 显示 51–51");
+  assert.ok(ui.view().includes("GPU 资源上报详情") && ui.view().includes("uid-50"));
+  ui.get("record-prev").click();
+  assert.ok(!ui.view().includes("GPU 资源上报详情"));
+  assert.equal(ui.readCount(), 1);
+});
+
 async function transitions({ observedIn = 0, includeGPU = false } = {}) {
+  let uid = "fixture-uid";
+  let gpuUID = "fixture-uid";
+  let gpuCapacity = "4";
+  let gpuCount = 1;
   let now = Date.parse("2026-11-25T00:00:00Z");
   let result = "success";
   let reads = 0;
@@ -347,16 +544,19 @@ async function transitions({ observedIn = 0, includeGPU = false } = {}) {
           data_mode: "demo",
           generated_at: new Date(now).toISOString(),
           items: [{
-            source: "synthetic/demo",
+            source: "synthetic/demo", source_revision: "fixture-v1",
+            project_id: "demo-project",
             status: "AVAILABLE",
             observed_at: new Date(now + observedIn).toISOString(),
             expires_at: new Date(now + 1000).toISOString(),
-            resource: { kind: "Node", name: "fixture-node" },
-          }, ...(includeGPU ? [{
-            ...quantity("4", "3"),
-            observed_at: new Date(now).toISOString(),
+            resource: { kind: "Node", name: "fixture-node", cluster_id: "cluster-a", uid, resource_version: "fixture-v1" },
+          }, ...(includeGPU ? Array.from({length: gpuCount}, () => ({
+            ...quantity(gpuCapacity, "3"),
+            project_id: "demo-project", source_revision: "fixture-v1",
+            resource: {kind: "NodeGPUResource", name: "fixture-node/example.com/gpu", cluster_id: "cluster-a", node_uid: gpuUID, resource_version: "fixture-v1"},
+            observed_at: new Date(now + observedIn).toISOString(),
             expires_at: new Date(now + 1000).toISOString(),
-          }] : [])],
+          })) : [])],
         }),
       };
     },
@@ -370,6 +570,11 @@ async function transitions({ observedIn = 0, includeGPU = false } = {}) {
     get,
     view: () => text(get("view")),
     showGPUs: () => gpus.click(),
+    click: (label) => clickViewButton(get("view"), label),
+    replaceUID: (value) => { uid = value; },
+    replaceGPUOwner: (value) => { gpuUID = value; },
+    replaceGPUCapacity: (value) => { gpuCapacity = value; },
+    replaceGPUCount: (value) => { gpuCount = value; },
     readCount: () => reads,
     timers: () => timers.size,
     advance: (ms, run = true) => {
@@ -426,6 +631,83 @@ test("GPU summary expires automatically without a new request", async () => {
   ui.advance(1);
   assert.equal(metric(ui.view(), "Node 上报 Capacity"), "观察过期");
   assert.equal(ui.readCount(), 1);
+});
+
+test("open node details reflect expiry and disappear on a failed refresh", async () => {
+  const ui = await transitions({ includeGPU: true });
+  ui.click("fixture-node");
+  assert.ok(ui.view().includes("fixture-uid"));
+  assert.ok(ui.view().includes("example.com/gpu") && ui.view().includes("观察有效"));
+  ui.advance(1000);
+  assert.ok(ui.view().includes("fixture-uid"));
+  assert.ok(ui.view().includes("观察过期"));
+  assert.ok(ui.view().includes("example.com/gpu"));
+  assert.ok(!ui.view().includes("观察有效"));
+  await ui.refresh("failure");
+  assert.equal(ui.view().includes("fixture-uid"), false);
+  assert.ok(!ui.view().includes("example.com/gpu"));
+  await ui.refresh("success");
+  assert.equal(ui.view().includes("节点观测详情"), false);
+});
+
+test("GPU detail updates the uniquely identified counter, clears on owner change or failure", async () => {
+  const ui = await transitions({ includeGPU: true });
+  ui.showGPUs();
+  ui.click("example.com/gpu");
+  assert.ok(ui.view().includes("GPU 资源上报详情"));
+  ui.advance(1000);
+  assert.ok(ui.view().includes("GPU 资源上报详情") && ui.view().includes("观察过期"));
+  assert.equal(ui.readCount(), 1);
+  ui.replaceGPUCapacity("9");
+  await ui.refresh("success");
+  assert.ok(ui.view().includes("GPU 资源上报详情"));
+  assert.ok(ui.view().includes("9") && !ui.view().includes("观察过期"));
+  ui.replaceGPUOwner("replacement-uid");
+  ui.replaceUID("replacement-uid");
+  await ui.refresh("success");
+  assert.ok(!ui.view().includes("GPU 资源上报详情"));
+  ui.click("example.com/gpu");
+  assert.ok(ui.view().includes("查看所属节点") && ui.view().includes("replacement-uid"));
+  await ui.refresh("failure");
+  assert.ok(!ui.view().includes("GPU 资源上报详情") && !ui.view().includes("replacement-uid"));
+  await ui.refresh("success");
+  assert.ok(!ui.view().includes("GPU 资源上报详情"));
+});
+
+test("GPU detail does not carry ambiguous or missing ownership into later snapshots", async () => {
+  const ui = await transitions({ includeGPU: true });
+  ui.showGPUs();
+  ui.click("example.com/gpu");
+  ui.replaceGPUCount(2);
+  await ui.refresh("success");
+  assert.ok(!ui.view().includes("GPU 资源上报详情"));
+  ui.click("example.com/gpu");
+  assert.ok(ui.view().includes("GPU 资源上报详情"));
+  ui.replaceGPUCount(1);
+  await ui.refresh("success");
+  assert.ok(!ui.view().includes("GPU 资源上报详情"));
+  ui.replaceGPUOwner(undefined);
+  await ui.refresh("success");
+  ui.click("example.com/gpu");
+  assert.ok(ui.view().includes("GPU 资源上报详情"));
+  assert.ok(!ui.view().includes("查看所属节点"));
+  await ui.refresh("success");
+  assert.ok(!ui.view().includes("GPU 资源上报详情"));
+});
+
+test("a refresh cannot retarget an open detail to a recreated Node with the same name", async () => {
+  const ui = await transitions({ includeGPU: true });
+  ui.click("fixture-node");
+  assert.ok(ui.view().includes("fixture-uid"));
+  ui.replaceUID("new-uid");
+  await ui.refresh("success");
+  assert.ok(ui.view().includes("fixture-node"));
+  assert.equal(ui.view().includes("节点观测详情"), false);
+  assert.equal(ui.view().includes("fixture-uid"), false);
+  ui.click("fixture-node");
+  assert.ok(ui.view().includes("节点观测详情"));
+  assert.ok(ui.view().includes("new-uid"));
+  assert.ok(!ui.view().includes("example.com/gpu"), "old UID resource counters must not follow recreated Node");
 });
 
 test("a future observation stays unknown until its start time", async () => {
@@ -540,11 +822,14 @@ async function liveLifecycle(load) {
   const win = new Element();
   const session = { authenticated: true, project_id: "project-a", csrf_token: "fixture-session" };
   const record = (name) => ({
-    data_mode: "live", generated_at: new Date().toISOString(), items: [{
-      source: "kubernetes/core/v1/node.status", project_id: "project-a", status: "AVAILABLE",
-      observed_at: new Date(Date.now()-1000).toISOString(), expires_at: new Date(Date.now()+60000).toISOString(),
-      resource: { kind: "Node", name, cluster_id: "cluster-a" },
-    }],
+    data_mode: "live", generated_at: new Date().toISOString(), items: (() => {
+      const owner = {
+        source: "kubernetes/core/v1/node.status", project_id: "project-a", status: "AVAILABLE", source_revision: "42",
+        observed_at: new Date(Date.now()-1000).toISOString(), expires_at: new Date(Date.now()+60000).toISOString(),
+        resource: { kind: "Node", name, cluster_id: "cluster-a", uid: "uid-" + name, resource_version: "42" },
+      };
+      return [owner, linkedQuantity(owner, "example.com/gpu")];
+    })(),
   });
   let resolveRead, reads = 0, authenticated = true, failLogout = false, interval;
   const gate = new Promise(resolve => { resolveRead = resolve; });
@@ -572,6 +857,7 @@ async function liveLifecycle(load) {
   return { get, doc, win, selectClusters: () => clusters.click(), reads: () => reads, resolveRead, tick: () => interval(),
     failLogout: () => { failLogout = true; },
     view: () => text(get("view")),
+    click: (label) => clickViewButton(get("view"), label),
     hide: () => { doc.visibilityState = "hidden"; doc.visibilitychange(); },
     show: () => { doc.visibilityState = "visible"; doc.visibilitychange(); } };
 }
@@ -625,4 +911,25 @@ test("Live filter stays during a normal refresh, but logout and hidden-page tran
   assert.equal(ui.get("record-filter").hidden, true);
   assert.equal(ui.get("record-query").value, "");
   assert.equal(ui.view().includes("current-node"), false);
+});
+
+test("Live GPU explorer refreshes same-owner evidence and invalidates replacement and logout", async () => {
+  const ui = await liveLifecycle(ctx => vm.runInNewContext(app, ctx, { filename: "app.js" }));
+  ui.click("current-node");
+  ui.click("example.com/gpu");
+  assert.ok(ui.view().includes("GPU 资源上报详情") && ui.view().includes("查看所属节点"));
+  const pending = ui.get("refresh").click();
+  for (let i = 0; i < 32 && ui.reads() < 2; i++) await Promise.resolve();
+  assert.equal(ui.reads(), 2);
+  assert.ok(!ui.view().includes("GPU 资源上报详情") && !ui.view().includes("uid-current-node"));
+  ui.resolveRead();
+  await pending;
+  assert.ok(!ui.view().includes("GPU 资源上报详情"));
+  assert.ok(ui.view().includes("uid-invalidated-node"));
+  await ui.get("refresh").click();
+  ui.click("example.com/gpu");
+  await ui.get("refresh").click();
+  assert.ok(ui.view().includes("GPU 资源上报详情") && ui.view().includes("uid-current-node"));
+  await ui.get("logout").click();
+  assert.ok(!ui.view().includes("GPU 资源上报详情") && !ui.view().includes("uid-current-node"));
 });

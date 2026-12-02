@@ -4,7 +4,7 @@
 // console will reuse the same observation wire contract, not this demo server.
 const $ = (id) => document.getElementById(id);
 const liveMode = document.body?.dataset?.mode === "live";
-const state = { page: "dashboard", items: [], generatedAt: "", loaded: false, failed: false };
+const state = { page: "dashboard", selectedNode: null, selectedGPUReport: null, selectedGPUKey: null, items: [], generatedAt: "", loaded: false, failed: false };
 let freshnessTimer = null;
 const recordPageSize = 50;
 // Only local presentation choices. Never send filters to the API or persist
@@ -325,9 +325,249 @@ function changeRecordFilter(update) {
   renderTimed();
 }
 
+// A name alone is not a Node identity: require the scoped cluster and UID.
+function nodeIdentity(item) {
+  const parts = [item.project_id, item.resource?.cluster_id, item.resource?.name, item.resource?.uid];
+  return parts.every(value => typeof value === "string" && value.trim() !== "") ? JSON.stringify(parts) : null;
+}
+
+function resetDetails() {
+  state.selectedNode = null;
+  state.selectedGPUReport = null;
+  state.selectedGPUKey = null;
+}
+
+function openNode(item) {
+  const identity = nodeIdentity(item);
+  const nodes = clusterItems();
+  if (!identity || !nodes.includes(item) || nodes.filter(owner => nodeIdentity(owner) === identity).length !== 1) return;
+  if (state.page !== "clusters") {
+    recordFilters.clusters = newRecordFilter();
+    recordFilters.clusters.page = Math.floor(nodes.indexOf(item) / recordPageSize);
+  }
+  resetDetails();
+  state.page = "clusters";
+  state.selectedNode = identity;
+  renderTimed();
+  $("node-detail-close")?.focus();
+}
+
+function nodeName(item) {
+  const name = item.resource?.name ?? "未知节点";
+  const identity = nodeIdentity(item);
+  if (!identity || clusterItems().filter(owner => nodeIdentity(owner) === identity).length !== 1) {
+    const label = node("strong", "name", name);
+    label.setAttribute("title", "节点身份缺失或不唯一，无法定位详情");
+    return label;
+  }
+  const button = node("button", "node-detail-link", name);
+  button.type = "button";
+  button.setAttribute("aria-label", "查看节点 " + name + "（" + item.resource.cluster_id + "）详情");
+  button.addEventListener("click", () => openNode(item));
+  return button;
+}
+
+// Node and counters in both inventory adapters share an explicit owner,
+// resourceVersion and collection interval. Refuse name-only or mixed-version
+// joins; an empty result is not evidence of a GPU-free Node.
+function matchesGPUReport(owner, item) {
+  const resource = owner.resource;
+  const scope = [
+    owner.project_id, resource.cluster_id, resource.name, resource.uid,
+    resource.resource_version, owner.source, owner.source_revision,
+  ];
+  if (!scope.every(value => typeof value === "string" && value.trim()) ||
+      !Number.isFinite(Date.parse(owner.observed_at)) ||
+      !(Date.parse(owner.expires_at) > Date.parse(owner.observed_at))) return false;
+  const name = reportedResourceName(item);
+  return name !== null &&
+    item.project_id === owner.project_id &&
+    item.resource.cluster_id === resource.cluster_id &&
+    item.resource.node_uid === resource.uid &&
+    item.resource.name === resource.name + "/" + name &&
+    item.resource.resource_version === resource.resource_version &&
+    item.source === owner.source && item.source_revision === owner.source_revision &&
+    item.observed_at === owner.observed_at && item.expires_at === owner.expires_at;
+}
+
+function associatedGPUReports(owner) {
+  return gpuItems().filter(item => matchesGPUReport(owner, item));
+}
+
+function associatedNode(report) {
+  const nodes = clusterItems();
+  const matches = nodes.filter(owner => matchesGPUReport(owner, report));
+  if (matches.length !== 1) return null;
+  const identity = nodeIdentity(matches[0]);
+  // The Node explorer also requires a unique Node object identity.
+  return identity && nodes.filter(owner => nodeIdentity(owner) === identity).length === 1 ? matches[0] : null;
+}
+
+// This is the identity of a Node-reported counter, never a device identity.
+// A row with incomplete or ambiguous ownership is inspectable in its original
+// snapshot but cannot be automatically carried into a new snapshot.
+function gpuReportKey(item) {
+  if (!item || item.resource?.kind !== "NodeGPUResource") return null;
+  const parts = [item.project_id, item.resource.cluster_id, item.resource.node_uid,
+    item.resource.name, reportedResourceName(item), item.source];
+  return parts.every(value => typeof value === "string" && value.trim()) ? JSON.stringify(parts) : null;
+}
+
+function uniqueGPUReport(key, items) {
+  if (!key) return null;
+  const matching = items.filter(item => gpuReportKey(item) === key);
+  return matching.length === 1 ? matching[0] : null;
+}
+
+function replaceObservationItems(items) {
+  state.items = items;
+  state.selectedGPUReport = uniqueGPUReport(state.selectedGPUKey, items);
+  if (!state.selectedGPUReport) state.selectedGPUKey = null;
+}
+
+function gpuReportButtonID(item) {
+  return "gpu-report-" + state.items.indexOf(item);
+}
+
+function openGPUReport(item) {
+  if (!state.items.includes(item)) return;
+  if (state.page !== "gpus") {
+    recordFilters.gpus = newRecordFilter();
+    recordFilters.gpus.page = Math.floor(gpuItems().indexOf(item) / recordPageSize);
+  }
+  resetDetails();
+  state.page = "gpus";
+  state.selectedGPUReport = item;
+  const key = gpuReportKey(item);
+  state.selectedGPUKey = uniqueGPUReport(key, state.items) === item ? key : null;
+  renderTimed();
+  $("gpu-detail-close")?.focus();
+}
+
+function gpuReportName(item) {
+  const name = reportedResourceName(item) ?? "资源名缺失或无效";
+  const button = node("button", "node-detail-link", name);
+  button.type = "button";
+  button.id = gpuReportButtonID(item);
+  button.setAttribute("aria-label", "查看 GPU 上报 " + (item.resource.name ?? name) +
+    "（" + (item.resource.cluster_id ?? "集群未上报") + "）详情");
+  button.addEventListener("click", () => openGPUReport(item));
+  return button;
+}
+
+function renderGPUDetail(item) {
+  const detail = node("section", "panel gpu-detail");
+  detail.setAttribute("aria-label", "GPU 资源上报详情");
+  const header = node("div", "panel-head");
+  header.append(node("h2", "", "GPU 资源上报详情"));
+  const close = node("button", "filter-button", "关闭 GPU 详情");
+  close.type = "button";
+  close.id = "gpu-detail-close";
+  close.addEventListener("click", () => {
+    const trigger = gpuReportButtonID(item);
+    state.selectedGPUReport = null;
+    state.selectedGPUKey = null;
+    renderTimed();
+    $(trigger)?.focus();
+  });
+  header.append(close);
+  detail.append(header);
+
+  const fields = node("div", "detail-grid");
+  const primary = node("div", "evidence-stack");
+  primary.append(evidenceField("扩展资源名", reportedResourceName(item) ?? "未上报或无效"));
+  primary.append(evidenceField("上报记录名称", item.resource.name));
+  primary.append(evidenceField("Capacity（上报）", reportedQuantity(item, "capacity") ?? "未上报或无效"));
+  primary.append(evidenceField("Allocatable（上报）", reportedQuantity(item, "allocatable") ?? "未上报或无效"));
+  primary.append(node("div", "evidence-label", "资源观察状态（非物理设备状态）"));
+  primary.append(pill(item));
+  fields.append(primary);
+  fields.append(identityEvidence(item));
+  fields.append(observationWindow(item));
+  const diagnostics = diagnosticCell(item);
+  diagnostics.append(evidenceField("诊断说明（来源）", item.message));
+  diagnostics.append(evidenceField("证据引用（如有）", item.evidence_ref));
+  fields.append(diagnostics);
+  detail.append(fields);
+
+  const owner = associatedNode(item);
+  const relation = node("div", "gpu-detail-relation");
+  if (owner) {
+    relation.append(node("span", "", "已匹配同一项目、集群、Node UID、版本与观察窗口。"));
+    const action = node("button", "filter-button", "查看所属节点");
+    action.type = "button";
+    action.id = "gpu-owner-link";
+    action.addEventListener("click", () => {
+      if (state.items.includes(item) && associatedNode(item) === owner) openNode(owner);
+    });
+    relation.append(action);
+  } else {
+    relation.append(node("span", "", "没有唯一且同版本的关联节点；不根据名称推断。"));
+  }
+  detail.append(relation);
+  detail.append(note("只展示 Node 上报数量与来源证据，不代表空闲 GPU 或物理设备状态。过期记录仅供追溯，证据引用未独立验证。"));
+  return detail;
+}
+
+function renderAssociatedGPUReports(owner) {
+  const items = associatedGPUReports(owner);
+  const now = Date.now();
+  const ownerFreshness = observationFreshness(owner, now);
+  const rows = items.map(item => {
+    const freshness = observationFreshness(item, now);
+    const label = ownerFreshness === "STALE" || freshness === "STALE" ? "观察过期" :
+      ownerFreshness === "CURRENT" && freshness === "CURRENT" ? "观察有效" : "时间未验证";
+    return [
+      gpuReportName(item),
+      node("span", "mono", reportedQuantity(item, "capacity") ?? "—"),
+      node("span", "mono", reportedQuantity(item, "allocatable") ?? "—"),
+      label,
+    ];
+  });
+  const result = panel("关联 GPU 资源上报", "同一 Node、版本与观察窗口 · 不代表 GPU 空闲数",
+    ["扩展资源名", "Capacity（上报）", "Allocatable（上报）", "观察新鲜度"], rows,
+    "没有符合关联证据的 GPU 上报；不代表节点没有 GPU。");
+  result.classList.add("associated-reports");
+  return result;
+}
+
+function renderNodeDetail(item) {
+  const detail = node("section", "panel node-detail");
+  detail.setAttribute("aria-label", "节点观测详情");
+  const header = node("div", "panel-head");
+  header.append(node("h2", "", "节点观测详情"));
+  const close = node("button", "filter-button", "关闭详情");
+  close.type = "button";
+  close.id = "node-detail-close";
+  close.addEventListener("click", () => {
+    state.selectedNode = null;
+    renderTimed();
+    $("record-query")?.focus();
+  });
+  header.append(close);
+  detail.append(header);
+  const fields = node("div", "detail-grid");
+  const primary = node("div", "evidence-stack");
+  primary.append(evidenceField("节点名称", item.resource.name));
+  primary.append(evidenceField("集群", item.resource.cluster_id));
+  primary.append(node("div", "evidence-label", "当前观察状态"));
+  primary.append(pill(item));
+  fields.append(primary);
+  fields.append(identityEvidence(item));
+  fields.append(observationWindow(item));
+  const diagnostics = diagnosticCell(item);
+  diagnostics.append(evidenceField("诊断说明（来源）", item.message));
+  diagnostics.append(evidenceField("证据引用（如有）", item.evidence_ref));
+  fields.append(diagnostics);
+  detail.append(fields);
+  detail.append(renderAssociatedGPUReports(item));
+  detail.append(note("仅关联同一项目、集群、Node UID、版本及观察窗口的资源上报；过期数值仅供追溯。证据引用未独立验证，不代表物理 GPU 身份或可用容量。"));
+  return detail;
+}
+
 function nodeRows(items) {
   return items.map((item) => [
-    node("strong", "name", item.resource?.name ?? "未知节点"),
+    nodeName(item),
     node("span", "mono", item.resource?.cluster_id ?? "—"),
     identityEvidence(item),
     pill(item),
@@ -347,6 +587,25 @@ function renderDashboard(root) {
   cards.append(metric("GPU 资源上报容量", aggregateReported(groups, "capacity", now),
     "来自 Node.status.capacity · 不同资源名不相加；详情见 GPUs"));
   root.append(cards);
+  if (nodes.length > 0) {
+    const attention = node("section", "attention-summary");
+    attention.setAttribute("aria-label", "节点关注概览");
+    const message = node("div");
+    message.append(node("strong", "", nodes.filter(item => effectiveStatus(item) !== "AVAILABLE").length + " 个节点需要关注"));
+    message.append(node("p", "", "包括需关注、不可用、未验证及观察过期的节点。"));
+    const action = node("button", "attention-action", "查看需关注节点");
+    action.type = "button";
+    action.addEventListener("click", () => {
+      resetDetails();
+      state.page = "clusters";
+      recordFilters.clusters = { ...newRecordFilter(), status: "ATTENTION" };
+      renderTimed();
+      $("record-status").focus();
+    });
+    attention.append(message);
+    attention.append(action);
+    root.append(attention);
+  }
   renderReportedGroups(root, groups, now);
   const source = liveMode ? "观察来源：Kubernetes Node.status" : "观察来源：synthetic/demo";
   const preview = nodes.length > recordPageSize ? " · 显示前 " + recordPageSize + " / " + nodes.length + " 条，完整明细见 Clusters" : "";
@@ -364,6 +623,11 @@ function renderClusters(root) {
     "包含 DEGRADED、UNKNOWN 与 STALE"));
   root.append(cards);
   const page = recordPage(nodes);
+  if (state.selectedNode !== null) {
+    const matching = nodes.filter(item => nodeIdentity(item) === state.selectedNode);
+    if (matching.length === 1 && page.items.includes(matching[0])) root.append(renderNodeDetail(matching[0]));
+    else state.selectedNode = null;
+  }
   root.append(panel("集群节点", "只读 · 筛选仅影响明细", ["节点", "集群", "身份与来源", "状态", "诊断", "观察窗口"], nodeRows(page.items), page.emptyText));
   root.append(note("源数据缺失、过期或状态不明确时，界面会展示 UNKNOWN/STALE；不将未知状态默认渲染为正常。"));
 }
@@ -379,8 +643,14 @@ function renderGPUs(root) {
   root.append(cards);
   renderReportedGroups(root, groups, now);
   const page = recordPage(items);
+  if (state.selectedGPUReport && page.items.includes(state.selectedGPUReport)) {
+    root.append(renderGPUDetail(state.selectedGPUReport));
+  } else {
+    state.selectedGPUReport = null;
+    state.selectedGPUKey = null;
+  }
   const rows = page.items.map((item) => [
-    node("strong", "name", reportedResourceName(item) ?? "资源名缺失或无效"),
+    gpuReportName(item),
     node("span", "mono", item.resource?.name?.split("/")[0] ?? "—"),
     identityEvidence(item),
     node("span", "mono", reportedQuantity(item, "capacity") ?? "—"),
@@ -423,7 +693,9 @@ function renderTimed() {
   if (freshnessTimer !== null) clearTimeout(freshnessTimer);
   freshnessTimer = null;
   const startedAt = Date.now();
+  const activeID = document.activeElement?.id;
   render();
+  if (["node-detail-close", "gpu-detail-close", "gpu-owner-link"].includes(activeID)) $(activeID)?.focus();
   if (!state.loaded || state.failed) return;
   let next = Infinity;
   for (const item of state.items) {
@@ -517,7 +789,8 @@ let liveEpoch = 0;
 let liveRefreshPending = false;
 
 function clearLive(message, failed = true) {
-  if (failed) resetRecordFilters();
+  if (failed) { resetRecordFilters(); resetDetails(); }
+  state.selectedGPUReport = null;
   state.items = [];
   state.generatedAt = "";
   state.loaded = failed;
@@ -539,7 +812,7 @@ async function runLiveAction(action) {
   if (liveBusy) return;
   liveBusy = true;
   const epoch = ++liveEpoch;
-  if (action !== "refresh") resetRecordFilters();
+  if (action !== "refresh") { resetRecordFilters(); resetDetails(); }
   // A loading state must not render even empty success metrics.
   clearLive("正在验证 Live 会话…", false);
   liveControls();
@@ -558,7 +831,7 @@ async function runLiveAction(action) {
     }
     const payload = await readObservationSnapshot("live");
     if (epoch !== liveEpoch || document.visibilityState === "hidden") return;
-    state.items = payload.items;
+    replaceObservationItems(payload.items);
     state.generatedAt = payload.generated_at;
     state.loaded = true;
     state.failed = false;
@@ -612,7 +885,7 @@ async function refresh() {
   $("connection").classList.remove("error");
   try {
     const payload = await readObservationSnapshot("demo");
-    state.items = payload.items;
+    replaceObservationItems(payload.items);
     state.generatedAt = payload.generated_at;
     state.loaded = true;
     state.failed = false;
@@ -622,6 +895,7 @@ async function refresh() {
   } catch {
     // Do not retain a green view after an error or silently reuse stale data.
     resetRecordFilters();
+    resetDetails();
     state.items = [];
     state.loaded = true;
     state.failed = true;
@@ -639,6 +913,7 @@ document.querySelectorAll("[data-page]").forEach((button) => {
   button.addEventListener("click", () => {
     const target = button.dataset.page;
     if (!Object.hasOwn(pages, target)) return;
+    resetDetails();
     state.page = target;
     renderTimed();
   });

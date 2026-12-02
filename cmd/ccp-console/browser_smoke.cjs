@@ -155,9 +155,32 @@ async function main() {
     await evaluate(byID("record-reset") + ".click()");
     assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 3 / 3 · 显示 1–3");
     assert.equal((await evidence("#view .panel:last-of-type tbody tr")).length, 3);
+    await evaluate('Array.from(document.querySelectorAll("#view .node-detail-link")).find(b => b.textContent === "nvidia.com/gpu").click()');
+    assert.equal(await evaluate("document.activeElement.id"), "gpu-detail-close");
+    const gpuDetail = await evaluate('document.querySelector(".gpu-detail").textContent');
+    assert.ok(gpuDetail.includes("uid-live") && gpuDetail.includes("GPU 资源上报详情") && gpuDetail.includes("非物理设备状态"));
+    await evaluate(byID("gpu-owner-link") + ".click()");
+    assert.equal(await evaluate(byID("page-title") + ".textContent"), "集群与节点");
+    assert.equal(await evaluate("document.activeElement.id"), "node-detail-close");
+    const associated = await evaluate('Array.from(document.querySelectorAll(".associated-reports tbody tr"), row => Array.from(row.cells, cell => cell.textContent))');
+    assert.deepEqual(associated.sort((a,b) => a[0].localeCompare(b[0])), [
+      ["huawei.com/Ascend910", "2", "1", "观察有效"],
+      ["nvidia.com/gpu", "4", "3", "观察有效"],
+      ["nvidia.com/mig-1g.10gb", "8", "6", "观察有效"],
+    ]);
+    await evaluate('Array.from(document.querySelectorAll(".associated-reports .node-detail-link")).find(b => b.textContent === "nvidia.com/mig-1g.10gb").click()');
+    assert.equal(await evaluate("document.activeElement.id"), "gpu-detail-close");
+    assert.equal(await evaluate(byID("page-title") + ".textContent"), "GPU 资源上报");
+    assert.ok((await evaluate('document.querySelector(".gpu-detail").textContent')).includes("nvidia.com/mig-1g.10gb"));
+    await evaluate(byID("gpu-detail-close") + ".click()");
+    assert.ok((await evaluate("document.activeElement.id")).startsWith("gpu-report-"));
+    assert.equal(await evaluate('document.querySelector(".gpu-detail") === null'), true);
     await evaluate(byID("record-query") + '.value="uid-live";' + byID("record-query") + '.dispatchEvent(new Event("input", {bubbles:true}))');
+    await evaluate('document.querySelector("#view .node-detail-link").click()');
+    assert.ok((await view()).includes("GPU 资源上报详情"));
     await evaluate(byID("refresh") + ".click()");
     await until(async () => (await connection())?.includes("Live 会话或数据读取失败"), "upstream denial");
+    assert.ok(!(await view()).includes("GPU 资源上报详情"), "failed read must close GPU detail");
     assert.ok(!(await view()).includes("nvidia.com/gpu"), "old resource retained");
     assert.ok(!(await view()).includes("browser-live-node"), "old node retained");
     assert.ok(!(await view()).includes("uid-live"), "old node identity retained");
