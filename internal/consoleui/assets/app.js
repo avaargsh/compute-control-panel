@@ -443,6 +443,25 @@ function replaceObservationItems(items) {
   state.items = items;
   state.selectedGPUReport = uniqueGPUReport(state.selectedGPUKey, items);
   if (!state.selectedGPUReport) state.selectedGPUKey = null;
+
+  // New verified snapshots can change record order or insert earlier rows.
+  // Follow the selected identity within the current filter, not its old page.
+  // Only do this on snapshot replacement, never on explicit page navigation.
+  let records, selected;
+  if (state.page === "clusters" && state.selectedNode !== null) {
+    records = clusterItems();
+    const matching = records.filter(item => nodeIdentity(item) === state.selectedNode);
+    selected = matching.length === 1 ? matching[0] : null;
+  } else if (state.page === "gpus" && state.selectedGPUReport) {
+    records = gpuItems();
+    selected = state.selectedGPUReport;
+  } else {
+    return;
+  }
+  const filter = activeRecordFilter();
+  const index = selected ? records.filter(item => recordMatches(item, filter)).indexOf(selected) : -1;
+  if (index < 0) resetDetails();
+  else filter.page = Math.floor(index / recordPageSize);
 }
 
 function gpuReportButtonID(item) {

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/pem"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -38,12 +39,23 @@ func TestLiveConsoleChromium(t *testing.T) {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		if calls.Add(1) > 1 {
+		call := calls.Add(1)
+		if call > 2 {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"metadata":{"resourceVersion":"42"},"items":[{"metadata":{"name":"browser-live-node","uid":"uid-live","resourceVersion":"42"},"status":{"conditions":[{"type":"Ready","status":"True"}],"capacity":{"nvidia.com/gpu":"4","nvidia.com/mig-1g.10gb":"8","huawei.com/Ascend910":"2"},"allocatable":{"nvidia.com/gpu":"3","nvidia.com/mig-1g.10gb":"6","huawei.com/Ascend910":"1"}}}]}`))
+		liveNode := `{"metadata":{"name":"browser-live-node","uid":"uid-live","resourceVersion":"42"},"status":{"conditions":[{"type":"Ready","status":"True"}],"capacity":{"nvidia.com/gpu":"4","nvidia.com/mig-1g.10gb":"8","huawei.com/Ascend910":"2"},"allocatable":{"nvidia.com/gpu":"3","nvidia.com/mig-1g.10gb":"6","huawei.com/Ascend910":"1"}}}`
+		nodes := []string{liveNode}
+		if call == 2 {
+			// Insert 50 earlier records; the original GPU moves to page two.
+			nodes = make([]string, 0, 51)
+			for i := 0; i < 50; i++ {
+				nodes = append(nodes, fmt.Sprintf(`{"metadata":{"name":"aaa-fixture-%02d","uid":"uid-fixture-%02d","resourceVersion":"43"},"status":{"conditions":[{"type":"Ready","status":"True"}],"capacity":{"nvidia.com/gpu":"1"},"allocatable":{"nvidia.com/gpu":"1"}}}`, i, i))
+			}
+			nodes = append(nodes, strings.ReplaceAll(liveNode, `"42"`, `"43"`))
+		}
+		_, _ = fmt.Fprintf(w, `{"metadata":{"resourceVersion":"%d"},"items":[%s]}`, 41+call, strings.Join(nodes, ","))
 	}))
 	defer source.Close()
 	dir := t.TempDir()
@@ -96,7 +108,7 @@ func TestLiveConsoleChromium(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Chromium UI test failed: %v\n%s", err, output)
 	}
-	if !strings.Contains(string(output), "live_console_chromium=PASS upstream=fixture physical_gpu=false") || calls.Load() < 2 {
+	if !strings.Contains(string(output), "live_console_chromium=PASS upstream=fixture physical_gpu=false") || calls.Load() < 3 {
 		t.Fatalf("missing browser or source acceptance evidence: calls=%d output=%s", calls.Load(), output)
 	}
 	t.Log("live_console_chromium=PASS upstream=fixture physical_gpu=false")

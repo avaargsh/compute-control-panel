@@ -86,6 +86,7 @@ async function preview(items) {
   gpus.click();
   return { get, selectDashboard: () => dashboardNav.click(), selectClusters: () => clusters.click(), selectGPUs: () => gpus.click(),
     click: (label) => clickViewButton(get("view"), label),
+    replaceItems: async (next) => { items = next; await get("refresh").click(); },
     view: () => text(get("view")), rowTexts: () => rows(get("view")), readCount: () => reads,
     dashboard, dashboardRows, clusterRows, gpus: text(get("view")), gpuRows: rows(get("view")), readSnapshot: vm.runInContext("readObservationSnapshot", context), login: vm.runInContext("liveLogin", context), logout: vm.runInContext("liveLogout", context) };
 }
@@ -504,6 +505,73 @@ test("GPU and Node cross-links locate the destination page beyond the first 50 r
   assert.equal(ui.readCount(), 1);
 });
 
+function pagedInventory() {
+  const nodes = Array.from({ length: 51 }, (_, i) => {
+    const n = nodeRecord("uid-" + i);
+    return { ...n, resource: { ...n.resource, name: "worker-" + i } };
+  });
+  return [...nodes, ...nodes.map((n, i) => linkedQuantity(n, "example.com/gpu", String(i + 1)))];
+}
+
+test("a refreshed Node stays open on its new page without discarding the current filters", async () => {
+  const items = pagedInventory();
+  const ui = await preview(items);
+  ui.selectClusters();
+  query(ui, "worker-");
+  statusFilter(ui, "DEGRADED");
+  ui.click("worker-0");
+  assert.ok(ui.view().includes("节点观测详情"));
+  const updated = items.map(item => item.resource.uid === "uid-0"
+    ? {...item, message: "fresh operator evidence"} : item).reverse();
+  await ui.replaceItems(updated);
+  assert.equal(ui.get("record-count").textContent, "匹配 51 / 51 · 显示 51–51");
+  assert.equal(ui.get("record-query").value, "worker-");
+  assert.equal(ui.get("record-status").value, "DEGRADED");
+  assert.ok(ui.view().includes("节点观测详情") && ui.view().includes("fresh operator evidence"));
+  assert.equal(ui.readCount(), 2);
+  ui.get("record-prev").click();
+  assert.ok(!ui.view().includes("节点观测详情"));
+  ui.get("record-next").click();
+  assert.ok(!ui.view().includes("节点观测详情"), "paging back must not reopen a closed detail");
+});
+
+test("a refreshed GPU report follows only its unique owning identity, not a row position", async () => {
+  const items = pagedInventory();
+  const ui = await preview(items);
+  query(ui, "example.com/gpu");
+  statusFilter(ui, "UNKNOWN");
+  ui.click("example.com/gpu"); // first report belongs to uid-0
+  assert.ok(ui.view().includes("GPU 资源上报详情"));
+  const updated = items.map(item => item.resource.node_uid === "uid-0"
+    ? {...item, message: "fresh counter evidence"} : item).reverse();
+  await ui.replaceItems(updated);
+  assert.equal(ui.get("record-count").textContent, "匹配 51 / 51 · 显示 51–51");
+  assert.equal(ui.get("record-status").value, "UNKNOWN");
+  assert.ok(ui.view().includes("GPU 资源上报详情") && ui.view().includes("fresh counter evidence"));
+  assert.ok(ui.view().includes("uid-0"));
+  await ui.replaceItems(updated.map(item => item.resource.node_uid === "uid-0"
+    ? {...item, resource: {...item.resource, node_uid: "replacement-uid"}} : item));
+  assert.ok(!ui.view().includes("GPU 资源上报详情"));
+  assert.ok(!ui.view().includes("fresh counter evidence"));
+  assert.equal(ui.readCount(), 3);
+});
+
+test("refresh closes a selected Node excluded by the existing status filter", async () => {
+  const items = pagedInventory();
+  const ui = await preview(items);
+  ui.selectClusters();
+  statusFilter(ui, "DEGRADED");
+  ui.click("worker-0");
+  assert.ok(ui.view().includes("节点观测详情"));
+  await ui.replaceItems(items.map(item => item.resource.uid === "uid-0"
+    ? {...item, status: "AVAILABLE"} : item).reverse());
+  assert.equal(ui.get("record-count").textContent, "匹配 50 / 51 · 显示 1–50");
+  assert.ok(!ui.view().includes("节点观测详情"));
+  assert.equal(ui.get("record-status").value, "DEGRADED");
+  statusFilter(ui, "ALL");
+  assert.ok(!ui.view().includes("节点观测详情"));
+});
+
 async function transitions({ observedIn = 0, includeGPU = false } = {}) {
   let uid = "fixture-uid";
   let gpuUID = "fixture-uid";
@@ -811,7 +879,7 @@ test("live login and logout reuse same-origin endpoints and reject unverified re
 });
 
 
-async function liveLifecycle(load) {
+async function liveLifecycle(load, snapshot = (n, record) => record(n === 2 ? "invalidated-node" : "current-node")) {
   const ids = new Map();
   const get = (id) => {
     if (!ids.has(id)) ids.set(id, new Element());
@@ -850,7 +918,7 @@ async function liveLifecycle(load) {
     if (path.endsWith("/observations")) {
       const n = ++reads;
       if (n === 2) await gate;
-      return { ok: true, json: async () => record(n === 2 ? "invalidated-node" : "current-node") };
+      return { ok: true, json: async () => snapshot(n, record) };
     }
     throw new Error("unexpected path");
   };
@@ -935,4 +1003,27 @@ test("Live GPU explorer refreshes same-owner evidence and invalidates replacemen
   assert.ok(ui.view().includes("GPU 资源上报详情") && ui.view().includes("uid-current-node"));
   await ui.get("logout").click();
   assert.ok(!ui.view().includes("GPU 资源上报详情") && !ui.view().includes("uid-current-node"));
+});
+
+
+test("Live periodic refresh follows the verified Node to its new page, never rendering old rows while pending", async () => {
+  const ui = await liveLifecycle(ctx => vm.runInNewContext(app, ctx, { filename: "app.js" }), (n, record) => {
+    const base = record("current-node");
+    const extra = Array.from({length: 50}, (_, i) => record("other-" + i).items).flat();
+    return {...base, items: n === 1 ? [...base.items, ...extra] : [...extra, ...base.items]};
+  });
+  ui.selectClusters();
+  ui.click("current-node");
+  assert.ok(ui.view().includes("节点观测详情"));
+  assert.equal(ui.get("record-count").textContent, "匹配 51 / 51 · 显示 1–50");
+  ui.tick();
+  for (let i = 0; i < 32 && ui.reads() < 2; i++) await Promise.resolve();
+  assert.equal(ui.reads(), 2);
+  assert.ok(!ui.view().includes("current-node") && !ui.view().includes("节点观测详情"));
+  ui.resolveRead();
+  for (let i = 0; i < 64 && ui.get("record-count").textContent === "正在读取…"; i++) await Promise.resolve();
+  assert.equal(ui.get("record-count").textContent, "匹配 51 / 51 · 显示 51–51");
+  assert.ok(ui.view().includes("节点观测详情") && ui.view().includes("uid-current-node"));
+  await ui.get("logout").click();
+  assert.ok(!ui.view().includes("节点观测详情") && !ui.view().includes("current-node"));
 });

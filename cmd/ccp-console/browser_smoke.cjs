@@ -190,9 +190,21 @@ async function main() {
     await evaluate(byID("gpu-detail-close") + ".click()");
     assert.ok((await evaluate("document.activeElement.id")).startsWith("gpu-report-"));
     assert.equal(await evaluate('document.querySelector(".gpu-detail") === null'), true);
-    await evaluate(byID("record-query") + '.value="uid-live";' + byID("record-query") + '.dispatchEvent(new Event("input", {bubbles:true}))');
+    await evaluate(byID("record-query") + '.value="nvidia.com/gpu";' + byID("record-query") + '.dispatchEvent(new Event("input", {bubbles:true}))');
     await evaluate('document.querySelector("#view .node-detail-link").click()');
     assert.ok((await view()).includes("GPU 资源上报详情"));
+    await evaluate(byID("refresh") + ".click()");
+    await until(async () => (await connection()) === "Live 数据已验证" &&
+      (await evaluate(byID("record-count") + ".textContent")) === "匹配 51 / 53 · 显示 51–51", "verified refresh follows selected GPU to page two");
+    assert.equal(await evaluate(byID("record-query") + ".value"), "nvidia.com/gpu");
+    const refreshed = await evidence("#view .gpu-detail");
+    assert.equal(refreshed.length, 1);
+    assert.equal(refreshed[0]["所属 Node UID（非设备 UID）"], "uid-live");
+    assert.equal(refreshed[0]["resourceVersion"], "43");
+    assert.equal(refreshed[0]["来源版本"], "43");
+    assert.equal(refreshed[0]["Capacity（上报）"], "4");
+    assert.equal(await evaluate(byID("record-prev") + ".disabled"), false);
+    assert.equal(await evaluate(byID("record-next") + ".disabled"), true);
     await evaluate(byID("refresh") + ".click()");
     await until(async () => (await connection())?.includes("Live 会话或数据读取失败"), "upstream denial");
     assert.ok(!(await view()).includes("GPU 资源上报详情"), "failed read must close GPU detail");
