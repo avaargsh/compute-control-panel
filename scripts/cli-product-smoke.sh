@@ -26,7 +26,14 @@ if make build VERSION=ci-product; then
   exit 1
 fi
 test ! -e bin
-export SOURCE_DATE_EPOCH=0
+# Keep the zero-epoch parser regression separate from the deliverable.
+test "$(SOURCE_DATE_EPOCH=0 sh scripts/build-date.sh)" = '1970-01-01T00:00:00Z'
+test "$(SOURCE_DATE_EPOCH=00042 sh scripts/build-date.sh)" = '1970-01-01T00:00:42Z'
+# Exercise the default packaging policy, even if CI inherited an override.
+unset SOURCE_DATE_EPOCH
+commit_epoch="$(git show -s --format=%ct "$revision")"
+[[ "$commit_epoch" =~ ^[1-9][0-9]*$ ]]
+expected_build_date="$(date -u -d "@$commit_epoch" '+%Y-%m-%dT%H:%M:%SZ')"
 make package
 os="$(go env GOOS)"
 arch="$(go env GOARCH)"
@@ -54,6 +61,7 @@ for migration in migrations/[0-9][0-9][0-9][0-9]_*.sql; do
 done
 test "$(find "$bundle/migrations" -maxdepth 1 -type f | wc -l)" -eq "$(find migrations -maxdepth 1 -name '[0-9][0-9][0-9][0-9]_*.sql' -type f | wc -l)"
 grep -Fx "source_sha=$revision" "$bundle/BUILD-INFO.txt"
+grep -Fx "build_date=$expected_build_date" "$bundle/BUILD-INFO.txt"
 grep -Fx 'production=false' "$bundle/BUILD-INFO.txt"
 # Verify the manifest detects byte changes without corrupting the deliverable.
 cp -a "$bundle" "$run_dir/tampered"
@@ -64,7 +72,7 @@ fi
 printf 'candidate_bundle_extracted=PASS source_sha=%s binaries=5 numbered_migrations=verified tamper=denied production=false\n' "$revision"
 
 for binary in ccp-demo ccp-console compute-control-panel migrate kueue-observe; do
-  expected="$binary candidate-$revision (commit $revision, built 1970-01-01T00:00:00Z)"
+  expected="$binary candidate-$revision (commit $revision, built $expected_build_date)"
   for flag in -version --version; do
     actual="$(env DATABASE_URL=not-used LISTEN_ADDR=invalid MIGRATIONS_DIR=/nonexistent "$bundle/bin/$binary" "$flag")"
     if [[ "$actual" != "$expected" ]]; then
@@ -73,6 +81,9 @@ for binary in ccp-demo ccp-console compute-control-panel migrate kueue-observe; 
     fi
   done
 done
+
+printf 'candidate_build_date=PASS source_sha=%s source_commit_epoch=%s build_date=%s binaries=5 epoch_zero_fixture=verified\n' \
+  "$revision" "$commit_epoch" "$expected_build_date"
 
 # CPU-only native C driver fixture + fixed-query SMI fixture. Exercise the
 # unpacked control-plane binary; neither helper is included in the archive.
