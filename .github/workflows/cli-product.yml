@@ -13,6 +13,7 @@ on:
       - 'scripts/build-date.sh'
       - 'scripts/cli-product-smoke.sh'
       - 'scripts/package-candidate.sh'
+      - 'scripts/pool_migration_rehearsal_ci.sh'
       - 'docs/operations/CANDIDATE-BUNDLE.md'
       - 'docs/product/LIVE-CONSOLE-LOCAL-QUICKSTART.md'
       - 'docs/product/DEMO-CONSOLE-QUICKSTART.md'
@@ -30,6 +31,7 @@ on:
       - 'scripts/build-date.sh'
       - 'scripts/cli-product-smoke.sh'
       - 'scripts/package-candidate.sh'
+      - 'scripts/pool_migration_rehearsal_ci.sh'
       - 'docs/operations/CANDIDATE-BUNDLE.md'
       - 'docs/product/LIVE-CONSOLE-LOCAL-QUICKSTART.md'
       - 'docs/product/DEMO-CONSOLE-QUICKSTART.md'
@@ -43,7 +45,21 @@ permissions:
 jobs:
   build-and-smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: compute-ci
+          POSTGRES_USER: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -63,6 +79,30 @@ jobs:
           test "$(git rev-parse --verify HEAD)" = "$EXPECTED_SOURCE_SHA"
           test "$(go env GOVERSION)" = go1.27.4
           bash scripts/cli-product-smoke.sh
+      - name: Checkout current main migration baseline
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 immutable commit
+        with:
+          ref: refs/heads/main
+          path: .pool-main-baseline
+          sparse-checkout: migrations
+          persist-credentials: false
+      - name: Require actual candidate archive against disposable PostgreSQL
+        shell: bash
+        env:
+          EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          GOTOOLCHAIN: local
+          PGPASSWORD: compute-ci
+          CCP_POOL_REHEARSAL_DISPOSABLE_CI: '1'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse --verify HEAD)" = "$EXPECTED_SOURCE_SHA"
+          test "$(go env GOVERSION)" = go1.27.4
+          archive="dist/ccp-candidate-$EXPECTED_SOURCE_SHA-linux-$(go env GOARCH).tar.gz"
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          bash -n scripts/pool_migration_rehearsal_ci.sh
+          bash scripts/pool_migration_rehearsal_ci.sh .pool-main-baseline "$archive" | tee "$log"
+          grep -Fx "pool_bundle_install=PASS source_sha=$EXPECTED_SOURCE_SHA postgres=real paths=upgrade,fresh migrations=archive candidate_sql=source_only listener=none production=false" "$log"
       - name: Store validated candidate bundle (not a release)
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 immutable commit
         with:
