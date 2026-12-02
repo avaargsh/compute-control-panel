@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -75,7 +76,7 @@ func NewReader(cfg Config) (*Reader, error) {
 		return nil, errors.New("Kubernetes API server must be an exact HTTPS origin")
 	}
 	if strings.TrimSpace(cfg.ClusterID) == "" || strings.TrimSpace(cfg.TenantID) == "" ||
-		strings.TrimSpace(cfg.ProjectID) == "" || cfg.CAFile == "" || cfg.TokenFile == "" ||
+		strings.TrimSpace(cfg.ProjectID) == "" ||
 		cfg.ObservationTTL <= 0 || cfg.ObservationTTL > 10*time.Minute ||
 		len(cfg.ResourceNames) == 0 || len(cfg.ResourceNames) > 16 {
 		return nil, errors.New("Kubernetes reader requires cluster scope, credentials, TTL and GPU resource names")
@@ -93,17 +94,22 @@ func NewReader(cfg Config) (*Reader, error) {
 		used[name] = true
 		names[i] = name
 	}
+	caInfo, err := os.Stat(cfg.CAFile)
+	if err != nil || !caInfo.Mode().IsRegular() {
+		return nil, fmt.Errorf("Kubernetes CA file must be a readable regular file: %w", ErrCredentials)
+	}
 	caPEM, err := os.ReadFile(cfg.CAFile)
 	if err != nil {
-		return nil, ErrCredentials
+		return nil, fmt.Errorf("Kubernetes CA file cannot be read: %w", ErrCredentials)
 	}
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(caPEM) {
-		return nil, ErrCredentials
+		return nil, fmt.Errorf("Kubernetes CA file contains no valid PEM certificates: %w", ErrCredentials)
 	}
-	stat, err := os.Stat(cfg.TokenFile)
-	if err != nil || stat.IsDir() {
-		return nil, ErrCredentials
+	// Check the initial credential locally, including during offline Console
+	// preflight. Do not cache the token: projected credentials can rotate.
+	if _, err := readInventoryToken(cfg.TokenFile); err != nil {
+		return nil, fmt.Errorf("Kubernetes token file must be a readable regular file containing one nonempty token (at most %d bytes): %w", maxTokenSize, ErrCredentials)
 	}
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 5 * time.Second
@@ -345,19 +351,48 @@ func (r *Reader) getNodePage(ctx context.Context, continuation string) (nodeList
 	return result, nil
 }
 
+// readInventoryToken shares the exact local credential contract between
+// configuration validation and every request. Stat follows projected token
+// symlinks; the opened file must still be regular and the actual read bounded.
+func readInventoryToken(path string) (string, error) {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxTokenSize {
+		return "", ErrCredentials
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", ErrCredentials
+	}
+	defer f.Close()
+	info, err = f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxTokenSize {
+		return "", ErrCredentials
+	}
+	tokenBytes, err := io.ReadAll(io.LimitReader(f, maxTokenSize+1))
+	if err != nil || len(tokenBytes) > maxTokenSize {
+		return "", ErrCredentials
+	}
+	token := strings.TrimSpace(string(tokenBytes))
+	if token == "" {
+		return "", ErrCredentials
+	}
+	for i := 0; i < len(token); i++ {
+		if token[i] <= ' ' || token[i] > '~' {
+			return "", ErrCredentials
+		}
+	}
+	return token, nil
+}
+
 // readJSON is private: only server-built Kubernetes paths may reach this transport.
 func (r *Reader) readJSON(ctx context.Context, path string, dst any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.endpoint+path, nil)
 	if err != nil {
 		return ErrInvalidResponse
 	}
-	tokenBytes, err := os.ReadFile(r.tokenFile)
-	if err != nil || len(tokenBytes) > maxTokenSize {
-		return ErrCredentials
-	}
-	token := strings.TrimSpace(string(tokenBytes))
-	if token == "" || strings.ContainsAny(token, "\r\n\t ") {
-		return ErrCredentials
+	token, err := readInventoryToken(r.tokenFile)
+	if err != nil {
+		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")

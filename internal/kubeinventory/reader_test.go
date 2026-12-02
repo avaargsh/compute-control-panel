@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -159,6 +160,70 @@ func TestReaderRequiresVerifiedTLSConfiguration(t *testing.T) {
 				t.Fatal("insecure/invalid config accepted")
 			}
 		})
+	}
+}
+
+func TestReaderRejectsMalformedInitialTokenAndRecoversAfterReplacement(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Header.Get("Authorization") != "Bearer replacement-token" {
+			t.Error("unexpected upstream authorization")
+		}
+		_, _ = fmt.Fprint(w, `{"metadata":{"resourceVersion":"1"},"items":[]}`)
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	caFile, tokenFile := filepath.Join(dir, "ca.pem"), filepath.Join(dir, "token")
+	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{
+		APIServer: server.URL, CAFile: caFile, TokenFile: tokenFile,
+		ClusterID: "c", TenantID: "t", ProjectID: "p", ResourceNames: []string{"nvidia.com/gpu"},
+		ObservationTTL: time.Minute,
+	}
+	writeToken := func(contents string) {
+		t.Helper()
+		if err := os.WriteFile(tokenFile, []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct{ name, contents string }{
+		{"empty", "\n"}, {"embedded space", "fixture-sensitive-value with spaces"},
+		{"control byte", "fixture-sensitive-value\x00"}, {"oversized", strings.Repeat("x", maxTokenSize+1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeToken(tc.contents)
+			_, err := NewReader(cfg)
+			if !errors.Is(err, ErrCredentials) || !strings.Contains(err.Error(), "token file") ||
+				strings.Contains(err.Error(), "fixture-sensitive-value") || strings.Contains(err.Error(), tokenFile) {
+				t.Fatalf("expected a sanitized token file diagnostic, got %v", err)
+			}
+		})
+	}
+	writeToken("initial-token\n")
+	// Projected credential symlinks are supported, and rotation must be read
+	// per request rather than caching the credential validated at startup.
+	link := filepath.Join(dir, "projected-token")
+	if err := os.Symlink(tokenFile, link); err != nil {
+		t.Fatal(err)
+	}
+	cfg.TokenFile = link
+	r, err := NewReader(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeToken("invalid token")
+	if _, err := r.ListObservations(context.Background(), "t", []string{"p"}); !errors.Is(err, ErrCredentials) {
+		t.Fatalf("invalid rotated token was not denied: %v", err)
+	}
+	if calls.Load() != 0 {
+		t.Fatal("offline validation or malformed rotation contacted upstream")
+	}
+	writeToken("replacement-token\n")
+	if _, err := r.ListObservations(context.Background(), "t", []string{"p"}); err != nil || calls.Load() != 1 {
+		t.Fatalf("valid rotated token did not recover: calls=%d err=%v", calls.Load(), err)
 	}
 }
 

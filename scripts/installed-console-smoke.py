@@ -134,6 +134,40 @@ def smoke(binary, directory):
             assert not calls, "offline preflight contacted upstream"
             assert b"console HTTPS listener bound" not in result.stderr
 
+            # Prove that first-run configuration rejects unusable local
+            # credentials before binding, without echoing their contents.
+            bad_token = directory / "bad.token"
+            fifo = directory / "credential.fifo"
+            os.mkfifo(fifo, 0o600)
+
+            def bad_config(flag, value, diagnostic, preflight=True):
+                invalid = args.copy()
+                invalid[invalid.index(flag) + 1] = str(value)
+                if preflight:
+                    invalid.append("-check-config")
+                result = subprocess.run(invalid, cwd=directory, env=env,
+                                        capture_output=True, timeout=10)
+                assert result.returncode == 1, "invalid local configuration accepted"
+                output = result.stdout + result.stderr
+                assert diagnostic in output, "missing specific local configuration diagnosis"
+                assert b"console HTTPS listener bound" not in output
+                assert b"fixture-sensitive-value" not in output
+                assert str(value).encode() not in output
+                assert not calls, "invalid local configuration contacted upstream"
+
+            bad_config("-kube-ca", console_key, b"Kubernetes CA file")
+            bad_config("-kube-ca", fifo, b"Kubernetes CA file")
+            bad_config("-kube-token-file", directory / "missing.token", b"Kubernetes token file")
+            bad_config("-kube-token-file", fifo, b"Kubernetes token file")
+            for malformed in ("", "fixture-sensitive-value with spaces",
+                              "fixture-sensitive-value\x00", "x" * 8193):
+                private_write(bad_token, malformed)
+                bad_config("-kube-token-file", bad_token, b"Kubernetes token file")
+            private_write(bad_token, "")
+            bad_config("-kube-token-file", bad_token, b"Kubernetes token file", preflight=False)
+            print("installed_live_config_diagnostics=PASS preflight_negative=8 startup_negative=1"
+                  " listener=none upstream_calls=0 credentials=redacted")
+
             client_tls = ssl.create_default_context(cafile=str(console_cert))
             client_tls.minimum_version = ssl.TLSVersion.TLSv1_3
 
