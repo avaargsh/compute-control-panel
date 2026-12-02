@@ -8,7 +8,9 @@ const { once } = require("node:events");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
-const [chrome, origin, pin] = process.argv.slice(2);
+const [chrome, origin, pin, kindNode, activeToken, deniedToken] = process.argv.slice(2);
+const kind = kindNode !== undefined;
+const expectedNode = kind ? kindNode : "browser-live-node";
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function until(predicate, label, timeout = 10000) {
@@ -22,6 +24,7 @@ async function until(predicate, label, timeout = 10000) {
 
 async function main() {
   assert.equal(typeof WebSocket, "function", "Node with native WebSocket required");
+  assert.ok(kind ? (process.argv.length === 8 && kindNode && path.isAbsolute(activeToken) && path.isAbsolute(deniedToken) && activeToken !== deniedToken) : process.argv.length === 5, "invalid browser smoke mode");
   assert.match(origin, /^https:\/\/127\.0\.0\.1:\d+$/);
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), "ccp-browser-"));
   const child = spawn(chrome, [
@@ -94,28 +97,38 @@ async function main() {
     assert.equal(navigation.errorText, undefined, "navigation failed");
     await until(async () => (await connection())?.includes("Live 会话或数据读取失败"), "anonymous denied");
     assert.equal(await evaluate("document.body.dataset.mode"), "live");
-    assert.ok(!(await view()).includes("browser-live-node"));
+    assert.ok(!(await view()).includes(expectedNode));
     await evaluate(byID("username") + '.value="admin";' + byID("password") + '.value="browser-fixture-password";' + byID("login") + ".click()");
     await until(async () => (await connection()) === "Live 数据已验证", "authenticated live observation");
     assert.equal(await evaluate(byID("password") + ".value"), "");
-    assert.ok((await view()).includes("browser-live-node"));
+    assert.ok((await view()).includes(expectedNode));
     await evaluate('document.querySelector(\'[data-page="clusters"]\').click()');
-    assert.ok((await view()).includes("browser-live-node"));
+    assert.ok((await view()).includes(expectedNode));
     await evaluate('document.querySelector(\'[data-page="gpus"]\').click()');
     const gpu = await view();
-    assert.ok(gpu.includes("nvidia.com/gpu") && gpu.includes("Allocatable") && gpu.includes("非空闲数"), "GPU resource rendering");
-    assert.ok(gpu.includes("4") && gpu.includes("3"), "fixture resource counts");
+    if (kind) {
+      assert.ok(gpu.includes("没有可显示的观察记录"), "empty GPU list must be explicit");
+      assert.ok(!gpu.includes("ccp-browser.example/gpu"), "unexpected GPU resource");
+      // Replace only the test-owned token copy; the denied identity must be
+      // rejected by the actual Kubernetes API on the following refresh.
+      await fs.copyFile(deniedToken, activeToken + ".next", require("node:fs").constants.COPYFILE_EXCL);
+      await fs.chmod(activeToken + ".next", 0o600);
+      await fs.rename(activeToken + ".next", activeToken);
+    } else {
+      assert.ok(gpu.includes("nvidia.com/gpu") && gpu.includes("Allocatable") && gpu.includes("非空闲数"), "GPU resource rendering");
+      assert.ok(gpu.includes("4") && gpu.includes("3"), "fixture resource counts");
+    }
     await evaluate(byID("refresh") + ".click()");
     await until(async () => (await connection())?.includes("Live 会话或数据读取失败"), "upstream denial");
     assert.ok(!(await view()).includes("nvidia.com/gpu"), "old resource retained");
-    assert.ok(!(await view()).includes("browser-live-node"), "old node retained");
+    assert.ok(!(await view()).includes(expectedNode), "old node retained");
     assert.ok((await view()).includes("没有模拟数据回退"), "missing no-fallback warning");
     await evaluate(byID("logout") + ".click()");
     await until(async () => (await connection()) === "已退出登录", "logout");
     assert.equal(await evaluate('fetch("/api/v1/console/session", {cache:"no-store"}).then(r=>r.status)'), 401);
     assert.equal(await evaluate("localStorage.length + sessionStorage.length"), 0);
     assert.deepEqual(exceptions, [], "uncaught browser exceptions");
-    console.log("live_console_chromium=PASS upstream=fixture physical_gpu=false");
+    console.log(kind ? "live_console_kind_chromium=PASS upstream=real-kind rbac=denied no_gpu=true physical_gpu=false" : "live_console_chromium=PASS upstream=fixture physical_gpu=false");
   } catch (error) {
     if (!ready) console.error("Chromium startup failed; stderr tail:", stderr || "(empty)");
     throw error;
