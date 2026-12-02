@@ -69,9 +69,14 @@ async function main() {
     let id = 0;
     const pending = new Map();
     const exceptions = [];
+    const observationStatuses = [];
     ws.addEventListener("message", event => {
       const data = JSON.parse(event.data);
       if (data.method === "Runtime.exceptionThrown") exceptions.push(data.method);
+      if (data.method === "Network.responseReceived" &&
+          data.params?.response?.url === origin + "/api/v1/observations") {
+        observationStatuses.push(data.params.response.status);
+      }
       if (!pending.has(data.id)) return;
       const done = pending.get(data.id);
       pending.delete(data.id);
@@ -93,6 +98,7 @@ async function main() {
     const view = () => evaluate(byID("view") + "?.textContent");
     await send("Runtime.enable");
     await send("Page.enable");
+    await send("Network.enable");
     const navigation = await send("Page.navigate", { url: origin + "/" });
     assert.equal(navigation.errorText, undefined, "navigation failed");
     await until(async () => (await connection())?.includes("Live 会话或数据读取失败"), "anonymous denied");
@@ -107,7 +113,7 @@ async function main() {
     await evaluate('document.querySelector(\'[data-page="gpus"]\').click()');
     const gpu = await view();
     if (kind) {
-      assert.ok(gpu.includes("没有可显示的观察记录"), "empty GPU list must be explicit");
+      assert.ok(gpu.includes("没有可显示的观察记录") && gpu.includes("未上报"), "missing GPU quantities must not become zero");
       assert.ok(!gpu.includes("ccp-browser.example/gpu"), "unexpected GPU resource");
       // Replace only the test-owned token copy; the denied identity must be
       // rejected by the actual Kubernetes API on the following refresh.
@@ -118,8 +124,10 @@ async function main() {
       assert.ok(gpu.includes("nvidia.com/gpu") && gpu.includes("Allocatable") && gpu.includes("非空闲数"), "GPU resource rendering");
       assert.ok(gpu.includes("4") && gpu.includes("3"), "fixture resource counts");
     }
+    const beforeRefresh = observationStatuses.length;
     await evaluate(byID("refresh") + ".click()");
     await until(async () => (await connection())?.includes("Live 会话或数据读取失败"), "upstream denial");
+    await until(() => observationStatuses.slice(beforeRefresh).includes(502), "observation source failure HTTP 502");
     assert.ok(!(await view()).includes("nvidia.com/gpu"), "old resource retained");
     assert.ok(!(await view()).includes(expectedNode), "old node retained");
     assert.ok((await view()).includes("没有模拟数据回退"), "missing no-fallback warning");
