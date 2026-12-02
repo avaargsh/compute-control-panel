@@ -246,6 +246,12 @@ func admissionDelete(getenv func(string) string, out io.Writer) error {
 		return err
 	}
 	remove := admissionDeleteRequest(smokeNamespace+"/"+pin.Name, pin.UID)
+	if template := getenv("CCP_KUEUE_DRA_TEMPLATE"); template != "" {
+		if err := store.RequirePreDeleteQueueHistory(ctx, smokeNamespace, remove, template); err != nil {
+			_ = db.Close()
+			return fmt.Errorf("pre-delete queue history required: %w", err)
+		}
+	}
 	if _, err := adapter.Apply(ctx, remove); err != nil {
 		_ = db.Close()
 		return err

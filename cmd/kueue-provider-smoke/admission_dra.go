@@ -125,6 +125,12 @@ func admissionInspectDRA(getenv func(string) string, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("persist pre-delete DRA snapshot: %w", err)
 	}
+	// Persist the already UID-pinned queue observation before emitting the
+	// smoke seed. A partial capture is not sufficient for release inspection.
+	if err := store.PutPreDeleteQueueHistory(ctx, snapshot, queue); err != nil {
+		return fmt.Errorf("persist pre-delete queue history: %w", err)
+	}
+	evidence["pre_delete_queue_history_persisted"] = true
 	evidence["pre_delete_snapshot_digest"] = snapshot.Digest
 	evidence["release_seed"] = admissionReleaseSeed{Pin: pin, Queue: queue, PodClaim: inv.PodClaim}
 	commit, err := checkedSmokeSourceCommit(getenv)

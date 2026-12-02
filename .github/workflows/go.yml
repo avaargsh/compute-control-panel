@@ -286,8 +286,8 @@ jobs:
           DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
         run: |
           set -euo pipefail
-          go test -count=1 -v -run "^(TestKueuePreDeleteDRASnapshotStoreConformance|TestKueuePreDeleteDRASnapshotRejectsSnapshotAfterDeleteIntent|TestPostgresKueuePreDeleteSnapshotSerializesWithDeleteIntent|TestKueueJobAdapterRecordsAndRequiresPreDeleteDRASnapshot|TestKueueJobAdapterBlocksDRADeleteBeforeExternalSideEffectWithoutSnapshot|TestPostgresKueuePreDeleteDRASnapshotIsImmutable|TestPostgresKueuePreDeleteSnapshotInsertGuardsRejectTenantAndLateWrites)$" ./internal/provider | tee kueue-predelete-dra-snapshot-pg.log
-          for test in TestKueuePreDeleteDRASnapshotStoreConformance TestKueuePreDeleteDRASnapshotRejectsSnapshotAfterDeleteIntent TestPostgresKueuePreDeleteSnapshotSerializesWithDeleteIntent TestKueueJobAdapterRecordsAndRequiresPreDeleteDRASnapshot TestKueueJobAdapterBlocksDRADeleteBeforeExternalSideEffectWithoutSnapshot TestPostgresKueuePreDeleteDRASnapshotIsImmutable TestPostgresKueuePreDeleteSnapshotInsertGuardsRejectTenantAndLateWrites; do
+          go test -count=1 -v -run "^(TestKueuePreDeleteDRASnapshotStoreConformance|TestKueuePreDeleteDRASnapshotRejectsSnapshotAfterDeleteIntent|TestPostgresKueuePreDeleteSnapshotSerializesWithDeleteIntent|TestKueueJobAdapterRecordsAndRequiresPreDeleteDRASnapshot|TestKueueJobAdapterBlocksDRADeleteBeforeExternalSideEffectWithoutSnapshot|TestPostgresKueuePreDeleteDRASnapshotIsImmutable|TestPostgresKueuePreDeleteSnapshotInsertGuardsRejectTenantAndLateWrites|TestKueuePreDeleteSnapshotReadRevalidatesCreatePinAndStructure|TestKueueJobAdapterBlocksDRADeleteWhenStoredSnapshotReadIsMalformed)$" ./internal/provider | tee kueue-predelete-dra-snapshot-pg.log
+          for test in TestKueuePreDeleteDRASnapshotStoreConformance TestKueuePreDeleteDRASnapshotRejectsSnapshotAfterDeleteIntent TestPostgresKueuePreDeleteSnapshotSerializesWithDeleteIntent TestKueueJobAdapterRecordsAndRequiresPreDeleteDRASnapshot TestKueueJobAdapterBlocksDRADeleteBeforeExternalSideEffectWithoutSnapshot TestPostgresKueuePreDeleteDRASnapshotIsImmutable TestPostgresKueuePreDeleteSnapshotInsertGuardsRejectTenantAndLateWrites TestKueuePreDeleteSnapshotReadRevalidatesCreatePinAndStructure TestKueueJobAdapterBlocksDRADeleteWhenStoredSnapshotReadIsMalformed; do
             grep -F -- "--- PASS: $test" kueue-predelete-dra-snapshot-pg.log
           done
           if grep -F -- '--- SKIP:' kueue-predelete-dra-snapshot-pg.log; then
@@ -295,6 +295,49 @@ jobs:
             exit 1
           fi
           printf 'verified_kueue_predelete_dra_snapshot_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
+      - name: Require immutable pre-delete queue history (no skip)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+        run: |
+          set -euo pipefail
+          go test -count=1 -v -run '^(TestPostgresPreDeleteQueueHistory|TestPostgresPreDeleteQueueHistoryStore|TestPostgresPreDeleteQueueHistoryRestrictedLogin)$' ./internal/provider | tee predelete-queue-history-pg.log
+          grep -F -- '--- PASS: TestPostgresPreDeleteQueueHistory ' predelete-queue-history-pg.log
+          grep -F -- '--- PASS: TestPostgresPreDeleteQueueHistoryStore ' predelete-queue-history-pg.log
+          grep -F -- '--- PASS: TestPostgresPreDeleteQueueHistoryRestrictedLogin ' predelete-queue-history-pg.log
+          if grep -F -- '--- SKIP:' predelete-queue-history-pg.log; then
+            echo 'queue history PostgreSQL acceptance was skipped' >&2
+            exit 1
+          fi
+          printf 'verified_predelete_queue_history_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
+      - name: Require DRA receipt lookup index in PostgreSQL (no skip)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+        run: |
+          set -euo pipefail
+          go test -count=1 -v -run '^TestPostgresDRAReceiptLookupIndex$' ./internal/provider | tee dra-receipt-index-pg.log
+          grep -F -- '--- PASS: TestPostgresDRAReceiptLookupIndex ' dra-receipt-index-pg.log
+          if grep -F -- '--- SKIP:' dra-receipt-index-pg.log; then
+            echo 'DRA receipt index PostgreSQL acceptance was skipped' >&2
+            exit 1
+          fi
+          printf 'verified_dra_receipt_index_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
+      - name: Require durable historical release evidence PostgreSQL contract (no skip)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+        run: |
+          set -euo pipefail
+          go test -count=1 -v -run '^(TestReadDurableDeleteAbsence|TestReadHistoricalReleaseCreate|TestReadHistoricalReleaseOperations)$' ./internal/store/postgres | tee release-history-pg.log
+          for test in TestReadDurableDeleteAbsence TestReadHistoricalReleaseCreate TestReadHistoricalReleaseOperations; do
+            grep -F -- "--- PASS: $test " release-history-pg.log
+          done
+          if grep -F -- '--- SKIP:' release-history-pg.log; then
+            echo 'historical release evidence PostgreSQL acceptance was skipped' >&2
+            exit 1
+          fi
+          printf 'verified_release_history_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
       - name: Require real PostgreSQL correlated release bridge acceptance (no skip)
         shell: bash
         env:
@@ -321,6 +364,19 @@ jobs:
             echo 'real PostgreSQL recorded receipt reader acceptance was skipped' >&2
             exit 1
           fi
+      - name: Require authenticated DRA receipt tenant isolation (no skip)
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -count=1 -v -run '^(TestDRAReceiptIngestRequiresVerifiedSPIFFEIdentityAndExactSource|TestDRAReceiptIngestRejectsHistoricalEvidenceFromDifferentProvider|TestDRAReceiptIngestRejectsHistoricalEvidenceFromDifferentTenant)$' ./internal/httpapi | tee dra-receipt-tenant-scope.log
+          for test in TestDRAReceiptIngestRequiresVerifiedSPIFFEIdentityAndExactSource TestDRAReceiptIngestRejectsHistoricalEvidenceFromDifferentProvider TestDRAReceiptIngestRejectsHistoricalEvidenceFromDifferentTenant; do
+            grep -F -- "--- PASS: $test " dra-receipt-tenant-scope.log
+          done
+          if grep -F -- '--- SKIP:' dra-receipt-tenant-scope.log; then
+            echo 'DRA ingress tenant-isolation acceptance was skipped' >&2
+            exit 1
+          fi
+          printf 'verified_dra_receipt_tenant_scope_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
       - name: Require real PostgreSQL signed-and-current release preflight (no skip)
         shell: bash
         env:
@@ -333,3 +389,54 @@ jobs:
             echo 'signed/current same-transaction PG test was skipped: no acceptance evidence' >&2
             exit 1
           fi
+      - name: Require tenant and Provider scoped receipt snapshot lookup (no skip)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+        run: |
+          set -euo pipefail
+          go test -count=1 -v -run '^(TestGetPreDeleteDRASnapshotForReceiptDistinguishesUnusableStoreFromUncorrelatedEvent|TestGetPreDeleteDRASnapshotForReceiptIsTenantProviderAndIdentityScoped|TestPreDeleteReceiptSnapshotLookupRejectsAmbiguousIdentity|TestMemoryPreDeleteReceiptSnapshotLookupRejectsMalformedInput)$' ./internal/provider | tee dra-receipt-snapshot-lookup-pg.log
+          for test in TestGetPreDeleteDRASnapshotForReceiptDistinguishesUnusableStoreFromUncorrelatedEvent TestGetPreDeleteDRASnapshotForReceiptIsTenantProviderAndIdentityScoped TestPreDeleteReceiptSnapshotLookupRejectsAmbiguousIdentity TestMemoryPreDeleteReceiptSnapshotLookupRejectsMalformedInput; do
+            grep -F -- "--- PASS: $test " dra-receipt-snapshot-lookup-pg.log
+          done
+          for test in TestGetPreDeleteDRASnapshotForReceiptIsTenantProviderAndIdentityScoped TestPreDeleteReceiptSnapshotLookupRejectsAmbiguousIdentity; do
+            grep -F -- "--- PASS: $test/postgres " dra-receipt-snapshot-lookup-pg.log
+          done
+          if grep -F -- '--- SKIP:' dra-receipt-snapshot-lookup-pg.log; then
+            echo 'DRA receipt snapshot lookup acceptance was skipped' >&2
+            exit 1
+          fi
+          printf 'verified_dra_receipt_snapshot_lookup_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
+
+      - name: Require historical source registry PostgreSQL contract (no skip)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+        run: |
+          set -euo pipefail
+          go test -count=1 -v -run '^(TestDRAHistoryRegistryPostgres|TestDRAHistoryVerificationPostgres|TestDRAHistoryAttestationStorePostgres)$' ./internal/httpapi | tee dra-history-registry-pg.log
+          grep -F -- '--- PASS: TestDRAHistoryRegistryPostgres ' dra-history-registry-pg.log
+          grep -F -- '--- PASS: TestDRAHistoryVerificationPostgres ' dra-history-registry-pg.log
+          grep -F -- '--- PASS: TestDRAHistoryAttestationStorePostgres ' dra-history-registry-pg.log
+          if grep -F -- '--- SKIP:' dra-history-registry-pg.log; then
+            echo 'historical registry acceptance was skipped' >&2
+            exit 1
+          fi
+          printf 'verified_dra_history_registry_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
+      - name: Require scoped historical resolver and live observation correlation (no skip)
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -count=1 -v -run '^(TestAssembleDRAHistoricalCandidate|TestResolveDRAHistoricalCandidate|TestObserveBoundKubernetesReleaseEvidence)$' ./internal/provider | tee dra-historical-resolver-provider.log
+          go test -count=1 -v -run '^(TestDurableDRAHistoricalResolverRejectsUntrustedRoutes|TestDRAHistoryAttestationPair|TestDRAHistoryContentDigests)$' ./internal/httpapi | tee dra-historical-resolver-ingress.log
+          for test in TestAssembleDRAHistoricalCandidate TestResolveDRAHistoricalCandidate TestObserveBoundKubernetesReleaseEvidence; do
+            grep -F -- "--- PASS: $test " dra-historical-resolver-provider.log
+          done
+          grep -F -- '--- PASS: TestDurableDRAHistoricalResolverRejectsUntrustedRoutes ' dra-historical-resolver-ingress.log
+          grep -F -- '--- PASS: TestDRAHistoryAttestationPair ' dra-historical-resolver-ingress.log
+          grep -F -- '--- PASS: TestDRAHistoryContentDigests ' dra-historical-resolver-ingress.log
+          if grep -F -- '--- SKIP:' dra-historical-resolver-provider.log dra-historical-resolver-ingress.log; then
+            echo 'historical resolver acceptance was skipped' >&2
+            exit 1
+          fi
+          printf 'verified_dra_historical_resolver_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
