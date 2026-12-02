@@ -120,10 +120,15 @@ func TestKindScopedPodResourcesDRAIdentity(t *testing.T) {
 		if err := os.WriteFile(smi, []byte("#!/bin/sh\nprintf '"+uuid+", 8192, 17\\n'\n"), 0700); err != nil {
 			t.Fatal(err)
 		}
-		run := func(scope, socket string, flags ...string) ([]byte, string, error) {
+		run := func(scope, socket string, htmlReport bool) ([]byte, string, error) {
 			ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 			defer cancel()
-			cmd := exec.CommandContext(ctx, binary, append([]string{"--observe-node-gpu"}, flags...)...)
+			var cmd *exec.Cmd
+			if htmlReport {
+				cmd = exec.CommandContext(ctx, binary, "--observe-node-gpu", "--html")
+			} else {
+				cmd = exec.CommandContext(ctx, binary, "--observe-node-gpu")
+			}
 			cmd.Env = append(os.Environ(),
 				"LISTEN_ADDR=invalid", "DATABASE_URL=not-used",
 				"CCP_GPU_API_SERVER="+os.Getenv("CCP_IDENTITY_API"),
@@ -138,7 +143,7 @@ func TestKindScopedPodResourcesDRAIdentity(t *testing.T) {
 			return stdout, stderr.String(), err
 		}
 		const socket = "/var/lib/kubelet/pod-resources/kubelet.sock"
-		raw, stderr, err := run(namespace, socket)
+		raw, stderr, err := run(namespace, socket, false)
 		var report struct {
 			Schema            string                                  `json:"schema"`
 			Observation       gpuobservation.ScopedNodeGPUObservation `json:"observation"`
@@ -182,7 +187,7 @@ func TestKindScopedPodResourcesDRAIdentity(t *testing.T) {
 				t.Fatal("foreign assignment leaked")
 			}
 		}
-		html, stderr, err := run(namespace, socket, "--html")
+		html, stderr, err := run(namespace, socket, true)
 		if err != nil || stderr != "" {
 			t.Fatalf("installed scoped HTML observation failed: %v", err)
 		}
@@ -204,8 +209,8 @@ func TestKindScopedPodResourcesDRAIdentity(t *testing.T) {
 			{"default", socket, "GPU_IDENTITY_BEFORE"},
 			{namespace, probe, "GPU_SOCKET_CONFIG"},
 		} {
-			for _, flags := range [][]string{nil, {"--html"}} {
-				raw, stderr, err := run(tc.scope, tc.socket, flags...)
+			for _, htmlReport := range []bool{false, true} {
+				raw, stderr, err := run(tc.scope, tc.socket, htmlReport)
 				exit, ok := err.(*exec.ExitError)
 				if !ok || exit.ExitCode() != 1 || len(raw) != 0 || strings.Contains(stderr, "control plane listening") ||
 					!strings.Contains(stderr, "reason_code="+tc.reason) || !strings.Contains(stderr, "hint=") {

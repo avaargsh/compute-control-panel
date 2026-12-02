@@ -150,11 +150,13 @@ class PDKueueKindSourceCoverageTests(unittest.TestCase):
             'TMPDIR="$stage" "$stage/probe" -test.v',
             "PASS: TestKindScopedPodResourcesDRAIdentity/InstalledScopedNodeGPU ",
             "installed_scoped_node_gpu=PASS node_api=real-kind podresources=real-kubelet dra=simulated native_fixture=cpu host_attested=false capacity_authority=false",
+            "installed_scoped_node_gpu_html=PASS node_api=real-kind podresources=real-kubelet dra=simulated native_fixture=cpu scope_denial=verified socket_denial=verified physical_gpu=false",
         ):
             with self.subTest(required=required):
                 self.assertIn(required, source)
         test = WORKFLOW.parents[2] / "internal" / "provider" / "podresources_identity_dra_kind_linux_test.go"
         self.assertIn('exec.CommandContext(ctx, binary, "--observe-node-gpu")', test.read_text(encoding="utf-8"))
+        self.assertIn('exec.CommandContext(ctx, binary, "--observe-node-gpu", "--html")', test.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
