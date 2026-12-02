@@ -1575,7 +1575,7 @@ async function liveLifecycle(load, snapshot = (n, record) => record(n === 2 ? "i
     return element;
   };
   const get = (id) => {
-    if (["gpu-reference-action", "dashboard-gpu-reference-action", "dashboard-gpu-nodes-action"].includes(id)) return find(get("view"), child => child.id === id) ?? null;
+    if (["gpu-reference-action", "dashboard-gpu-reference-action", "dashboard-gpu-nodes-action", "gpu-detail-reference-action", "gpu-reference-return", "gpu-detail-close", "gpu-offline-guide", "gpu-offline-guide-toggle"].includes(id)) return find(get("view"), child => child.id === id) ?? null;
     if (!ids.has(id)) ids.set(id, create());
     return ids.get(id);
   };
@@ -1810,6 +1810,100 @@ test("Live dashboard opens the reference panel without acquiring evidence, inclu
     assert.equal(ui.get("dashboard-gpu-reference-action"), null);
     assert.equal(ui.referenceReads(), 1);
   }
+});
+
+test("GPU report offers independent diagnostics with safe offline guidance and an exact return", async () => {
+  const fixed = (n, record) => record("current-node");
+  const ui = await liveLifecycle(ctx => vm.runInNewContext(app, ctx, { filename: "app.js" }), fixed);
+  ui.selectGPUs();
+  ui.get("record-resource").value = "example.com/gpu";
+  ui.get("record-resource").change();
+  ui.click("example.com/gpu");
+  const action = ui.get("gpu-detail-reference-action");
+  assert.ok(action);
+  assert.ok(ui.view().includes("独立诊断源，不绑定当前 GPU 上报"));
+  action.focus();
+  ui.repaint();
+  assert.equal(ui.doc.activeElement, ui.get("gpu-detail-reference-action"));
+  ui.get("gpu-detail-reference-action").click();
+  assert.equal(ui.doc.activeElement, ui.get("gpu-reference-action"));
+  assert.equal(ui.referenceReads(), 0);
+  assert.equal(ui.reads(), 1);
+  assert.equal(ui.get("record-resource").value, "example.com/gpu");
+  assert.ok(ui.view().includes("离线物理指标与 Pod 证据（管理员）"));
+  assert.equal(ui.get("gpu-offline-guide").open, false);
+  ui.get("gpu-offline-guide").open = true;
+  ui.get("gpu-offline-guide").toggle();
+  ui.get("gpu-offline-guide-toggle").focus();
+  ui.repaint();
+  assert.equal(ui.get("gpu-offline-guide").open, true);
+  assert.equal(ui.doc.activeElement, ui.get("gpu-offline-guide-toggle"));
+  assert.ok(ui.view().includes('scripts/save-gpu-observation.sh --observe-node-nvidia --html "$reports/node-observation.html"'));
+  assert.ok(ui.view().includes('scripts/save-gpu-observation.sh --observe-node-gpu --html "$reports/scoped-node-gpu.html"'));
+  assert.ok(ui.view().includes("命令不使用当前页面的节点、资源名或筛选参数。"));
+  const back = ui.get("gpu-reference-return");
+  assert.ok(back);
+  back.focus();
+  ui.repaint();
+  assert.equal(ui.doc.activeElement, ui.get("gpu-reference-return"));
+  ui.get("gpu-reference-return").click();
+  assert.equal(ui.doc.activeElement, ui.get("gpu-detail-reference-action"));
+  assert.equal(ui.referenceReads(), 0);
+  ui.get("gpu-detail-reference-action").click();
+  ui.setReference({ state: "MATCHED_REFERENCES", counts: {
+    same_resource_plugin_references: 2, namespace_claim_references: 1,
+  } });
+  const pending = ui.get("gpu-reference-action").click();
+  assert.equal(ui.get("gpu-detail-reference-action"), null);
+  assert.equal(ui.get("gpu-reference-return"), null);
+  ui.resolveRead();
+  await pending;
+  assert.equal(ui.referenceReads(), 1);
+  assert.equal(ui.get("record-resource").value, "example.com/gpu");
+  assert.ok(ui.view().includes("引用已匹配"));
+  assert.ok(ui.get("gpu-reference-return"), "same verified report identity may be reopened");
+  assert.equal(ui.get("gpu-offline-guide").open, true, "same-session reference read retains administrator help expansion");
+  ui.get("gpu-reference-return").click();
+  assert.equal(ui.doc.activeElement, ui.get("gpu-detail-reference-action"));
+  ui.get("gpu-detail-close").click();
+  assert.equal(ui.get("gpu-reference-return"), null);
+  assert.equal(ui.get("gpu-detail-reference-action"), null);
+  await ui.get("logout").click();
+  assert.ok(!ui.view().includes("离线物理指标与 Pod 证据（管理员）"));
+  assert.equal(ui.referenceReads(), 1);
+
+  const owner = nodeRecord("demo-only");
+  const demo = await preview([owner, linkedQuantity(owner)]);
+  demo.click("example.com/gpu");
+  assert.ok(!demo.view().includes("独立诊断源，不绑定当前 GPU 上报"));
+  assert.ok(!demo.view().includes("离线物理指标与 Pod 证据（管理员）"));
+});
+
+test("GPU diagnostic return is withdrawn for a replaced report or session", async () => {
+  const ui = await liveLifecycle(ctx => vm.runInNewContext(app, ctx, { filename: "app.js" }));
+  ui.selectGPUs();
+  ui.click("example.com/gpu");
+  const action = ui.get("gpu-detail-reference-action");
+  const back = ui.get("gpu-reference-return");
+  assert.ok(action && back);
+  const pending = ui.get("refresh").click();
+  ui.resolveRead();
+  await pending;
+  assert.equal(ui.get("gpu-detail-reference-action"), null);
+  assert.equal(ui.get("gpu-reference-return"), null);
+  action.click();
+  back.click();
+  assert.equal(ui.referenceReads(), 0);
+  assert.ok(!ui.view().includes("GPU 资源上报详情"));
+  ui.click("example.com/gpu");
+  assert.ok(ui.get("gpu-reference-return"));
+  ui.get("gpu-offline-guide").open = true;
+  ui.get("gpu-offline-guide").toggle();
+  ui.replaceSession();
+  await ui.get("refresh").click();
+  assert.equal(ui.get("gpu-offline-guide").open, false);
+  assert.equal(ui.get("gpu-reference-return"), null);
+  assert.equal(ui.get("gpu-detail-reference-action"), null);
 });
 
 test("Live GPU reference keyboard focus survives a passive repaint without reading evidence", async () => {

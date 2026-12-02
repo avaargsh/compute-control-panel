@@ -165,6 +165,18 @@ tbody tr:hover { background: #fafdfd; }
 .gpu-reference-counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 10px; }
 .gpu-reference-counts .metric-card { padding: 12px; }
 .gpu-reference-body button { min-height: 44px; }
+.gpu-detail-diagnostic { display: flex; flex-wrap: wrap; gap: 8px 14px; justify-content: space-between; align-items: center; padding: 12px 21px; background: #f4f7fa; color: #425570; border-bottom: 1px solid #edf1f5; }
+.gpu-detail-diagnostic p { margin: 0; font-size: 12px; line-height: 1.5; flex: 1 1 180px; }
+.gpu-detail-diagnostic button { min-height: 44px; }
+.gpu-reference-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.gpu-offline-guide { border-top: 1px solid #d7e1ec; margin-top: 16px; padding-top: 16px; }
+.gpu-offline-guide summary { color: #31465d; font-weight: 650; font-size: 13px; min-height: 44px; padding: 11px 0; cursor: pointer; }
+.gpu-offline-guide summary:focus-visible { outline: 3px solid #2d8dca; outline-offset: 2px; }
+.gpu-offline-instructions { padding-top: 4px; }
+.gpu-offline-guide p:last-child { margin-bottom: 0; }
+.gpu-offline-command { padding: 10px 12px; background: #f4f7fa; border-radius: 6px; margin-bottom: 10px; }
+.gpu-offline-command strong, .gpu-offline-command code { display: block; overflow-wrap: anywhere; }
+.gpu-offline-command code { margin-top: 5px; color: #244b55; font-size: 12px; }
 .footer { padding-top: 24px; color: #acb5c2; font-size: 10px; text-align: center; }
 @media (max-width: 1000px) { .sidebar { width: 205px; flex-basis: 205px; } .content { padding: 25px; } .topbar { padding: 0 25px; } .card-grid { gap: 10px; } }
 @media (max-width: 680px) {
@@ -199,6 +211,8 @@ tbody tr:hover { background: #fafdfd; }
   .recovery-panel { padding: 18px; }
   .recovery-panel button, .gpu-reference-body button { width: 100%; }
   .gpu-reference-body { padding: 14px 16px 16px; }
+  .gpu-detail-diagnostic { padding: 12px 16px; }
+  .gpu-detail-diagnostic button { width: 100%; }
   .resource-group-action, .panel-compact .node-detail-link, .node-detail .filter-button { min-height: 44px; }
   .record-page-footer .record-pagination { width: 100%; }
   .record-page-footer .record-pagination button { flex: 1; }

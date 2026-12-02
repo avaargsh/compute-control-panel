@@ -224,6 +224,14 @@ calculation, and its scope is the operator-pinned binding, not a UI filter.
 Results clear at the next automatic or manual inventory refresh, session
 invalidation or logout. The panel explains that a new snapshot has not yet
 had its references read; use the explicit action again if needed.
+In a selected GPU report, **查看独立诊断入口** focuses the same optional read,
+without starting it or passing the selected identity or filter. **返回 GPU 上报详情**
+returns to the current verified selection only; a refresh that changes identity or
+session removes the return action. The panel includes an explicitly expandable administrator guide with two static private-report
+commands for an authorized NVIDIA host (Node-bound metrics or scoped Pod
+references). Configure the independent collector and read-only scope using the
+installed bundle README first; the Console never runs these commands, accepts
+host credentials, imports the report or asserts a physical-device/Pod mapping.
 The Compute Pool handler in the integrated
 candidate is deliberately **unmounted** until a production authority resolver
 is configured and verified. Do not treat `/api/v1/compute-pool` as a usable

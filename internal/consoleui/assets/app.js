@@ -7,6 +7,8 @@ const liveMode = document.body?.dataset?.mode === "live";
 const state = { page: "dashboard", selectedNode: null, selectedGPUReport: null, selectedGPUKey: null, gpuReturnNode: null, items: [], generatedAt: "", loaded: false, failed: false };
 let liveRecovery = null;
 let liveGPUReferences = null;
+// Static administrator help only; retain expansion within the verified session.
+let offlineGuideOpen = false;
 let freshnessTimer = null;
 // Track the last rendered in-memory snapshot so row indices can never restore
 // focus onto another observation after a fetch.
@@ -26,6 +28,7 @@ function activeRecordFilter() {
 }
 
 function resetRecordFilters() {
+  offlineGuideOpen = false;
   for (const page of Object.keys(recordFilters)) recordFilters[page] = newRecordFilter();
 }
 const pages = {
@@ -823,6 +826,23 @@ function renderGPUDetail(item, now) {
   header.append(close);
   detail.append(header);
 
+  if (liveMode) {
+    const snapshot = state.items;
+    const next = node("div", "gpu-detail-diagnostic");
+    next.append(node("p", "", "独立诊断源，不绑定当前 GPU 上报"));
+    const action = node("button", "filter-button", "查看独立诊断入口");
+    action.type = "button";
+    action.id = "gpu-detail-reference-action";
+    action.addEventListener("click", () => {
+      if (state.page !== "gpus" || !state.loaded || state.failed || state.items !== snapshot ||
+          state.selectedGPUReport !== item || action.isConnected === false ||
+          document.visibilityState === "hidden") return;
+      $("gpu-reference-action")?.focus();
+    });
+    next.append(action);
+    detail.append(next);
+  }
+
   const fields = node("div", "detail-grid");
   const primary = node("div", "evidence-stack");
   primary.append(evidenceField("扩展资源名", reportedResourceName(item) ?? "未上报或无效"));
@@ -1031,7 +1051,7 @@ const gpuReferenceMessages = {
   MATCHED_REFERENCES: ["引用已匹配", "下列正向引用记录并非物理设备数量；Claim 可能涉及零个或多个 GPU。"],
 };
 
-function renderGPUReferences() {
+function renderGPUReferences(selectedReport) {
   const snapshot = state.items;
   const box = node("section", "panel gpu-reference-panel");
   box.setAttribute("aria-labelledby", "gpu-reference-title");
@@ -1074,7 +1094,48 @@ function renderGPUReferences() {
       ($("gpu-reference-action") ?? $("refresh")).focus();
     }
   });
-  body.append(action);
+  const actions = node("div", "gpu-reference-actions");
+  actions.append(action);
+  // A return target exists only while the currently rendered selection is
+  // valid. The independent summary never carries a selected record identity.
+  if (selectedReport) {
+    const back = node("button", "filter-button", "返回 GPU 上报详情");
+    back.type = "button";
+    back.id = "gpu-reference-return";
+    back.addEventListener("click", () => {
+      if (state.page !== "gpus" || !state.loaded || state.failed || state.items !== snapshot ||
+          state.selectedGPUReport !== selectedReport || back.isConnected === false ||
+          document.visibilityState === "hidden") return;
+      $("gpu-detail-reference-action")?.focus();
+    });
+    actions.append(back);
+  }
+  body.append(actions);
+  const guide = node("details", "gpu-offline-guide");
+  guide.id = "gpu-offline-guide";
+  guide.open = offlineGuideOpen;
+  guide.addEventListener("toggle", () => {
+    if (state.page === "gpus" && state.loaded && !state.failed && state.items === snapshot &&
+        guide.isConnected !== false && document.visibilityState !== "hidden") offlineGuideOpen = guide.open;
+  });
+  const summary = node("summary", "", "离线物理指标与 Pod 证据（管理员）");
+  summary.id = "gpu-offline-guide-toggle";
+  guide.append(summary);
+  const instructions = node("div", "gpu-offline-instructions");
+  instructions.append(node("p", "", "命令不使用当前页面的节点、资源名或筛选参数。"));
+  instructions.append(node("p", "", "仅在独立核验的授权 NVIDIA 节点上，按安装包 README 配置可信采集器、固定 Node 身份和最小只读权限，并创建仅自己可访问的 0700 报告目录、设置 reports 变量后执行："));
+  for (const [label, command] of [
+    ["物理指标与 Node 观察窗口", 'scripts/save-gpu-observation.sh --observe-node-nvidia --html "$reports/node-observation.html"'],
+    ["追加批准命名空间的 Pod 引用（需本地 kubelet socket）", 'scripts/save-gpu-observation.sh --observe-node-gpu --html "$reports/scoped-node-gpu.html"'],
+  ]) {
+    const entry = node("div", "gpu-offline-command");
+    entry.append(node("strong", "", label));
+    entry.append(node("code", "", command));
+    instructions.append(entry);
+  }
+  instructions.append(node("p", "", "在可信主机本地打开报告。浏览器不执行命令、不接收凭据、不上传报告；报告不证明物理归属、空闲容量或 Pod 与 GPU 的实际映射。"));
+  guide.append(instructions);
+  body.append(guide);
   box.append(body);
   return box;
 }
@@ -1088,15 +1149,14 @@ function renderGPUs(root, now) {
   cards.append(metric("Node 上报 Capacity", aggregateReported(groups, "capacity", now), "节点声明总量 · 非可用卡数"));
   cards.append(metric("Node 上报 Allocatable", aggregateReported(groups, "allocatable", now), "不代表空闲 GPU · 未扣除运行中 Pod 的占用"));
   root.append(cards);
-  if (liveMode) root.append(renderGPUReferences());
-  renderReportedGroups(root, groups, now);
   const page = recordPage(items, now);
-  if (state.selectedGPUReport && page.items.includes(state.selectedGPUReport)) {
-    root.append(renderGPUDetail(state.selectedGPUReport, now));
-  } else {
+  if (!state.selectedGPUReport || !page.items.includes(state.selectedGPUReport)) {
     state.selectedGPUReport = null;
     state.selectedGPUKey = null;
   }
+  if (liveMode) root.append(renderGPUReferences(state.selectedGPUReport));
+  renderReportedGroups(root, groups, now);
+  if (state.selectedGPUReport) root.append(renderGPUDetail(state.selectedGPUReport, now));
   const rows = page.items.map((item) => {
     const diagnostics = diagnosticCell(item, now);
     diagnostics.append(evidenceField("上报数量核对", comparisonText(item, now)));
@@ -1249,6 +1309,7 @@ function render(now) {
       (liveMode ? $("connection").textContent + " 没有模拟数据回退。" : "无法读取本地 Demo 数据。请检查本地演示服务后重试。") : "正在加载观察数据…"));
     return;
   }
+  if (state.page !== "gpus") offlineGuideOpen = false;
   if (state.page === "dashboard") renderDashboard(root, now);
   else if (state.page === "clusters") renderClusters(root, now);
   else renderGPUs(root, now);
@@ -1265,7 +1326,7 @@ function renderTimed(preserveViewport = false) {
   const sameSnapshot = renderedItems === state.items;
   const viewFocus = typeof activeID === "string" &&
     (/^(node-record-|gpu-report-|gpu-group-|gpu-comparison-|record-table-|record-bottom-|record-empty-|node-attention-)/.test(activeID) ||
-      ["node-detail-close", "gpu-detail-close", "gpu-owner-link", "dashboard-gpu-action", "dashboard-gpu-nodes-action", "dashboard-gpu-reference-action"].includes(activeID) ||
+      ["node-detail-close", "gpu-detail-close", "gpu-owner-link", "gpu-detail-reference-action", "gpu-reference-return", "gpu-offline-guide-toggle", "dashboard-gpu-action", "dashboard-gpu-nodes-action", "dashboard-gpu-reference-action"].includes(activeID) ||
       // This optional read button is rebuilt by passive age updates too.
       // A request or session change must instead use its own focus lifecycle.
       (activeID === "gpu-reference-action" && preserveViewport && sameSnapshot));

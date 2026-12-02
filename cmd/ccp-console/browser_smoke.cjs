@@ -577,6 +577,52 @@ async function main() {
       assert.equal(await evaluate("document.activeElement.id"), "record-comparison");
       await openReport("43", "1");
       assert.equal((await evidence("#view .gpu-detail"))[0]["上报数量核对"], "Allocatable 比 Capacity 少 1（上报单位）");
+      assert.equal(await evaluate(`(() => {
+        const action = ${byID("gpu-detail-reference-action")};
+        action.focus();
+        renderTimed(true);
+        const current = ${byID("gpu-detail-reference-action")};
+        action.click();
+        return !action.isConnected && document.activeElement === current &&
+          current.getBoundingClientRect().height >= 44 && !liveBusy && liveGPUReferences === null;
+      })()`), true, "report diagnostics rejects detached shortcut and preserves keyboard focus");
+      const diagEnter = {key:"Enter", code:"Enter", windowsVirtualKeyCode:13, nativeVirtualKeyCode:13};
+      await send("Input.dispatchKeyEvent", {...diagEnter, type:"keyDown", text:"\r", unmodifiedText:"\r"});
+      await send("Input.dispatchKeyEvent", {...diagEnter, type:"keyUp"});
+      assert.equal(await evaluate("document.activeElement.id"), "gpu-reference-action");
+      assert.equal(await evaluate(byID("record-comparison") + ".value"), "LOWER");
+      assert.equal(await evaluate("!liveBusy && liveGPUReferences === null"), true);
+      await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 667, deviceScaleFactor: 1, mobile: false });
+      await until(() => evaluate("innerWidth === 320"), "independent diagnostics narrow viewport");
+      assert.equal(await evaluate(byID("gpu-offline-guide") + ".open"), false, "offline guide is collapsed for ordinary resource browsing");
+      await evaluate(byID("gpu-offline-guide-toggle") + ".focus()");
+      await send("Input.dispatchKeyEvent", {...diagEnter, type:"keyDown", text:"\r", unmodifiedText:"\r"});
+      await send("Input.dispatchKeyEvent", {...diagEnter, type:"keyUp"});
+      await until(() => evaluate(byID("gpu-offline-guide") + ".open && offlineGuideOpen"), "operator opens offline guide");
+      await evaluate("renderTimed(true)");
+      assert.equal(await evaluate("document.activeElement.id"), "gpu-offline-guide-toggle");
+      assert.equal(await evaluate(byID("gpu-offline-guide") + ".open"), true);
+      assert.equal(await evaluate(`(() => {
+        const commands = [...document.querySelectorAll(".gpu-offline-command code")];
+        const guide = document.querySelector(".gpu-offline-guide");
+        const back = ${byID("gpu-reference-return")};
+        return commands.length === 2 && commands.every(c => c.scrollWidth <= c.clientWidth &&
+          !/fixture-uid|consumer-fixture-node|TOKEN|cluster-fixture/.test(c.textContent)) &&
+          guide.innerText.includes("命令不使用当前页面的节点、资源名或筛选参数。") &&
+          back.getBoundingClientRect().height >= 44 && back.getBoundingClientRect().right <= document.documentElement.clientWidth &&
+          document.documentElement.scrollWidth <= document.documentElement.clientWidth;
+      })()`), true, "private offline guide uses static commands and fits the narrow phone");
+      await evaluate(byID("gpu-reference-return") + ".focus();renderTimed(true)");
+      assert.equal(await evaluate("document.activeElement.id"), "gpu-reference-return");
+      await send("Input.dispatchKeyEvent", {...diagEnter, type:"keyDown", text:"\r", unmodifiedText:"\r"});
+      await send("Input.dispatchKeyEvent", {...diagEnter, type:"keyUp"});
+      assert.equal(await evaluate("document.activeElement.id"), "gpu-detail-reference-action");
+      assert.equal((await evidence("#view .gpu-detail"))[0]["resourceVersion"], "43");
+      assert.equal(await evaluate(byID("record-comparison") + ".value"), "LOWER");
+      assert.equal(await evaluate("!liveBusy && liveGPUReferences === null"), true);
+      await send("Emulation.setDeviceMetricsOverride", {width:390,height:844,deviceScaleFactor:1,mobile:false});
+      await until(() => evaluate("innerWidth === 390"), "restore narrow Live viewport");
+      console.log("installed_live_gpu_detail_diagnostics=PASS return=verified keyboard=verified static_commands=verified guide_expansion=verified no_implicit_read=verified mobile=320 physical_gpu=false");
       console.log("installed_live_gpu_comparison=PASS equal=verified denial=cleared recovery=verified drilldown=verified physical_gpu=false");
       await evaluate(byID("gpu-owner-link") + ".click()");
       const owner = (await evidence("#view .node-detail"))[0];
@@ -647,10 +693,17 @@ async function main() {
         return previous !== current && !previous.isConnected &&
           document.activeElement === current && !liveBusy;
       })()`), true, "passive GPU reference repaint preserves focus and rejects detached action");
+      await evaluate('document.querySelector("#record-table-GPU-资源记录 .node-detail-link").click()');
+      await evaluate(byID("gpu-detail-reference-action") + ".click()");
+      assert.equal(await evaluate("document.activeElement.id"), "gpu-reference-action");
       await send("Input.dispatchKeyEvent", {...refEnter, type:"keyDown", text:"\r", unmodifiedText:"\r"});
       await send("Input.dispatchKeyEvent", {...refEnter, type:"keyUp"});
       await until(async () => (await view()).includes("未启用或入口不可用"), "installed default-off GPU reference route");
       assert.equal(await evaluate("document.activeElement.id"), "gpu-reference-action", "explicit GPU reference read restores focus");
+      assert.equal(await evaluate(byID("gpu-reference-return") + " !== null"), true, "same report identity may be reopened after explicit read");
+      await evaluate(byID("gpu-reference-return") + ".click()");
+      assert.equal(await evaluate("document.activeElement.id"), "gpu-detail-reference-action");
+      assert.equal((await evidence("#view .gpu-detail"))[0]["所属 Node UID（非设备 UID）"], "fixture-uid");
       assert.ok((await view()).includes("consumer-fixture-node") && !(await view()).includes("同资源插件引用"));
       assert.ok((await view()).includes("下一次自动或手动刷新会清除"));
       assert.equal(await evaluate(byID("gpu-reference-action") + ".getBoundingClientRect().height >= 44 && document.documentElement.scrollWidth <= innerWidth"), true);
@@ -661,6 +714,7 @@ async function main() {
       assert.deepEqual(await connectionChecks(), ["需登录", "未确认"]);
       assert.equal(await evaluate(byID("live-recovery-title") + ".textContent"), "登录后查看资源");
       assert.ok(!(await view()).includes("fixture-uid") && !(await view()).includes("consumer-fixture-node"));
+      assert.equal(await evaluate(byID("gpu-reference-return") + " === null && " + byID("gpu-detail-reference-action") + " === null && document.querySelector('.gpu-offline-guide') === null"), true);
       assert.equal(await evaluate('fetch("/api/v1/console/session", {cache:"no-store"}).then(r=>r.status)'), 401);
       assert.equal(await evaluate("localStorage.length + sessionStorage.length"), 0);
       assert.equal(await evaluate("location.href"), origin + "/");
