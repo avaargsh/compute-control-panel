@@ -680,7 +680,7 @@ async function main() {
     assert.ok(gpu.includes("nvidia.com/gpu") && gpu.includes("Allocatable") && gpu.includes("不代表空闲 GPU"), "GPU resource rendering");
     const metrics = await evaluate('Array.from(document.querySelectorAll("#view .metric-value"), e => e.textContent)');
     assert.deepEqual(metrics, ["3", "按资源名查看", "按资源名查看"], "three distinct resource types, no cross-unit sum");
-    const rows = await evaluate('Array.from(document.querySelectorAll("#view .panel:first-of-type tbody tr"), row => Array.from(row.cells, cell => cell.lastElementChild.textContent))');
+    const rows = await evaluate('Array.from(document.querySelectorAll("#record-table-按资源名汇总 tbody tr"), row => Array.from(row.cells, cell => cell.lastElementChild.textContent))');
     assert.deepEqual(rows, [
       ["huawei.com/Ascend910", "1", "2", "1", "查看明细"],
       ["nvidia.com/gpu", "1", "4", "3", "查看明细"],
@@ -699,7 +699,7 @@ async function main() {
       const original = Date.now;
       let reads = 0;
       const frame = () => ({
-        totals: Array.from(document.querySelectorAll("#view .panel:first-of-type tbody tr"), row =>
+        totals: Array.from(document.querySelectorAll("#record-table-按资源名汇总 tbody tr"), row =>
           [row.cells[2].lastElementChild.textContent, row.cells[3].lastElementChild.textContent]),
         statuses: Array.from(document.querySelectorAll("#view .panel:last-of-type tbody .pill"), e => e.textContent),
       });
@@ -755,7 +755,7 @@ async function main() {
     assert.equal(await evaluate("document.activeElement.id"), "record-query");
     assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("#view .panel:last-of-type tbody tr"), row => row.cells[0].lastElementChild.textContent)'), ["nvidia.com/mig-1g.10gb"]);
     assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("#view .metric-value"), e => e.textContent)'), metrics);
-    assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("#view .panel:first-of-type tbody tr"), row => Array.from(row.cells, cell => cell.lastElementChild.textContent))'), rows);
+    assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("#record-table-按资源名汇总 tbody tr"), row => Array.from(row.cells, cell => cell.lastElementChild.textContent))'), rows);
     await evaluate(byID("record-status") + '.value="STALE";' + byID("record-status") + '.dispatchEvent(new Event("change", {bubbles:true}))');
     assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 0 / 3");
     assert.ok((await view()).includes("没有符合筛选条件的记录"));
