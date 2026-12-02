@@ -19,6 +19,8 @@ MAX_TAR = 512 * MIB
 MAX_MEMBERS = 512
 MAX_METADATA = 64 * 1024
 ARCHIVE = re.compile(r"ccp-candidate-([0-9a-f]{40})-linux-([a-z0-9]+)\.tar\.gz")
+SEMVER = r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+RELEASE_ARCHIVE = re.compile(r"ccp-release-(" + SEMVER + r")-([0-9a-f]{40})-linux-([a-z0-9]+)\.tar\.gz")
 MIGRATION = re.compile(r"migrations/[0-9]{4}_[a-zA-Z0-9_-]+\.sql")
 BINARIES = {
     "bin/ccp-demo", "bin/ccp-console", "bin/compute-control-panel",
@@ -80,7 +82,7 @@ def read_metadata(path):
     return data.decode("ascii")
 
 
-def verify_metadata(staged, hashes, revision, arch):
+def verify_metadata(staged, hashes, revision, arch, version):
     manifest = {}
     for line in read_metadata(staged / "SHA256SUMS").splitlines():
         match = re.fullmatch(r"([0-9a-f]{64})  \./(.+)", line)
@@ -97,7 +99,7 @@ def verify_metadata(staged, hashes, revision, arch):
             reject("invalid_build_info")
         info[key] = value
     expected = {
-        "source_sha": revision, "version": "candidate-" + revision,
+        "source_sha": revision, "version": version,
         "os": "linux", "arch": arch, "cgo_enabled": "0", "production": "false",
         "numbered_migrations": str(sum(bool(MIGRATION.fullmatch(name)) for name in hashes)),
     }
@@ -114,7 +116,7 @@ def verify_metadata(staged, hashes, revision, arch):
     return int(expected["numbered_migrations"])
 
 
-def inspect_tar(raw, staged, root):
+def inspect_tar(raw, staged, root, required=REQUIRED):
     hashes, seen = {}, set()
     with tarfile.open(fileobj=raw, mode="r:") as archive:
         for member in archive:
@@ -135,7 +137,7 @@ def inspect_tar(raw, staged, root):
             if (member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE)
                     or getattr(member, "sparse", None) is not None):
                 reject("non_regular_member")
-            if relative not in REQUIRED and not MIGRATION.fullmatch(relative):
+            if relative not in required and not MIGRATION.fullmatch(relative):
                 reject("unexpected_file")
             if not 0 < member.size <= (MAX_METADATA if relative in METADATA else MAX_TAR):
                 reject("member_size_limit")
@@ -148,17 +150,26 @@ def inspect_tar(raw, staged, root):
                 reject("truncated_member")
             target.chmod(0o755 if relative in EXECUTABLES else 0o644)
             hashes[relative] = digest
-    if not REQUIRED <= hashes.keys() or not any(MIGRATION.fullmatch(name) for name in hashes):
+    if not required <= hashes.keys() or not any(MIGRATION.fullmatch(name) for name in hashes):
         reject("missing_required_files")
     return hashes
 
 
-def verify_candidate(archive, expected_source, extract_to=None):
+def verify_candidate(archive, expected_source, extract_to=None, *, expected_version=None):
     archive = Path(archive)
-    match = ARCHIVE.fullmatch(archive.name)
-    if not match or match[1] != expected_source:
-        reject("archive_source_mismatch")
-    revision, arch = match.groups()
+    required = REQUIRED
+    if expected_version is None:
+        match = ARCHIVE.fullmatch(archive.name)
+        if not match or match[1] != expected_source:
+            reject("archive_source_mismatch")
+        revision, arch = match.groups()
+        version = "candidate-" + revision
+    else:
+        match = RELEASE_ARCHIVE.fullmatch(archive.name)
+        if not match or match[1] != expected_version or match[2] != expected_source:
+            reject("release_identity_mismatch")
+        version, revision, arch = match.groups()
+        required = REQUIRED | {"LICENSE", "NOTICE"}
     root = archive.name.removesuffix(".tar.gz")
     sidecar = read_metadata(archive.with_name(archive.name + ".sha256"))
     expected = re.fullmatch(r"([0-9a-f]{64})  " + re.escape(archive.name) + r"\n", sidecar)
@@ -177,8 +188,8 @@ def verify_candidate(archive, expected_source, extract_to=None):
             with gzip.GzipFile(fileobj=compressed) as zipped, tempfile.TemporaryFile() as raw:
                 copy_bounded(zipped, raw, MAX_TAR)
                 raw.seek(0)
-                hashes = inspect_tar(raw, staged, root)
-        migrations = verify_metadata(staged, hashes, revision, arch)
+                hashes = inspect_tar(raw, staged, root, required)
+        migrations = verify_metadata(staged, hashes, revision, arch, version)
 
         if extract_to is not None:
             parent = Path(extract_to)
@@ -202,17 +213,20 @@ def main():
     parser.add_argument("archive", type=Path, help="candidate .tar.gz with adjacent .sha256")
     parser.add_argument("--expect-source", required=True, help="40-character SHA from the trusted CI run")
     parser.add_argument("--extract-to", type=Path, help="existing trusted directory; creates a new candidate subdirectory")
+    parser.add_argument("--expect-version", help="explicit trusted stable release version; default verifies candidates only")
     args = parser.parse_args()
+    marker = "release_verify" if args.expect_version is not None else "candidate_verify"
     try:
-        revision, arch, migrations = verify_candidate(args.archive, args.expect_source, args.extract_to)
+        revision, arch, migrations = verify_candidate(args.archive, args.expect_source, args.extract_to, expected_version=args.expect_version)
     except InvalidCandidate as error:
-        parser.exit(1, f"candidate_verify=FAIL reason={error}\n")
+        parser.exit(1, f"{marker}=FAIL reason={error}\n")
     except FileExistsError:
-        parser.exit(1, "candidate_verify=FAIL reason=destination_exists\n")
+        parser.exit(1, f"{marker}=FAIL reason=destination_exists\n")
     except (OSError, UnicodeError, ValueError, tarfile.TarError, EOFError, zlib.error):
-        parser.exit(1, "candidate_verify=FAIL reason=unreadable_or_invalid_input\n")
+        parser.exit(1, f"{marker}=FAIL reason=unreadable_or_invalid_input\n")
     extracted = "yes" if args.extract_to is not None else "no"
-    print(f"candidate_verify=PASS source_sha={revision} os=linux arch={arch} "
+    version_field = f" version={args.expect_version}" if args.expect_version is not None else ""
+    print(f"{marker}=PASS{version_field} source_sha={revision} os=linux arch={arch} "
           f"binaries=5 numbered_migrations={migrations} extracted={extracted} "
           "executed=false signature_verified=false production=false")
 
