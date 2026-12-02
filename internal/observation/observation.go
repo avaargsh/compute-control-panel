@@ -48,6 +48,8 @@ type ResourceRef struct {
 	Name            string `json:"name"`
 	UID             string `json:"uid,omitempty"`
 	ResourceVersion string `json:"resource_version,omitempty"`
+	// NodeUID is the owning Kubernetes Node, never a physical device UID.
+	NodeUID string `json:"node_uid,omitempty"`
 }
 
 // Quantity is a Kubernetes Node-reported resource quantity. It is not a
@@ -112,6 +114,12 @@ func Project(record Record, now time.Time) (View, error) {
 	case !now.Before(record.ExpiresAt):
 		view.Status = StatusStale
 		view.ReasonCode = "OBSERVATION_EXPIRED"
+	case record.Resource.Kind == "NodeGPUResource":
+		// A Node resource counter cannot establish available hardware, even
+		// if a reader supplies a positive condition alongside the quantity.
+		if record.Condition != ConditionUnknown || view.ReasonCode == "" {
+			view.ReasonCode = "NODE_ALLOCATABLE_NOT_FREE_CAPACITY"
+		}
 	default:
 		switch record.Condition {
 		case ConditionAvailable:
