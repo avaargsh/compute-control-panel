@@ -149,7 +149,20 @@ deny_scoped 'PodResources endpoint is not a filesystem socket' \
 touch "$run_dir/regular.sock"
 deny_scoped 'PodResources endpoint is not a filesystem socket' \
   "${scoped_env[@]}" "${scoped_identity[@]}" CCP_GPU_PODRESOURCES_SOCKET="$run_dir/regular.sock" "$scoped_binary" --observe-node-gpu
-ln -s "$run_dir/regular.sock" "$run_dir/link.sock"
+# Bind a real Unix socket inode and close the descriptor before invocation.
+# A symlink to a regular file would also fail with stat(), masking a
+# regression from Lstat() to Stat(). No server is started by this fixture.
+python3 - "$run_dir/real.sock" <<'PY'
+import socket
+import sys
+
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+    sock.bind(sys.argv[1])
+PY
+ln -s "$run_dir/real.sock" "$run_dir/link.sock"
+test -S "$run_dir/real.sock"
+test -L "$run_dir/link.sock"
+test -S "$run_dir/link.sock"
 deny_scoped 'PodResources endpoint is not a filesystem socket' \
   "${scoped_env[@]}" "${scoped_identity[@]}" CCP_GPU_PODRESOURCES_SOCKET="$run_dir/link.sock" "$scoped_binary" --observe-node-gpu
 status=0
@@ -158,7 +171,7 @@ test "$status" -eq 2
 test ! -s "$run_dir/scoped-denied.json"
 grep -F 'unsupported arguments' "$run_dir/scoped-denied.log" >/dev/null
 if grep -F 'control plane listening' "$run_dir/scoped-denied.log"; then exit 1; fi
-printf '%s\n' 'installed_scoped_gpu_denial=PASS missing=denied relative=denied absent_socket=denied regular_file=denied symlink=denied mixed_flags=denied stdout=empty listener=none'
+printf '%s\n' 'installed_scoped_gpu_denial=PASS missing=denied relative=denied absent_socket=denied regular_file=denied symlink_to_socket=denied mixed_flags=denied stdout=empty listener=none'
 
 # Live Console is now part of the local install, but requires credentials.
 "$bundle/bin/ccp-console" --help 2>&1 | grep -F 'validate local configuration without listening or contacting Kubernetes'
