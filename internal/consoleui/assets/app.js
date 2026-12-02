@@ -41,6 +41,10 @@ const statusNames = {
   STALE: "观察过期",
 };
 const statusValues = new Set(Object.keys(statusNames));
+// Freshness is an observation-time property, not a device health verdict.
+const gpuFreshnessNames = { CURRENT: "观察有效", UNKNOWN: "时间未验证", STALE: "观察过期" };
+const nodeStatusOptions = [["ALL", "全部状态"], ["ATTENTION", "全部需关注"], ...Object.entries(statusNames)];
+const gpuStatusOptions = [["ALL", "全部观察"], ...Object.entries(gpuFreshnessNames)];
 const reasonMessages = {
   NODE_UNSCHEDULABLE: "节点已标记不可调度；检查维护计划。",
   NODE_TERMINATING: "节点正在删除；确认替换计划。",
@@ -93,6 +97,18 @@ function effectiveStatus(item, now) {
 function pill(item, now) {
   const status = effectiveStatus(item, now);
   return node("span", "pill " + status, statusNames[status]);
+}
+
+function gpuFreshnessPill(item, now) {
+  const freshness = observationFreshness(item, now);
+  return node("span", "pill " + freshness, gpuFreshnessNames[freshness]);
+}
+
+function gpuStatusCell(item, now) {
+  const box = node("div", "gpu-observation-state");
+  box.append(gpuFreshnessPill(item, now));
+  box.append(evidenceField("物理设备状态", "未验证"));
+  return box;
 }
 
 // Evidence is rendered as text only. Never derive an owning Node UID from
@@ -437,7 +453,20 @@ function syncRecordControls() {
   const query = filter?.query ?? "";
   const status = filter?.status ?? "ALL";
   if ($("record-query").value !== query) $("record-query").value = query;
-  if ($("record-status").value !== status) $("record-status").value = status;
+  const gpuPage = state.page === "gpus";
+  const select = $("record-status");
+  const choices = gpuPage ? gpuStatusOptions : nodeStatusOptions;
+  $("record-status-label").textContent = gpuPage ? "观察新鲜度" : "状态筛选";
+  if (select.children.length !== choices.length ||
+      choices.some(([value, label], i) => select.children[i].value !== value || select.children[i].textContent !== label)) {
+    clear(select);
+    for (const [value, label] of choices) {
+      const option = node("option", "", label);
+      option.value = value;
+      select.append(option);
+    }
+  }
+  if (select.value !== status) select.value = status;
   syncResourceFilter(filter);
   const comparisonVisible = state.page === "gpus" && !state.failed;
   $("record-comparison-field").hidden = !comparisonVisible;
@@ -454,9 +483,13 @@ function recordMatches(item, filter, now) {
   if (filter.resourceName !== "" &&
       (item.resource?.kind !== "NodeGPUResource" || reportedResourceName(item) !== filter.resourceName)) return false;
   if (filter.comparison !== "ALL" && compareReported(item, now).kind !== filter.comparison) return false;
-  const status = effectiveStatus(item, now);
-  if (filter.status === "ATTENTION" && status === "AVAILABLE") return false;
-  if (filter.status !== "ALL" && filter.status !== "ATTENTION" && status !== filter.status) return false;
+  if (item.resource?.kind === "NodeGPUResource") {
+    if (filter.status !== "ALL" && observationFreshness(item, now) !== filter.status) return false;
+  } else {
+    const status = effectiveStatus(item, now);
+    if (filter.status === "ATTENTION" && status === "AVAILABLE") return false;
+    if (filter.status !== "ALL" && filter.status !== "ATTENTION" && status !== filter.status) return false;
+  }
   const query = filter.query.trim().toLowerCase();
   if (!query) return true;
   const resource = item.resource;
@@ -748,8 +781,9 @@ function renderGPUDetail(item, now) {
   primary.append(evidenceField("Capacity（上报）", reportedQuantity(item, "capacity") ?? "未上报或无效"));
   primary.append(evidenceField("Allocatable（上报）", reportedQuantity(item, "allocatable") ?? "未上报或无效"));
   primary.append(evidenceField("上报数量核对", comparisonText(item, now)));
-  primary.append(node("div", "evidence-label", "资源观察状态（非物理设备状态）"));
-  primary.append(pill(item, now));
+  primary.append(node("div", "evidence-label", "观察新鲜度（非物理设备状态）"));
+  primary.append(gpuFreshnessPill(item, now));
+  primary.append(evidenceField("物理设备状态", "未验证"));
   fields.append(primary);
   fields.append(identityEvidence(item));
   fields.append(observationWindow(item));
@@ -1011,12 +1045,12 @@ function renderGPUs(root, now) {
       identityEvidence(item),
       node("span", "mono", reportedQuantity(item, "capacity") ?? "—"),
       node("span", "mono", reportedQuantity(item, "allocatable") ?? "—"),
-      pill(item, now),
+      gpuStatusCell(item, now),
       diagnostics,
       observationWindow(item),
     ];
   });
-  const table = panel("GPU 资源记录", "原始上报含过期记录 · 不是设备清单或使用率", ["资源名", "节点", "身份与来源", "容量", "Allocatable", "状态", "诊断", "观察窗口"], rows, page.items.length ? undefined : recordEmptyState(page.hasRecords, "gpu", "GPU 资源记录"), true);
+  const table = panel("GPU 资源记录", "观察有效不代表设备健康 · 原始上报不是设备清单或使用率", ["资源名", "节点", "身份与来源", "容量", "Allocatable", "观察新鲜度", "诊断", "观察窗口"], rows, page.items.length ? undefined : recordEmptyState(page.hasRecords, "gpu", "GPU 资源记录"), true);
   appendRecordPageFooter(table, page, "GPU 资源记录");
   root.append(table);
   root.append(note("该视图不包含 PCIe 拓扑、HBM、GPU 使用率、物理设备 UID 或 GPU RELEASED。引入真实 DRA/HAMi 证据前，不得用于成本 FINAL。"));
@@ -1572,7 +1606,9 @@ $("record-query").addEventListener("input", () => changeRecordFilter(filter => {
 }));
 $("record-status").addEventListener("change", () => changeRecordFilter(filter => {
   const status = $("record-status").value;
-  filter.status = statusValues.has(status) || status === "ATTENTION" ? status : "ALL";
+  const choices = state.page === "gpus" ? gpuStatusOptions : nodeStatusOptions;
+  if (!choices.some(([value]) => value === status)) return;
+  filter.status = status;
   filter.page = 0;
 }));
 $("record-resource").addEventListener("change", () => {

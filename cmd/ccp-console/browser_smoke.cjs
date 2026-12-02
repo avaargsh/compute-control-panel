@@ -180,6 +180,19 @@ async function main() {
       assert.equal(await evaluate(byID("page-title") + ".textContent"), "GPU 资源上报");
       assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 2 / 2 · 显示 1–2");
       assert.equal(await evaluate("document.activeElement.id"), "record-resource");
+      assert.equal(await evaluate(byID("record-status-label") + ".textContent"), "观察新鲜度");
+      assert.deepEqual(await evaluate(`Array.from(${byID("record-status")}.options, o => o.value)`), ["ALL", "CURRENT", "UNKNOWN", "STALE"]);
+      const selectFreshness = value => evaluate(byID("record-status") + ".value=" + JSON.stringify(value) + ";" + byID("record-status") + '.dispatchEvent(new Event("change", {bubbles:true}))');
+      await selectFreshness("CURRENT");
+      assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 2 / 2 · 显示 1–2");
+      assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("#view .panel:last-of-type tbody .pill"), e => e.textContent)'), ["观察有效", "观察有效"]);
+      assert.ok((await evidence("#view .panel:last-of-type tbody tr")).every(fields => fields["物理设备状态"] === "未验证"));
+      for (const value of ["UNKNOWN", "STALE"]) {
+        await selectFreshness(value);
+        assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 0 / 2");
+      }
+      await selectFreshness("ALL");
+      console.log("installed_demo_gpu_freshness=PASS current_filter=verified unknown_expired_filter=verified physical_status=unverified");
       // Compare current declared counts without converting them into utilization.
       assert.equal(await evaluate(byID("gpu-comparison-counts") + ".textContent"), "差异 1 · 相等 1 · 不可比较 0");
       await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 667, deviceScaleFactor: 1, mobile: false });
@@ -578,7 +591,7 @@ async function main() {
       }
     })()`);
     assert.deepEqual(gpuExpiryFrame, {
-      before: {totals: [["2","1"], ["4","3"], ["8","6"]], statuses: ["未验证", "未验证", "未验证"]},
+      before: {totals: [["2","1"], ["4","3"], ["8","6"]], statuses: ["观察有效", "观察有效", "观察有效"]},
       after: {totals: Array(3).fill(["观察过期","观察过期"]), statuses: Array(3).fill("观察过期")},
     }, "resource totals and raw row freshness agree across the boundary");
     assert.equal(await evaluate('getComputedStyle(document.getElementById("record-filter")).display === "none"'), false);
@@ -595,7 +608,7 @@ async function main() {
     })()`);
     assert.deepEqual(narrow, {
       noHorizontalScroll: true,
-      visibleLabels: ["资源名", "节点", "身份与来源", "容量", "Allocatable", "状态", "诊断", "观察窗口"],
+      visibleLabels: ["资源名", "节点", "身份与来源", "容量", "Allocatable", "观察新鲜度", "诊断", "观察窗口"],
     }, "GPU provenance and diagnostics must fit the narrow viewport");
     assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 3 / 3 · 显示 1–3");
     assert.equal(await evaluate(byID("record-prev") + ".disabled && " + byID("record-next") + ".disabled"), true);
@@ -618,7 +631,7 @@ async function main() {
     assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("#view .panel:last-of-type tbody tr"), row => row.cells[0].lastElementChild.textContent)'), ["nvidia.com/mig-1g.10gb"]);
     assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("#view .metric-value"), e => e.textContent)'), metrics);
     assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("#view .panel:first-of-type tbody tr"), row => Array.from(row.cells, cell => cell.lastElementChild.textContent))'), rows);
-    await evaluate(byID("record-status") + '.value="AVAILABLE";' + byID("record-status") + '.dispatchEvent(new Event("change", {bubbles:true}))');
+    await evaluate(byID("record-status") + '.value="STALE";' + byID("record-status") + '.dispatchEvent(new Event("change", {bubbles:true}))');
     assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 0 / 3");
     assert.ok((await view()).includes("没有符合筛选条件的记录"));
     assert.equal(await evaluate(byID("record-empty-refresh") + " === null"), true);

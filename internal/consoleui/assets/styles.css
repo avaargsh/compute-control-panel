@@ -139,6 +139,8 @@ tbody tr:hover { background: #fafdfd; }
 .pill.DEGRADED, .pill.STALE { color: #93600e; background: #fff4d7; }
 .pill.UNAVAILABLE { color: #a33139; background: #fde8e9; }
 .pill.UNKNOWN { color: #67738c; background: #edf0f6; }
+.pill.CURRENT { color: #245b79; background: #e9f2f9; }
+.gpu-observation-state { display: grid; justify-items: start; gap: 7px; }
 .note { border: 1px solid #d9e5f1; color: #526982; background: #f2f7fd; padding: 14px 18px; border-radius: 9px; font-size: 11px; line-height: 1.8; margin-bottom: 18px; }
 .empty-state { text-align: center; color: #7b8b9c; border: 1px dashed #d0dae5; padding: 65px 20px; border-radius: 10px; background: #fff; font-size: 13px; }
 .record-empty { border: 0; border-top: 1px solid #e3e9f0; padding: 30px 20px; }

@@ -388,6 +388,7 @@ if [[ -n "${CCP_TEST_CHROME:-}" ]]; then
   printf '%s\n' "$browser_log"
   grep -Fx 'installed_demo_chromium=PASS data_mode=demo diagnostic_journey=verified mobile=verified physical_gpu=false' <<<"$browser_log"
   grep -Fx 'installed_demo_gpu_comparison=PASS counts=verified drilldown=verified keyboard=verified mobile=320 physical_gpu=false' <<<"$browser_log"
+  grep -Fx 'installed_demo_gpu_freshness=PASS current_filter=verified unknown_expired_filter=verified physical_status=unverified' <<<"$browser_log"
   grep -Fx 'installed_demo_dashboard_tasks=PASS attention=verified gpu_entry=verified focus=verified responsive=320,390,768,1024,1440 physical_gpu=false' <<<"$browser_log"
   grep -Fx 'installed_demo_attention_breakdown=PASS status_filter=verified focus=verified responsive=320,390,768,1024,1440 zero_disabled=verified' <<<"$browser_log"
 else

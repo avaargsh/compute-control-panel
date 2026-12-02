@@ -194,8 +194,47 @@ test("expired or invalid-time records prevent a misleading current total", async
 test("a fresh GPU counter cannot display an available physical-device status", async () => {
   const result = await preview([{ ...quantity("4"), status: "AVAILABLE" }]);
   assert.equal(metric(result.gpus, "Node 上报 Capacity"), "4");
+  assert.ok(result.gpus.includes("观察有效"));
+  assert.ok(result.gpus.includes("物理设备状态"));
   assert.ok(result.gpus.includes("未验证"));
   assert.equal(result.gpus.includes("正常"), false);
+});
+
+test("GPU freshness selector distinguishes current, expired and unverified timestamps without implying device health", async () => {
+  const ui = await preview([
+    nodeRecord("ready", "AVAILABLE", ""),
+    {...quantity("4", "3", "example.com/current"), status: "AVAILABLE"},
+    {...quantity("6", "5", "example.com/expired"), expires_at: "2026-11-25T00:00:00Z"},
+    {...quantity("7", "6", "example.com/future"), observed_at: "2026-11-25T00:00:10Z"},
+    {...quantity("8", "7", "example.com/invalid"), expires_at: "invalid"},
+  ]);
+  const options = () => ui.get("record-status").children.map(option => option.value);
+  const records = () => ui.rowTexts().filter(row => row.includes("物理设备状态"));
+  assert.deepEqual(options(), ["ALL", "CURRENT", "UNKNOWN", "STALE"]);
+  assert.equal(ui.get("record-status-label").textContent, "观察新鲜度");
+  assert.equal(records().length, 4);
+  for (const row of records()) {
+    assert.ok(row.includes("未验证"));
+    assert.ok(!row.includes("正常"));
+  }
+  for (const [value, label, count] of [["CURRENT", "观察有效", 1], ["UNKNOWN", "时间未验证", 2], ["STALE", "观察过期", 1]]) {
+    statusFilter(ui, value);
+    assert.equal(ui.get("record-count").textContent, `匹配 ${count} / 4 · 显示 1–${count}`);
+    assert.equal(records().length, count);
+    assert.ok(records().every(row => row.includes(label)));
+  }
+  // A Node-only status cannot widen the GPU filter.
+  statusFilter(ui, "AVAILABLE");
+  assert.equal(ui.get("record-status").value, "STALE");
+  assert.equal(ui.get("record-count").textContent, "匹配 1 / 4 · 显示 1–1");
+  ui.selectClusters();
+  assert.deepEqual(options(), ["ALL", "ATTENTION", "AVAILABLE", "DEGRADED", "UNAVAILABLE", "UNKNOWN", "STALE"]);
+  assert.equal(ui.get("record-status-label").textContent, "状态筛选");
+  statusFilter(ui, "AVAILABLE");
+  assert.equal(ui.get("record-count").textContent, "匹配 1 / 1 · 显示 1–1");
+  ui.selectGPUs();
+  assert.equal(ui.get("record-status").value, "STALE");
+  assert.equal(ui.readCount(), 1);
 });
 
 test("GPU quantity comparison counts records, not devices, and refuses invalid or expired evidence", async () => {
@@ -386,7 +425,7 @@ test("empty filter results restore all records locally and stale reset cannot wi
   const items = [quantity("4", "3", "nvidia.com/gpu"), quantity("8", "6", "example.com/slice")];
   const ui = await preview(items);
   resourceFilter(ui, "nvidia.com/gpu");
-  statusFilter(ui, "AVAILABLE");
+  statusFilter(ui, "STALE");
   query(ui, "not-found");
   assert.equal(ui.get("record-count").textContent, "匹配 0 / 2");
   const stale = ui.emptyAction("reset");
@@ -455,9 +494,9 @@ test("exact resource type separates prefix-neighbor accelerators and combines wi
   query(ui, "shared");
   assert.equal(ui.get("record-count").textContent, "匹配 0 / 4");
   query(ui, "");
-  statusFilter(ui, "AVAILABLE");
+  statusFilter(ui, "STALE");
   assert.equal(ui.get("record-count").textContent, "匹配 0 / 4");
-  statusFilter(ui, "UNKNOWN");
+  statusFilter(ui, "CURRENT");
   assert.equal(ui.get("record-count").textContent, "匹配 2 / 4 · 显示 1–2");
   ui.selectClusters();
   assert.equal(ui.get("record-resource-field").hidden, true);
@@ -491,7 +530,7 @@ test("resource summary actions clear conflicting filters and retain full totals"
     quantity("1", "1", ""),
   ]);
   query(ui, "shared");
-  statusFilter(ui, "AVAILABLE");
+  statusFilter(ui, "STALE");
   resourceFilter(ui, "nvidia.com/gpu-shared");
   assert.equal(ui.get("record-count").textContent, "匹配 0 / 4");
   const oldAction = ui.groupAction("nvidia.com/gpu");
@@ -730,7 +769,7 @@ test("Dashboard starts with a health-aware task choice, not an empty alert list"
   assert.equal(ui.get("record-count").textContent, "匹配 1 / 1 · 显示 1–1");
   ui.selectGPUs();
   query(ui, "not-found");
-  statusFilter(ui, "AVAILABLE");
+  statusFilter(ui, "STALE");
   resourceFilter(ui, "example.com/gpu");
   ui.selectDashboard();
   ui.click("查看 GPU 资源上报");
@@ -832,14 +871,14 @@ test("a refreshed GPU report follows only its unique owning identity, not a row 
   const items = pagedInventory();
   const ui = await preview(items);
   query(ui, "example.com/gpu");
-  statusFilter(ui, "UNKNOWN");
+  statusFilter(ui, "CURRENT");
   ui.click("example.com/gpu"); // first report belongs to uid-0
   assert.ok(ui.view().includes("GPU 资源上报详情"));
   const updated = items.map(item => item.resource.node_uid === "uid-0"
     ? {...item, message: "fresh counter evidence"} : item).reverse();
   await ui.replaceItems(updated);
   assert.equal(ui.get("record-count").textContent, "匹配 51 / 51 · 显示 51–51");
-  assert.equal(ui.get("record-status").value, "UNKNOWN");
+  assert.equal(ui.get("record-status").value, "CURRENT");
   assert.ok(ui.view().includes("GPU 资源上报详情") && ui.view().includes("fresh counter evidence"));
   assert.ok(ui.view().includes("uid-0"));
   await ui.replaceItems(updated.map(item => item.resource.node_uid === "uid-0"
@@ -1123,7 +1162,7 @@ test("GPU totals, filtered rows and diagnostic detail use the same clock and imm
   const ui = await transitions({ includeGPU: true });
   ui.showGPUs();
   ui.click("example.com/gpu");
-  statusFilter(ui, "UNKNOWN");
+  statusFilter(ui, "CURRENT");
   ui.advance(999, false);
   ui.jumpAfterClockReads(1, 1);
   ui.resume();
