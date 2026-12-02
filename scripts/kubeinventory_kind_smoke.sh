@@ -204,6 +204,50 @@ CCP_KIND_LEASE_NODE_UID="$node_uid" \
 GOTOOLCHAIN=local \
   go test -count=1 -timeout=3m -run '^TestKind(InventoryLeastPrivilege|NodeLeaseUIDPinnedRead)$' -v ./internal/kubeinventory
 
+# Reuse the same disposable cluster, list-only identity and denied identity
+# for the real Chromium -> authenticated Live Console -> Kind API path.
+if [[ "${CCP_KIND_BROWSER_SMOKE:-}" == "1" ]]; then
+  chrome="$(command -v google-chrome || command -v chromium)"
+  "$chrome" --version
+  node -e 'if (typeof WebSocket !== "function") process.exit(1)'
+  node --check cmd/ccp-console/browser_smoke.cjs
+  CCP_TEST_BROWSER_KIND=1 \
+  CCP_TEST_CHROME="$chrome" \
+  CCP_KIND_API_SERVER="$server" \
+  CCP_KIND_CA_FILE="$dir/ca.pem" \
+  CCP_KIND_ALLOWED_TOKEN_FILE="$dir/allow.token" \
+  CCP_KIND_DENIED_TOKEN_FILE="$dir/deny.token" \
+  CCP_KIND_LEASE_NODE="$node_name" \
+    go test -count=1 -timeout=90s -run '^TestLiveConsoleKindChromium
+if [[ "${CCP_KIND_HOST_LIVENESS_SMOKE:-}" == "1" ]]; then
+  [[ -n "${DATABASE_URL:-}" ]] || { echo "disposable DATABASE_URL required" >&2; exit 2; }
+  CCP_KIND_API_SERVER="$server" \
+  CCP_KIND_CA_FILE="$dir/ca.pem" \
+  CCP_KIND_LEASE_TOKEN_FILE="$dir/lease-allow.token" \
+  CCP_KIND_DENIED_TOKEN_FILE="$dir/deny.token" \
+  CCP_KIND_LEASE_NODE="$node_name" \
+  CCP_KIND_LEASE_NODE_UID="$node_uid" \
+  GOTOOLCHAIN=local \
+    go test -count=1 -timeout=3m -run '^TestKindHostLivenessPostgres$' -v ./internal/store/postgres | tee "$dir/host-liveness.log"
+  grep -F -- '--- PASS: TestKindHostLivenessPostgres' "$dir/host-liveness.log"
+  grep -F -- 'kind_pool_host_receipt=PASS postgres=real kubelet=real gpu_inventory=fixture physical_capacity=false' "$dir/host-liveness.log"
+  grep -F -- 'kind_pool_persisted_authority=PASS postgres=real kubelet=real grant=restricted signer=database gpu_inventory=fixture physical_capacity=false' "$dir/host-liveness.log"
+  grep -F -- 'kind_pool_reader_preflight=PASS postgres=real host_routes=required' "$dir/host-liveness.log"
+  if grep -F -- '--- SKIP:' "$dir/host-liveness.log"; then
+    echo "joint Host liveness acceptance was skipped" >&2
+    exit 1
+  fi
+  printf 'verified_joint_host_liveness_source_sha=%s\n' "$source_commit"
+fi
+
+echo "L2 Kubernetes Node list and UID-bound Lease GET, scoped RBAC accepted for $source_commit"
+echo "No GPU device plugin, device allocation or L3 hardware evidence was tested"
+ -v ./cmd/ccp-console | tee "$dir/browser.log"
+  grep -Eq '^--- PASS: TestLiveConsoleKindChromium ' "$dir/browser.log"
+  grep -Fq 'live_console_kind_chromium=PASS upstream=real-kind rbac=denied no_gpu=true physical_gpu=false' "$dir/browser.log"
+  if grep -F -- '--- SKIP:' "$dir/browser.log"; then exit 1; fi
+fi
+
 # Optional for local runs; hosted workflow always enables joint acceptance.
 if [[ "${CCP_KIND_HOST_LIVENESS_SMOKE:-}" == "1" ]]; then
   [[ -n "${DATABASE_URL:-}" ]] || { echo "disposable DATABASE_URL required" >&2; exit 2; }
