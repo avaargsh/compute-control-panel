@@ -173,6 +173,87 @@ grep -F 'unsupported arguments' "$run_dir/scoped-denied.log" >/dev/null
 if grep -F 'control plane listening' "$run_dir/scoped-denied.log"; then exit 1; fi
 printf '%s\n' 'installed_scoped_gpu_denial=PASS missing=denied relative=denied absent_socket=denied regular_file=denied symlink_to_socket=denied mixed_flags=denied stdout=empty listener=none'
 
+# Exercise the installed database preflight before any deployment writes.
+# A local TCP fixture only records connection attempts; it is not PostgreSQL.
+python3 - "$bundle/bin/compute-control-panel" <<'PY'
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+
+with tempfile.TemporaryDirectory() as directory, socket.socket() as server:
+    identity = Path(directory) / "identity.dsn"
+    reader = Path(directory) / "reader.dsn"
+    secret = "synthetic-test-secret-only"
+    server.bind(("127.0.0.1", 0))
+    server.listen()
+    server.settimeout(0.1)
+    port = server.getsockname()[1]
+    attempted = threading.Event()
+    stop = threading.Event()
+
+    def accept():
+        while not stop.is_set():
+            try:
+                conn, _ = server.accept()
+                attempted.set()
+                conn.close()
+            except TimeoutError:
+                pass
+
+    worker = threading.Thread(target=accept, daemon=True)
+    worker.start()
+
+    def dsn(user, endpoint=port, options="sslmode=disable", host="127.0.0.1"):
+        return f"postgres://{user}:{secret}@{host}:{endpoint}/pooldb?{options}"
+
+    def write(path, value):
+        path.write_text(value + "\n")
+        path.chmod(0o600)
+
+    env = dict(PATH=os.environ["PATH"], LISTEN_ADDR="invalid", DATABASE_URL="not-used",
+               CCP_POOL_IDENTITY_DSN_FILE=str(identity), CCP_POOL_READER_DSN_FILE=str(reader),
+               CCP_POOL_IDENTITY_LOGIN="identity", CCP_POOL_READER_LOGIN="reader",
+               CCP_POOL_DATABASE="pooldb", CCP_POOL_HOST_ROUTES="required")
+    cases = [
+        ("missing_credentials", dsn("reader"), {"CCP_POOL_IDENTITY_DSN_FILE": ""}),
+        ("same_login", dsn("reader"), {"CCP_POOL_READER_LOGIN": "identity"}),
+        ("relative_path", dsn("reader"), {"CCP_POOL_READER_DSN_FILE": "reader.dsn"}),
+        ("wrong_login", dsn("wrong"), {}),
+        ("endpoint_drift", dsn("reader", endpoint=port + 1 if port < 65535 else port - 1), {}),
+        ("duplicate_tls", dsn("reader", options="sslmode=disable&sslmode=verify-full"), {}),
+        ("host_override", dsn("reader", options="sslmode=disable&host=example.invalid"), {}),
+        ("remote_plaintext", dsn("reader", host="192.0.2.1"), {}),
+        ("oversized", "x" * 8193, {}),
+        ("bad_host_route_mode", dsn("reader"), {"CCP_POOL_HOST_ROUTES": "maybe"}),
+    ]
+
+    def check(extra, expected):
+        result = subprocess.run([sys.argv[1], "--check-pool-database"],
+                                env=env | extra, capture_output=True, text=True, timeout=15)
+        assert result.returncode == 1 and not result.stdout
+        assert expected in result.stderr
+        assert secret not in result.stderr and "control plane listening" not in result.stderr
+
+    try:
+        write(identity, dsn("identity"))
+        for name, value, extra in cases:
+            write(reader, value)
+            check(extra, "invalid configuration or credential file")
+            assert not attempted.is_set(), name
+        write(reader, dsn("reader"))
+        check({}, "database connection or authority denied")
+        assert attempted.wait(1), "valid config never reached the local TCP fixture"
+        print("installed_pool_preflight_negative=PASS cases=11 invalid_connection=none "
+              "valid_connection=attempted secret=redacted stdout=empty listener=none postgres=not_real")
+    finally:
+        stop.set()
+        worker.join(timeout=1)
+PY
+
 # Live Console is now part of the local install, but requires credentials.
 "$bundle/bin/ccp-console" --help 2>&1 | grep -F 'validate local configuration without listening or contacting Kubernetes'
 status=0
