@@ -217,3 +217,7 @@ Key entry points:
 - [Reliability acceptance](docs/testing/RELIABILITY-ACCEPTANCE.md)
 
 These are design contracts; external acceptance (live Provider/Kueue/DRA, production tenant isolation) remains open.
+
+## License
+
+Compute Control Panel project code is licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for attribution. Third-party components retain their own license terms and notices. This project license is not a claim that the complete distribution's third-party license inventory has been cleared.
