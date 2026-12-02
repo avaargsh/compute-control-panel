@@ -86,6 +86,18 @@ jobs:
           path: .pool-main-baseline
           sparse-checkout: migrations
           persist-credentials: false
+      - name: Provision dedicated database roles in disposable CI database
+        env:
+          PGPASSWORD: compute-ci
+        run: >-
+          psql --host=127.0.0.1 --username=postgres --dbname=postgres
+          --set=ON_ERROR_STOP=1
+          --command="CREATE ROLE ccp_provider_audit_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+          --command="CREATE ROLE ccp_host_identity_guard_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+          --command="CREATE ROLE ccp_host_session_guard_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+          --command="CREATE ROLE ccp_host_session_writer LOGIN PASSWORD 'host-session-ci-only' NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+          --command="CREATE ROLE ccp_kueue_job_binding LOGIN PASSWORD 'kueue-binding-ci-only' NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+          --command="CREATE ROLE ccp_dra_receipt_ingest LOGIN PASSWORD 'dra-ingest-ci-only' NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
       - name: Require actual candidate archive against disposable PostgreSQL
         shell: bash
         env:
