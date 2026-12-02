@@ -266,9 +266,11 @@ async function main() {
       await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 667, deviceScaleFactor: 1, mobile: false });
       await until(() => evaluate("innerWidth === 320 && innerHeight === 667"), "short mobile dashboard viewport");
       assert.equal(await evaluate(`(() => {
-        const b = ${byID("node-attention-action")}.getBoundingClientRect();
-        return b.top >= 0 && b.bottom <= innerHeight && b.height >= 44;
-      })()`), true, "the primary Demo action is fully visible on the first 320×667 viewport");
+        return ["node-attention-action", "dashboard-gpu-nodes-action"].every(id => {
+          const b = document.getElementById(id).getBoundingClientRect();
+          return b.top >= 0 && b.bottom <= document.documentElement.clientHeight && b.height >= 44;
+        }) && document.documentElement.scrollWidth <= document.documentElement.clientWidth;
+      })()`), true, "both primary Demo tasks are fully visible without horizontal overflow on the 320×667 viewport");
       for (const width of [320, 390, 768, 1024, 1440]) {
         await send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
         await until(() => evaluate("innerWidth === " + width), "dashboard viewport " + width);
@@ -293,6 +295,32 @@ async function main() {
       assert.equal(await evaluate("document.activeElement.id"), "record-status");
       await evaluate('document.querySelector(\'[data-page="dashboard"]\').click()');
       console.log("installed_demo_attention_breakdown=PASS status_filter=verified focus=verified responsive=320,390,768,1024,1440 zero_disabled=verified");
+      assert.equal(await evaluate(byID("dashboard-gpu-nodes-action") + ".textContent"), "查看 GPU 上报节点（2）");
+      await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 667, deviceScaleFactor: 1, mobile: false });
+      await until(() => evaluate("innerWidth === 320"), "GPU node task on narrow viewport");
+      await evaluate(byID("dashboard-gpu-nodes-action") + ".focus();renderTimed(true)");
+      assert.equal(await evaluate("document.activeElement.id"), "dashboard-gpu-nodes-action");
+      await send("Input.dispatchKeyEvent", { ...taskEnter, type: "keyDown", text: "\r", unmodifiedText: "\r" });
+      await send("Input.dispatchKeyEvent", { ...taskEnter, type: "keyUp" });
+      assert.equal(await evaluate("document.activeElement.id"), "record-node-gpu");
+      assert.equal(await evaluate(byID("record-node-gpu") + ".value"), "CURRENT");
+      assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 2 / 3 · 显示 1–2");
+      assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("#record-table-集群节点 .node-detail-link"), b => b.textContent)'), ["demo-gpu-nvidia-01", "demo-gpu-ascend-01"]);
+      assert.equal(await evaluate(byID("record-node-gpu") + ".getBoundingClientRect().right <= document.documentElement.clientWidth && " + byID("record-node-gpu") + ".getBoundingClientRect().height >= 44 && document.documentElement.scrollWidth <= document.documentElement.clientWidth"), true);
+      await evaluate(byID("record-status") + '.value="ATTENTION";' + byID("record-status") + '.dispatchEvent(new Event("change",{bubbles:true}))');
+      assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 1 / 3 · 显示 1–1");
+      await evaluate('document.querySelector("#record-table-集群节点 .node-detail-link").click()');
+      assert.equal((await evidence("#view .node-detail"))[0]["Node UID"], "synthetic-node-ascend");
+      await evaluate('document.querySelector(".associated-reports .node-detail-link").click()');
+      assert.equal((await evidence("#view .gpu-detail"))[0]["物理设备状态"], "未验证");
+      await evaluate(byID("gpu-detail-close") + ".click()");
+      assert.equal(await evaluate(byID("record-node-gpu") + ".value"), "CURRENT");
+      assert.equal(await evaluate("document.activeElement.closest('.associated-reports') !== null"), true);
+      await evaluate(byID("record-reset") + ".click()");
+      assert.equal(await evaluate(byID("record-node-gpu") + ".value"), "ALL");
+      assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 3 / 3 · 显示 1–3");
+      await evaluate(`document.querySelector('[data-page="dashboard"]').click()`);
+      console.log("installed_demo_gpu_node_task=PASS unique_owners=2 attention=verified node_gpu_return=verified keyboard=verified first_screen=320x667 physical_gpu=false");
       await evaluate(byID("dashboard-gpu-action") + ".focus()");
       await send("Input.dispatchKeyEvent", { ...taskEnter, type: "keyDown", text: "\r", unmodifiedText: "\r" });
       await send("Input.dispatchKeyEvent", { ...taskEnter, type: "keyUp" });
@@ -571,6 +599,16 @@ async function main() {
       assert.deepEqual(await connectionChecks(), ["已校验", "读取成功"]);
       assert.ok((await view()).includes("consumer-fixture-node"));
       await evaluate(`document.querySelector('[data-page="dashboard"]').click()`);
+      assert.equal(await evaluate(byID("dashboard-gpu-nodes-action") + ".textContent"), "查看 GPU 上报节点（1）");
+      await evaluate(byID("dashboard-gpu-nodes-action") + ".focus();renderTimed(true)");
+      assert.equal(await evaluate("document.activeElement.id"), "dashboard-gpu-nodes-action");
+      await evaluate(byID("dashboard-gpu-nodes-action") + ".click()");
+      assert.equal(await evaluate(byID("record-node-gpu") + ".value"), "CURRENT");
+      assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 1 / 1 · 显示 1–1");
+      assert.equal(await evaluate("document.activeElement.id"), "record-node-gpu");
+      assert.equal(await evaluate("!liveBusy && liveGPUReferences === null"), true);
+      await evaluate(`document.querySelector('[data-page="dashboard"]').click()`);
+      console.log("installed_live_gpu_node_task=PASS current_owner=verified no_implicit_read=verified mobile=verified");
       assert.equal(await evaluate(`(() => {
         const previous = ${byID("dashboard-gpu-reference-action")};
         previous.focus();

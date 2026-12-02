@@ -616,6 +616,62 @@ function linkedQuantity(owner, name = "example.com/gpu", capacity = "4", allocat
   };
 }
 
+test("dashboard GPU-node task counts unique current owners and drills down without a new read", async () => {
+  const a = nodeRecord("current-a");
+  const b = { ...nodeRecord("current-a", "AVAILABLE"), resource: { ...nodeRecord("current-a").resource, name: "worker-b", cluster_id: "cluster-b" } };
+  const stale = { ...nodeRecord("expired"), expires_at: "2026-11-25T00:00:00Z" };
+  const foreign = nodeRecord("foreign");
+  const recreated = nodeRecord("recreated");
+  const mixed = nodeRecord("mixed");
+  const ambiguous = nodeRecord("ambiguous");
+  const duplicate = { ...ambiguous, resource: { ...ambiguous.resource, resource_version: "43" } };
+  const absent = nodeRecord("missing-report");
+  const items = [a, b, stale, foreign, recreated, mixed, ambiguous, duplicate, absent,
+    linkedQuantity(a), linkedQuantity(a, "example.com/slice"),
+    linkedQuantity(b, "example.com/gpu", "0", "0"), linkedQuantity(stale),
+    { ...linkedQuantity(foreign), project_id: "different-project" },
+    { ...linkedQuantity(recreated), resource: { ...linkedQuantity(recreated).resource, node_uid: "old-uid" } },
+    { ...linkedQuantity(mixed), source_revision: "different-revision" },
+    linkedQuantity(ambiguous)];
+  const ui = await preview(items);
+  ui.selectClusters();
+  query(ui, "missing-report");
+  statusFilter(ui, "UNKNOWN");
+  ui.selectDashboard();
+  assert.ok(ui.view().includes("查看 GPU 上报节点（2）"));
+  ui.click("查看 GPU 上报节点（2）");
+  assert.equal(ui.get("page-title").textContent, "集群与节点");
+  assert.equal(ui.get("record-node-gpu").value, "CURRENT");
+  assert.equal(ui.get("record-query").value, "");
+  assert.equal(ui.get("record-status").value, "ALL");
+  assert.equal(ui.get("record-count").textContent, "匹配 2 / 9 · 显示 1–2");
+  assert.equal(metric(ui.view(), "节点总量"), "9");
+  const visible = ui.rowTexts().filter(row => row.includes("Node UID"));
+  assert.ok(visible.some(row => row.includes("worker-a") && row.includes("cluster-a") && row.includes("current-a")));
+  assert.ok(visible.some(row => row.includes("worker-b") && row.includes("cluster-b") && row.includes("current-a")));
+  assert.ok(!visible.some(row => row.includes("expired") || row.includes("ambiguous") || row.includes("foreign") || row.includes("recreated") || row.includes("mixed")));
+  statusFilter(ui, "ATTENTION");
+  assert.equal(ui.get("record-count").textContent, "匹配 1 / 9 · 显示 1–1");
+  ui.click("worker-a");
+  ui.click("example.com/gpu");
+  ui.click("返回节点详情");
+  assert.ok(ui.view().includes("节点观测详情"));
+  assert.equal(ui.get("record-node-gpu").value, "CURRENT");
+  assert.equal(ui.readCount(), 1);
+  await ui.replaceItems(items.filter(item => item !== a && item !== b));
+  assert.equal(ui.get("record-count").textContent, "匹配 0 / 7");
+  assert.ok(ui.view().includes("没有符合筛选条件的记录"));
+  assert.ok(!ui.view().includes("节点观测详情"));
+  ui.get("record-reset").click();
+  assert.equal(ui.get("record-node-gpu").value, "ALL");
+  assert.equal(ui.get("record-count").textContent, "匹配 7 / 7 · 显示 1–7");
+  ui.selectDashboard();
+  assert.ok(ui.view().includes("查看 GPU 上报节点（0）"));
+  ui.click("查看 GPU 上报节点（0）");
+  assert.equal(ui.get("record-count").textContent, "匹配 0 / 7");
+  assert.ok(ui.view().includes("没有符合筛选条件的记录"));
+});
+
 test("node detail joins only explicitly owned, same-snapshot GPU resource counters", async () => {
   const owner = nodeRecord("selected-owner");
   const linked = linkedQuantity(owner);
@@ -947,7 +1003,7 @@ async function transitions({ observedIn = 0, includeGPU = false } = {}) {
       const found = find(ids.get("view"), element => element.id === id);
       if (found) return found;
     }
-    if (/^(node-record-|gpu-report-|gpu-group-|gpu-comparison-|record-table-|node-detail-close$|gpu-detail-close$|gpu-owner-link$|node-attention-|dashboard-gpu-action$)/.test(id)) return null;
+    if (/^(node-record-|gpu-report-|gpu-group-|gpu-comparison-|record-table-|node-detail-close$|gpu-detail-close$|gpu-owner-link$|node-attention-|dashboard-gpu-action$|dashboard-gpu-nodes-action$)/.test(id)) return null;
     if (!ids.has(id)) ids.set(id, create());
     return ids.get(id);
   };
@@ -1519,7 +1575,7 @@ async function liveLifecycle(load, snapshot = (n, record) => record(n === 2 ? "i
     return element;
   };
   const get = (id) => {
-    if (["gpu-reference-action", "dashboard-gpu-reference-action"].includes(id)) return find(get("view"), child => child.id === id) ?? null;
+    if (["gpu-reference-action", "dashboard-gpu-reference-action", "dashboard-gpu-nodes-action"].includes(id)) return find(get("view"), child => child.id === id) ?? null;
     if (!ids.has(id)) ids.set(id, create());
     return ids.get(id);
   };
@@ -1620,6 +1676,60 @@ async function liveLifecycle(load, snapshot = (n, record) => record(n === 2 ? "i
     hide: () => { doc.visibilityState = "hidden"; doc.visibilitychange(); },
     show: () => { doc.visibilityState = "visible"; doc.visibilitychange(); } };
 }
+
+test("GPU-node task and selected detail expire at the same observation boundary", async () => {
+  const ui = await transitions({includeGPU: true});
+  ui.showDashboard();
+  const original = ui.get("dashboard-gpu-nodes-action");
+  assert.equal(original.textContent, "查看 GPU 上报节点（1）");
+  original.focus();
+  ui.advance(1000);
+  const current = ui.get("dashboard-gpu-nodes-action");
+  assert.equal(current.textContent, "查看 GPU 上报节点（0）");
+  assert.equal(ui.active(), current);
+  current.click();
+  assert.equal(ui.get("record-count").textContent, "匹配 0 / 1");
+  assert.equal(ui.get("record-node-gpu").value, "CURRENT");
+  await ui.get("refresh").click();
+  assert.equal(ui.get("record-count").textContent, "匹配 1 / 1 · 显示 1–1");
+  ui.click("fixture-node");
+  assert.ok(ui.view().includes("节点观测详情"));
+  ui.advance(1000);
+  assert.equal(ui.get("record-count").textContent, "匹配 0 / 1");
+  assert.ok(!ui.view().includes("节点观测详情"));
+  assert.equal(ui.readCount(), 2);
+});
+
+test("GPU-node filter stays narrow across refresh and is cleared at Live session invalidation", async () => {
+  const ui = await liveLifecycle(ctx => vm.runInNewContext(app, ctx, { filename: "app.js" }));
+  const action = ui.get("dashboard-gpu-nodes-action");
+  assert.ok(action);
+  action.focus();
+  ui.repaint();
+  assert.equal(ui.doc.activeElement, ui.get("dashboard-gpu-nodes-action"));
+  ui.get("dashboard-gpu-nodes-action").click();
+  assert.equal(ui.get("record-node-gpu").value, "CURRENT");
+  assert.equal(ui.doc.activeElement, ui.get("record-node-gpu"));
+  assert.equal(ui.reads(), 1);
+  assert.equal(ui.referenceReads(), 0);
+  const pending = ui.get("refresh").click();
+  ui.resolveRead();
+  await pending;
+  assert.equal(ui.get("record-node-gpu").value, "CURRENT");
+  assert.equal(ui.get("record-count").textContent, "匹配 1 / 1 · 显示 1–1");
+  ui.replaceSession();
+  await ui.get("refresh").click();
+  assert.equal(ui.get("record-node-gpu").value, "ALL");
+  ui.get("record-node-gpu").value = "CURRENT";
+  ui.get("record-node-gpu").change();
+  await ui.get("logout").click();
+  assert.equal(ui.get("record-node-gpu").value, "ALL");
+  assert.equal(ui.get("record-node-gpu-field").hidden, true);
+  assert.equal(ui.get("record-node-gpu").disabled, true);
+  assert.equal(ui.referenceReads(), 0);
+  ui.selectDashboard();
+  assert.equal(ui.get("dashboard-gpu-nodes-action"), null);
+});
 
 test("GPU reference panel is Live-only, explicit and clears at the next refresh or logout", async () => {
   const demo = await preview([]);

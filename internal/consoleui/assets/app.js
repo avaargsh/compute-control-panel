@@ -18,7 +18,7 @@ const recordPageSize = 50;
 const recordFilters = { clusters: newRecordFilter(), gpus: newRecordFilter() };
 
 function newRecordFilter() {
-  return { query: "", status: "ALL", resourceName: "", comparison: "ALL", page: 0 };
+  return { query: "", status: "ALL", resourceName: "", comparison: "ALL", nodeGPU: "ALL", page: 0 };
 }
 
 function activeRecordFilter() {
@@ -467,6 +467,11 @@ function syncRecordControls() {
     }
   }
   if (select.value !== status) select.value = status;
+  const nodeGPUVisible = state.page === "clusters" && !state.failed;
+  $("record-node-gpu-field").hidden = !nodeGPUVisible;
+  $("record-node-gpu").disabled = !nodeGPUVisible || !state.loaded;
+  const nodeGPU = nodeGPUVisible && state.loaded ? filter.nodeGPU : "ALL";
+  if ($("record-node-gpu").value !== nodeGPU) $("record-node-gpu").value = nodeGPU;
   syncResourceFilter(filter);
   const comparisonVisible = state.page === "gpus" && !state.failed;
   $("record-comparison-field").hidden = !comparisonVisible;
@@ -502,9 +507,14 @@ function recordMatches(item, filter, now) {
   return fields.some(value => typeof value === "string" && value.toLowerCase().includes(query));
 }
 
+function matchingRecords(items, filter, now) {
+  const owners = filter.nodeGPU === "CURRENT" ? currentGPUReportOwners(now) : null;
+  return items.filter(item => (!owners || owners.has(item)) && recordMatches(item, filter, now));
+}
+
 function recordPage(items, now) {
   const filter = activeRecordFilter();
-  const matched = items.filter(item => recordMatches(item, filter, now));
+  const matched = matchingRecords(items, filter, now);
   const lastPage = Math.max(0, Math.ceil(matched.length / recordPageSize) - 1);
   filter.page = Math.max(0, Math.min(lastPage, filter.page));
   const start = filter.page * recordPageSize;
@@ -676,13 +686,33 @@ function associatedGPUReports(owner) {
   return gpuItems().filter(item => matchesGPUReport(owner, item));
 }
 
-function associatedNode(report) {
-  const nodes = clusterItems();
+function associatedNode(report, nodes = clusterItems()) {
   const matches = nodes.filter(owner => matchesGPUReport(owner, report));
   if (matches.length !== 1) return null;
   const identity = nodeIdentity(matches[0]);
   // The Node explorer also requires a unique Node object identity.
   return identity && nodes.filter(owner => nodeIdentity(owner) === identity).length === 1 ? matches[0] : null;
+}
+
+// Count distinct, uniquely attributed Nodes, not counters or devices.
+// Only a current observation window qualifies; zero quantities still count
+// as reports. Nothing here asserts hardware presence, health or free capacity.
+function currentGPUReportOwners(now) {
+  const owners = new Set();
+  const nodesByUID = new Map();
+  for (const owner of clusterItems()) {
+    const uid = owner.resource.uid;
+    if (!nodesByUID.has(uid)) nodesByUID.set(uid, []);
+    nodesByUID.get(uid).push(owner);
+  }
+  for (const report of gpuItems()) {
+    if (observationFreshness(report, now) !== "CURRENT") continue;
+    // UID is only a lookup bucket; associatedNode still verifies every
+    // scope, version and window field and refuses ambiguous identities.
+    const owner = associatedNode(report, nodesByUID.get(report.resource.node_uid) ?? []);
+    if (owner && observationFreshness(owner, now) === "CURRENT") owners.add(owner);
+  }
+  return owners;
 }
 
 // This is the identity of a Node-reported counter, never a device identity.
@@ -723,7 +753,7 @@ function replaceObservationItems(items) {
   }
   const filter = activeRecordFilter();
   const now = Date.now();
-  const index = selected ? records.filter(item => recordMatches(item, filter, now)).indexOf(selected) : -1;
+  const index = selected ? matchingRecords(records, filter, now).indexOf(selected) : -1;
   if (index < 0) resetDetails();
   else filter.page = Math.floor(index / recordPageSize);
 }
@@ -765,7 +795,7 @@ function gpuReturnIndex(item, now) {
   const origin = state.gpuReturnNode;
   if (!origin || associatedNode(item) !== origin) return -1;
   const filter = recordFilters.clusters;
-  return clusterItems().filter(owner => recordMatches(owner, filter, now)).indexOf(origin);
+  return matchingRecords(clusterItems(), filter, now).indexOf(origin);
 }
 
 function renderGPUDetail(item, now) {
@@ -916,7 +946,7 @@ function renderDashboard(root, now) {
     message.append(heading);
     message.append(node("p", "", "仅依据当前 Node 观察，不代表 GPU 物理设备健康。"));
     const actions = node("div", "dashboard-task-actions");
-    function taskAction(id, label, className, page, status, focus) {
+    function taskAction(id, label, className, page, status, focus, nodeGPU = "ALL") {
       const action = node("button", className, label);
       action.type = "button";
       action.id = id;
@@ -925,13 +955,18 @@ function renderDashboard(root, now) {
             action.disabled || action.isConnected === false || document.visibilityState === "hidden") return;
         resetDetails();
         state.page = page;
-        recordFilters[page] = { ...newRecordFilter(), status };
+        recordFilters[page] = { ...newRecordFilter(), status, nodeGPU };
         renderTimed();
         $(focus).focus();
       });
       return action;
     }
     if (nodes.length > 0) actions.append(taskAction("node-attention-action", needsAttention ? "查看需关注节点" : "查看全部节点", "attention-action", "clusters", needsAttention ? "ATTENTION" : "ALL", "record-status"));
+    if (nodes.length > 0) {
+      const gpuNodes = currentGPUReportOwners(now).size;
+      const gpuAction = taskAction("dashboard-gpu-nodes-action", "查看 GPU 上报节点（" + gpuNodes + "）", "refresh-btn", "clusters", "ALL", "record-node-gpu", "CURRENT");
+      actions.append(gpuAction);
+    }
     actions.append(taskAction("dashboard-gpu-action", "查看 GPU 资源上报", "refresh-btn", "gpus", "ALL", "record-resource"));
     if (liveMode) actions.append(taskAction("dashboard-gpu-reference-action", "查看本机 GPU 引用（可选）", "refresh-btn", "gpus", "ALL", "gpu-reference-action"));
     summary.append(message);
@@ -972,6 +1007,9 @@ function renderClusters(root, now) {
   cards.append(metric("Ready 节点", ready, "仅表示节点 Ready 观察"));
   cards.append(metric("需关注 / 不可用", nodes.length - ready, "包含 DEGRADED、UNKNOWN 与 STALE"));
   root.append(cards);
+  if (recordFilters.clusters.nodeGPU === "CURRENT") {
+    root.append(note("仅筛选具备当前有效、唯一同版本 GPU 资源上报关联的节点。上报数量可为零；未匹配或过期不代表没有 GPU。"));
+  }
   const page = recordPage(nodes, now);
   if (state.selectedNode !== null) {
     const matching = nodes.filter(item => nodeIdentity(item) === state.selectedNode);
@@ -1227,7 +1265,7 @@ function renderTimed(preserveViewport = false) {
   const sameSnapshot = renderedItems === state.items;
   const viewFocus = typeof activeID === "string" &&
     (/^(node-record-|gpu-report-|gpu-group-|gpu-comparison-|record-table-|record-bottom-|record-empty-|node-attention-)/.test(activeID) ||
-      ["node-detail-close", "gpu-detail-close", "gpu-owner-link", "dashboard-gpu-action", "dashboard-gpu-reference-action"].includes(activeID) ||
+      ["node-detail-close", "gpu-detail-close", "gpu-owner-link", "dashboard-gpu-action", "dashboard-gpu-nodes-action", "dashboard-gpu-reference-action"].includes(activeID) ||
       // This optional read button is rebuilt by passive age updates too.
       // A request or session change must instead use its own focus lifecycle.
       (activeID === "gpu-reference-action" && preserveViewport && sameSnapshot));
@@ -1637,6 +1675,13 @@ $("record-status").addEventListener("change", () => changeRecordFilter(filter =>
   filter.status = status;
   filter.page = 0;
 }));
+$("record-node-gpu").addEventListener("change", () => {
+  if (state.page !== "clusters" || !state.loaded || state.failed) return;
+  changeRecordFilter(filter => {
+    filter.nodeGPU = $("record-node-gpu").value === "CURRENT" ? "CURRENT" : "ALL";
+    filter.page = 0;
+  });
+});
 $("record-resource").addEventListener("change", () => {
   if (state.page !== "gpus" || !state.loaded || state.failed) return;
   const value = $("record-resource").value;

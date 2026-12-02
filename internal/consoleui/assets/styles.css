@@ -6,7 +6,7 @@
   text-rendering: optimizeLegibility;
 }
 * { box-sizing: border-box; }
-body { margin: 0; min-width: 320px; }
+body { margin: 0; }
 button { font: inherit; cursor: pointer; }
 button:focus-visible { outline: 3px solid #2d8dca; outline-offset: 3px; }
 .app { min-height: 100vh; display: flex; }
@@ -70,8 +70,8 @@ h1 { font-size: 25px; margin: 0; letter-spacing: -.8px; font-weight: 750; }
 .record-filter-fields { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
 .record-filter-field { flex: 1 1 220px; min-width: 0; }
 .record-filter-field:nth-child(2) { flex: 0 1 164px; }
-#record-resource-field, #record-comparison-field { flex: 1 1 200px; }
-#record-resource-field[hidden], #record-comparison-field[hidden] { display: none; }
+#record-node-gpu-field, #record-resource-field, #record-comparison-field { flex: 1 1 200px; }
+#record-node-gpu-field[hidden], #record-resource-field[hidden], #record-comparison-field[hidden] { display: none; }
 .record-filter-field label, .session-field label { display: block; color: #425570; font-size: 12px; font-weight: 650; margin-bottom: 6px; }
 .record-filter-field input, .record-filter-field select, .session-field input { display: block; width: 100%; min-height: 38px; padding: 8px 10px; border: 1px solid #d7e1ec; border-radius: 8px; background: #fff; color: #31465d; font: inherit; font-size: 12px; }
 .record-filter-field input:focus-visible, .record-filter-field select:focus-visible, .session-field input:focus-visible { outline: 3px solid #2d8dca; outline-offset: 2px; }
@@ -170,6 +170,9 @@ tbody tr:hover { background: #fafdfd; }
 @media (max-width: 680px) {
   .dashboard-task-actions { width: 100%; }
   .dashboard-task-actions button { flex: 1 1 140px; }
+  .attention-summary:not(.gpu-comparison-summary) { padding: 12px 14px; gap: 8px; }
+  .attention-summary:not(.gpu-comparison-summary) .dashboard-task-actions button { flex-basis: 105px; }
+  #record-node-gpu { min-height: 44px; }
   .app { display: block; }
   .sidebar { width: 100%; padding: 13px 14px 9px; }
   .brand { padding: 1px 3px 11px; }
