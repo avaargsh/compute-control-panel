@@ -12,7 +12,6 @@ jobs:
     timeout-minutes: 30
     env:
       EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-      REPORT_DIR: ${{ runner.temp }}/ccp-vulnerability-report
       GOTOOLCHAIN: local
       GOWORK: 'off'
       CGO_ENABLED: '0'
@@ -23,7 +22,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          REPORT_DIR="$RUNNER_TEMP/ccp-vulnerability-report"
           mkdir -m 0700 "$REPORT_DIR"
+          printf 'REPORT_DIR=%s\n' "$REPORT_DIR" >> "$GITHUB_ENV"
           printf 'source_sha=%s\nstarted_utc=%s\nscanner=golang.org/x/vuln/cmd/govulncheck@v1.10.0\ndatabase=https://vuln.go.dev\npolicy=all_scan_exit_codes_must_be_zero\nproduction=false\n' \
             "$EXPECTED_SOURCE_SHA" "$(date -u +%FT%TZ)" > "$REPORT_DIR/context.txt"
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
