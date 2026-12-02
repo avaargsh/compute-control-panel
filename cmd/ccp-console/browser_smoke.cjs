@@ -127,6 +127,19 @@ async function main() {
       assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 1 / 2 · 显示 1–1");
       await evaluate(byID("record-reset") + ".click()");
       await evaluate('document.querySelector(\'[data-page="dashboard"]\').click()');
+      assert.equal(await evaluate(`(() => {
+        const action = document.querySelector(".attention-action");
+        action.focus();
+        renderTimed(true);
+        const replacement = document.querySelector(".attention-action");
+        return replacement !== action && document.activeElement === replacement;
+      })()`), true, "passive repaint retains attention action focus");
+      assert.equal(await evaluate(`(async () => {
+        const old = document.querySelector(".attention-action");
+        await refresh();
+        old.click();
+        return ${byID("page-title")}.textContent === "资源总览";
+      })()`), true, "old attention action cannot navigate a replaced snapshot");
       await evaluate('document.querySelector(".attention-action").click()');
       assert.equal(await evaluate(byID("record-status") + ".value"), "ATTENTION");
       assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 1 / 3 · 显示 1–1");

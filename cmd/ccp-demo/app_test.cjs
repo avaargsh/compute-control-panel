@@ -754,11 +754,13 @@ async function transitions({ observedIn = 0, includeGPU = false } = {}) {
       const found = find(ids.get("view"), element => element.id === id);
       if (found) return found;
     }
-    if (/^(node-record-|gpu-report-|record-table-|node-detail-close$|gpu-detail-close$|gpu-owner-link$)/.test(id)) return null;
+    if (/^(node-record-|gpu-report-|gpu-group-|record-table-|node-detail-close$|gpu-detail-close$|gpu-owner-link$|node-attention-action$)/.test(id)) return null;
     if (!ids.has(id)) ids.set(id, create());
     return ids.get(id);
   };
   const events = new Element();
+  const dashboard = create("button");
+  dashboard.dataset = { page: "dashboard" };
   const clusters = create("button");
   clusters.dataset = { page: "clusters" };
   const gpus = create("button");
@@ -781,7 +783,7 @@ async function transitions({ observedIn = 0, includeGPU = false } = {}) {
     document: Object.assign(doc, {
       getElementById: get,
       createElement: create,
-      querySelectorAll: () => [clusters, gpus],
+      querySelectorAll: () => [dashboard, clusters, gpus],
       addEventListener: events.addEventListener.bind(events),
     }),
     fetch: async () => {
@@ -820,6 +822,7 @@ async function transitions({ observedIn = 0, includeGPU = false } = {}) {
     active: () => doc.activeElement,
     find: predicate => find(get("view"), predicate),
     view: () => text(get("view")),
+    showDashboard: () => dashboard.click(),
     showGPUs: () => gpus.click(),
     click: (label) => clickViewButton(get("view"), label),
     replaceUID: (value) => { uid = value; },
@@ -856,6 +859,36 @@ test("passive expiry restores the exact focused Node row and horizontal reading 
   assert.equal(ui.active(), next, "keyboard focus stays on the exact row");
   assert.equal(ui.get("view").querySelectorAll(".table-wrap")[0].scrollLeft, 240);
   assert.equal(ui.readCount(), 1);
+});
+
+test("Dashboard attention action retains keyboard focus across passive expiry", async () => {
+  const ui = await transitions();
+  ui.showDashboard();
+  const old = ui.find(element => element.textContent === "查看需关注节点" && typeof element.click === "function");
+  old.focus();
+  ui.advance(1000);
+  const updated = ui.find(element => element.textContent === "查看需关注节点" && typeof element.click === "function");
+  assert.notEqual(updated, old, "the view was repainted");
+  assert.equal(ui.active(), updated, "keyboard focus stays on the attention action");
+  updated.click();
+  assert.equal(ui.get("record-status").value, "ATTENTION");
+  assert.equal(ui.get("record-count").textContent, "匹配 1 / 1 · 显示 1–1");
+  assert.equal(ui.active(), ui.get("record-status"));
+  assert.equal(ui.readCount(), 1);
+});
+
+test("Detached Dashboard attention actions cannot reapply filters after denial or a replaced snapshot", async () => {
+  const ui = await transitions();
+  ui.showDashboard();
+  const old = ui.find(element => element.textContent === "查看需关注节点" && typeof element.click === "function");
+  await ui.refresh("failure");
+  old.click();
+  assert.equal(ui.get("page-title").textContent, "资源总览");
+  await ui.refresh("success");
+  old.click();
+  assert.equal(ui.get("page-title").textContent, "资源总览");
+  ui.click("查看需关注节点");
+  assert.equal(ui.get("record-status").value, "ATTENTION");
 });
 
 test("GPU table is keyboard reachable and its scroll position survives passive repaint", async () => {

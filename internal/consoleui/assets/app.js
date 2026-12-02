@@ -745,6 +745,7 @@ function renderDashboard(root, now) {
     "来自 Node.status.capacity · 不同资源名不相加；详情见 GPUs"));
   root.append(cards);
   if (nodes.length > 0) {
+    const snapshot = state.items;
     const attention = node("section", "attention-summary");
     attention.setAttribute("aria-label", "节点关注概览");
     const message = node("div");
@@ -752,7 +753,9 @@ function renderDashboard(root, now) {
     message.append(node("p", "", "包括需关注、不可用、未验证及观察过期的节点。"));
     const action = node("button", "attention-action", "查看需关注节点");
     action.type = "button";
+    action.id = "node-attention-action";
     action.addEventListener("click", () => {
+      if (state.page !== "dashboard" || !state.loaded || state.failed || state.items !== snapshot) return;
       resetDetails();
       state.page = "clusters";
       recordFilters.clusters = { ...newRecordFilter(), status: "ATTENTION" };
@@ -914,7 +917,7 @@ function renderTimed(preserveViewport = false) {
   const sameSnapshot = renderedItems === state.items;
   const viewFocus = typeof activeID === "string" &&
     (/^(node-record-|gpu-report-|gpu-group-|record-table-|record-bottom-)/.test(activeID) ||
-      ["node-detail-close", "gpu-detail-close", "gpu-owner-link"].includes(activeID));
+      ["node-detail-close", "gpu-detail-close", "gpu-owner-link", "node-attention-action"].includes(activeID));
   // Only passive, same-snapshot repaints retain table scroll. Explicit
   // filters/page switches and new/denied snapshots must not inherit positions
   // or index-based focus that belonged to a different record.
