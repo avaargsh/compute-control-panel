@@ -5,6 +5,19 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 revision="$(git rev-parse --verify HEAD)"
 [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+version="candidate-$revision"
+release=false
+if [[ $# -ne 0 ]]; then
+  [[ $# -eq 3 && "$1" == --release ]] || { echo 'usage: package-candidate.sh [--release VERSION EXPECTED_SHA]' >&2; exit 1; }
+  bash scripts/check-release-identity.sh "$2" "$3"
+  version="$2"
+  release=true
+  # Presence is a packaging prerequisite, not legal clearance.
+  for file in LICENSE NOTICE; do
+    test -f "$file" && test ! -L "$file" && test -s "$file" || { echo "release requires $file" >&2; exit 1; }
+    git ls-files --error-unmatch -- "$file" >/dev/null
+  done
+fi
 if [[ -n "$(git status --porcelain --untracked-files=all)" ]]; then
   echo 'candidate packaging requires a clean source checkout' >&2
   exit 1
@@ -26,6 +39,9 @@ if [[ "$os" != linux || "$os" != "$(go env GOHOSTOS)" || "$arch" != "$(go env GO
 fi
 [[ "$arch" =~ ^[a-z0-9]+$ ]]
 root="ccp-candidate-$revision-$os-$arch"
+if [[ "$release" == true ]]; then
+  root="ccp-release-$version-$revision-$os-$arch"
+fi
 name="$root.tar.gz"
 out="dist/$name"
 if [[ -e "$out" || -L "$out" || -e "$out.sha256" || -L "$out.sha256" ]]; then
@@ -34,7 +50,7 @@ if [[ -e "$out" || -L "$out" || -e "$out.sha256" || -L "$out.sha256" ]]; then
 fi
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git show -s --format=%ct HEAD)}"
 build_date="$(sh scripts/build-date.sh)"
-version="candidate-$revision"
+
 # Reuse the existing build target. Do not package a caller-supplied binary.
 make build VERSION="$version" CGO_ENABLED=0 GOWORK=off GOFLAGS="$GOFLAGS" GOTOOLCHAIN=local
 GOFLAGS= go mod verify
@@ -63,6 +79,11 @@ for migration in "${migrations[@]}"; do
   install -m 0644 "$migration" "$payload/migrations/${migration##*/}"
 done
 install -m 0644 docs/operations/CANDIDATE-BUNDLE.md "$payload/README.md"
+if [[ "$release" == true ]]; then
+  for file in LICENSE NOTICE; do
+    install -m 0644 "$file" "$payload/$file"
+  done
+fi
 # Install the private, no-overwrite report saver alongside (not as one of)
 # the five native binaries.
 report_saver=scripts/save-gpu-observation.sh
@@ -97,6 +118,9 @@ done
   sha256sum -c SHA256SUMS
 )
 test -z "$(git status --porcelain --untracked-files=all)"
+if [[ "$release" == true ]]; then
+  bash scripts/check-release-identity.sh "$version" "$revision"
+fi
 tar -C "$work" -czf "$work/$name" "$root"
 (
   cd "$work"
@@ -109,5 +133,9 @@ if ! ln "$work/$name.sha256" "$out.sha256"; then
   rm -f -- "$out"
   exit 1
 fi
-printf 'candidate_bundle=PASS source_sha=%s os=%s arch=%s production=false\n' "$revision" "$os" "$arch"
+if [[ "$release" == true ]]; then
+  printf 'release_bundle=PASS version=%s source_sha=%s os=%s arch=%s production=false\n' "$version" "$revision" "$os" "$arch"
+else
+  printf 'candidate_bundle=PASS source_sha=%s os=%s arch=%s production=false\n' "$revision" "$os" "$arch"
+fi
 printf '%s\n' "$out" "$out.sha256"
