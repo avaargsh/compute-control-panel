@@ -1,0 +1,70 @@
+name: Rehearse signed provenance (fixture only)
+
+on:
+  push:
+    branches: [evidence/cyclonedx-schema-1.5-20261202]
+    paths: ['.github/workflows/evidence-provenance-rehearsal.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  fixture-provenance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Build a clearly identified non-product fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/evidence/cyclonedx-schema-1.5-20261202
+          work="$RUNNER_TEMP/ccp-provenance-fixture"
+          mkdir -m 0700 "$work"
+          printf 'CCP provenance transport fixture only\nsource=%s\nrun=%s\nproduction=false\ndistribution=false\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > "$work/ccp-provenance-FIXTURE-NOT-A-RELEASE.txt"
+          sha256sum "$work/ccp-provenance-FIXTURE-NOT-A-RELEASE.txt" > "$work/subject.sha256"
+          cat "$work/subject.sha256"
+      - name: Generate signed SLSA build provenance for fixture only
+        id: attest
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a
+        with:
+          subject-path: ${{ runner.temp }}/ccp-provenance-fixture/ccp-provenance-FIXTURE-NOT-A-RELEASE.txt
+      - name: Verify signer workflow, source revision and fixture bytes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE_PATH: ${{ steps.attest.outputs.bundle-path }}
+          ATTESTATION_ID: ${{ steps.attest.outputs.attestation-id }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/ccp-provenance-fixture"
+          test -n "$ATTESTATION_ID"
+          test -f "$BUNDLE_PATH"
+          cp "$BUNDLE_PATH" "$work/fixture.sigstore.json"
+          subject="$work/ccp-provenance-FIXTURE-NOT-A-RELEASE.txt"
+          gh --version
+          gh attestation verify "$subject" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/evidence-provenance-rehearsal.yml" \
+            --source-digest "$GITHUB_SHA" --bundle "$work/fixture.sigstore.json" \
+            --predicate-type https://slsa.dev/provenance/v1 --format json > "$work/verification.json"
+          python3 -m json.tool "$work/verification.json" >/dev/null
+          cp "$subject" "$work/tampered.txt"
+          printf 'tampered\n' >> "$work/tampered.txt"
+          if gh attestation verify "$work/tampered.txt" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/evidence-provenance-rehearsal.yml" \
+            --source-digest "$GITHUB_SHA" --bundle "$work/fixture.sigstore.json" \
+            --predicate-type https://slsa.dev/provenance/v1 > "$work/tampered-verification.txt" 2>&1; then
+            echo 'ERROR: tampered fixture accepted'
+            exit 1
+          fi
+          printf 'provenance_fixture=PASS source_sha=%s attestation_id=%s tampered=denied production=false distribution=false\n' "$GITHUB_SHA" "$ATTESTATION_ID" | tee "$work/result.txt"
+      - name: Retain fixture-only evidence
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: ccp-provenance-rehearsal-NOT-A-RELEASE
+          path: ${{ runner.temp }}/ccp-provenance-fixture/
+          if-no-files-found: error
+          retention-days: 7
