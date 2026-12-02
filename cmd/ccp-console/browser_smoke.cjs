@@ -537,8 +537,23 @@ async function main() {
       await until(async () => (await connection()) === "Live 数据已验证", "installed Live session fence recovery");
       assert.deepEqual(await connectionChecks(), ["已校验", "读取成功"]);
       assert.ok((await view()).includes("consumer-fixture-node"));
-      await evaluate(`document.querySelector('[data-page="gpus"]').click()`);
-      assert.ok((await view()).includes("尚未读取"));
+      await evaluate(`document.querySelector('[data-page="dashboard"]').click()`);
+      assert.equal(await evaluate(`(() => {
+        const previous = ${byID("dashboard-gpu-reference-action")};
+        previous.focus();
+        renderTimed(true);
+        const current = ${byID("dashboard-gpu-reference-action")};
+        previous.click();
+        return previous !== current && !previous.isConnected && document.activeElement === current &&
+          state.page === "dashboard" && !liveBusy && current.getBoundingClientRect().height >= 44 &&
+          document.documentElement.scrollWidth <= innerWidth;
+      })()`), true, "Live dashboard reference shortcut survives repaint and rejects detached action");
+      const refEnter = {key:"Enter", code:"Enter", windowsVirtualKeyCode:13, nativeVirtualKeyCode:13};
+      await send("Input.dispatchKeyEvent", {...refEnter, type:"keyDown", text:"\r", unmodifiedText:"\r"});
+      await send("Input.dispatchKeyEvent", {...refEnter, type:"keyUp"});
+      assert.equal(await evaluate("document.activeElement.id"), "gpu-reference-action", "dashboard shortcut focuses explicit read");
+      assert.ok((await view()).includes("尚未读取本次快照的引用"));
+      assert.equal(await evaluate("!liveBusy && liveGPUReferences === null"), true, "navigation must not read references");
       assert.equal(await evaluate(`(() => {
         const previous = ${byID("gpu-reference-action")};
         previous.focus();
@@ -548,13 +563,14 @@ async function main() {
         return previous !== current && !previous.isConnected &&
           document.activeElement === current && !liveBusy;
       })()`), true, "passive GPU reference repaint preserves focus and rejects detached action");
-      const refEnter = {key:"Enter", code:"Enter", windowsVirtualKeyCode:13, nativeVirtualKeyCode:13};
       await send("Input.dispatchKeyEvent", {...refEnter, type:"keyDown", text:"\r", unmodifiedText:"\r"});
       await send("Input.dispatchKeyEvent", {...refEnter, type:"keyUp"});
       await until(async () => (await view()).includes("未启用或入口不可用"), "installed default-off GPU reference route");
       assert.equal(await evaluate("document.activeElement.id"), "gpu-reference-action", "explicit GPU reference read restores focus");
       assert.ok((await view()).includes("consumer-fixture-node") && !(await view()).includes("同资源插件引用"));
+      assert.ok((await view()).includes("下一次自动或手动刷新会清除"));
       assert.equal(await evaluate(byID("gpu-reference-action") + ".getBoundingClientRect().height >= 44 && document.documentElement.scrollWidth <= innerWidth"), true);
+      console.log("installed_live_gpu_reference_shortcut=PASS dashboard=verified keyboard=verified no_implicit_read=verified detached=denied mobile=verified");
       console.log("installed_live_gpu_reference_ui=PASS default_off=verified explicit_read=verified mobile=verified no_counts=verified");
       await evaluate(byID("logout") + ".click()");
       await until(async () => (await connection()) === "已退出登录", "installed Live logout");
@@ -926,6 +942,11 @@ async function main() {
     assert.equal(await evaluate(byID("record-empty-refresh") + ".getBoundingClientRect().height >= 44"), true);
     await evaluate('document.querySelector(\'[data-page="dashboard"]\').click()');
     assert.ok((await view()).includes("本次快照没有节点上报"));
+    assert.ok((await view()).includes("当前未观察到节点"));
+    await evaluate(byID("dashboard-gpu-reference-action") + ".click()");
+    assert.equal(await evaluate("document.activeElement.id"), "gpu-reference-action");
+    assert.ok((await view()).includes("尚未读取本次快照的引用"));
+    assert.equal(await evaluate("!liveBusy && liveGPUReferences === null"), true);
     await evaluate('document.querySelector(\'[data-page="clusters"]\').click()');
     assert.ok((await view()).includes("本次快照没有节点上报"));
     await evaluate('document.querySelector(\'[data-page="gpus"]\').click()');
@@ -941,6 +962,7 @@ async function main() {
     assert.ok((await view()).includes("同资源插件引用") && (await view()).includes("命名空间 Claim 引用"));
     assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".gpu-reference-counts .metric-value"), el => el.textContent)'), ["2", "1"]);
     assert.ok((await view()).includes("并非物理设备数量"));
+    assert.ok((await view()).includes("下一次自动或手动刷新会清除"));
     await evaluate(byID("gpu-reference-action") + ".click()");
     await until(async () => (await view()).includes("证据过期"), "GPU reference evidence expired");
     assert.equal(await evaluate('document.querySelector(".gpu-reference-counts") === null'), true);

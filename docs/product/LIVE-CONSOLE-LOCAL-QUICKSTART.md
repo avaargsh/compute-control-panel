@@ -211,15 +211,19 @@ rather than a Node connectivity or RBAC error. Verify that `-gpu-resources`
 contains only the resource names needed for the read. Do not broaden
 permissions or truncate responses to bypass this bound.
 
-The browser's ordinary resource views render Node.status observations. The
-GPUs page also offers an explicit **读取 GPU 引用** action for the separately
-enabled API in section 6. It rereads the Node snapshot and requests the optional
+The browser's ordinary resource views render Node.status observations. From the
+verified Live dashboard, **查看本机 GPU 引用（可选）** opens the GPUs page and
+focuses the explicit **读取 GPU 引用** action above the resource-name groups,
+even when the Node inventory is empty. Navigation alone does not query the
+separately enabled API in section 6. The explicit read rereads the Node snapshot and requests the optional
 summary within the same pre/post session fence. No automatic poll calls this
 endpoint. The panel shows disabled/failed, unknown, stale or conflicting evidence
 without counts; only a matched positive summary shows plugin-reference and
 namespace Claim-reference counts. It is not a device list or free-capacity
 calculation, and its scope is the operator-pinned binding, not a UI filter.
-Results clear at the next inventory refresh, session invalidation or logout.
+Results clear at the next automatic or manual inventory refresh, session
+invalidation or logout. The panel explains that a new snapshot has not yet
+had its references read; use the explicit action again if needed.
 The Compute Pool handler in the integrated
 candidate is deliberately **unmounted** until a production authority resolver
 is configured and verified. Do not treat `/api/v1/compute-pool` as a usable

@@ -1519,16 +1519,18 @@ async function liveLifecycle(load, snapshot = (n, record) => record(n === 2 ? "i
     return element;
   };
   const get = (id) => {
-    if (id === "gpu-reference-action") return find(get("view"), child => child.id === id) ?? null;
+    if (["gpu-reference-action", "dashboard-gpu-reference-action"].includes(id)) return find(get("view"), child => child.id === id) ?? null;
     if (!ids.has(id)) ids.set(id, create());
     return ids.get(id);
   };
+  const dashboard = new Element();
+  dashboard.dataset = { page: "dashboard" };
   const clusters = new Element();
   clusters.dataset = { page: "clusters" };
   const gpus = new Element();
   gpus.dataset = { page: "gpus" };
   Object.assign(doc, { body: { dataset: { mode: "live" } }, visibilityState: "visible",
-    getElementById: get, createElement: create, querySelectorAll: () => [clusters, gpus] });
+    getElementById: get, createElement: create, querySelectorAll: () => [dashboard, clusters, gpus] });
   doc.activeElement = doc.body;
   const win = new Element();
   const session = { authenticated: true, project_id: "project-a", csrf_token: "fixture-session" };
@@ -1596,7 +1598,7 @@ async function liveLifecycle(load, snapshot = (n, record) => record(n === 2 ? "i
   const ready = load({ document: doc, window: win, Node: Element, fetch: fetcher, crypto, TextEncoder, AbortSignal: deadlines,
     setTimeout: fn => { repaint = fn; return 1; }, clearTimeout: () => { repaint = null; }, setInterval: fn => { interval = fn; } });
   await ready;
-  return { get, doc, win, selectClusters: () => clusters.click(), selectGPUs: () => gpus.click(),
+  return { get, doc, win, selectDashboard: () => dashboard.click(), selectClusters: () => clusters.click(), selectGPUs: () => gpus.click(),
     reads: () => reads, resolveRead, tick: () => interval(), repaint: () => repaint(),
     referenceReads: () => referenceReads,
     setReference: (body, status = 200) => { referenceBody = body; referenceStatus = status; },
@@ -1622,10 +1624,11 @@ async function liveLifecycle(load, snapshot = (n, record) => record(n === 2 ? "i
 test("GPU reference panel is Live-only, explicit and clears at the next refresh or logout", async () => {
   const demo = await preview([]);
   assert.ok(!demo.gpus.includes("读取 GPU 引用"));
+  assert.ok(!demo.dashboard.includes("查看本机 GPU 引用（可选）"));
   const ui = await liveLifecycle(ctx => vm.runInNewContext(app, ctx, { filename: "app.js" }));
   assert.ok(!ui.view().includes("读取 GPU 引用"));
   ui.selectGPUs();
-  assert.ok(ui.view().includes("尚未读取"));
+  assert.ok(ui.view().includes("尚未读取本次快照的引用"));
   assert.equal(ui.referenceReads(), 0);
   ui.setReference({ state: "MATCHED_REFERENCES", counts: {
     same_resource_plugin_references: 2, namespace_claim_references: 1,
@@ -1640,7 +1643,7 @@ test("GPU reference panel is Live-only, explicit and clears at the next refresh 
   assert.equal(metric(ui.view(), "命名空间 Claim 引用"), "1");
   await ui.get("refresh").click();
   assert.equal(ui.referenceReads(), 1);
-  assert.ok(ui.view().includes("尚未读取"));
+  assert.ok(ui.view().includes("尚未读取本次快照的引用"));
   assert.ok(!ui.view().includes("同资源插件引用"));
   ui.setReference({ state: "CONFLICT" });
   await ui.click("读取 GPU 引用");
@@ -1651,6 +1654,52 @@ test("GPU reference panel is Live-only, explicit and clears at the next refresh 
   assert.ok(ui.view().includes("未启用或入口不可用") && ui.view().includes("current-node"));
   await ui.get("logout").click();
   assert.ok(!ui.view().includes("GPU 引用摘要") && !ui.view().includes("未启用或入口不可用"));
+});
+
+test("Live dashboard opens the reference panel without acquiring evidence, including empty inventory", async () => {
+  for (const empty of [false, true]) {
+    const ui = await liveLifecycle(ctx => vm.runInNewContext(app, ctx, { filename: "app.js" }), (n, record) => {
+      const snapshot = record("current-node");
+      if (empty) snapshot.items = [];
+      return snapshot;
+    });
+    const action = ui.get("dashboard-gpu-reference-action");
+    assert.ok(action, "a verified dashboard must provide the optional shortcut");
+    if (empty) assert.ok(ui.view().includes("当前未观察到节点"));
+    else {
+      action.focus();
+      ui.repaint();
+      assert.equal(ui.doc.activeElement, ui.get("dashboard-gpu-reference-action"));
+    }
+    ui.get("dashboard-gpu-reference-action").click();
+    assert.equal(ui.get("page-title").textContent, "GPU 资源上报");
+    assert.equal(ui.doc.activeElement, ui.get("gpu-reference-action"));
+    assert.equal(ui.reads(), 1);
+    assert.equal(ui.referenceReads(), 0);
+    assert.ok(ui.view().includes("尚未读取本次快照的引用"));
+    assert.ok(ui.view().includes("点击读取一次；结果在下一次自动或手动刷新、会话失效或退出时清除。"));
+    if (!empty) assert.ok(ui.view().indexOf("本机 GPU 引用摘要（可选）") < ui.view().indexOf("按资源名汇总"));
+    ui.setReference({ state: "MATCHED_REFERENCES", counts: {
+      same_resource_plugin_references: 2, namespace_claim_references: 1,
+    } });
+    const pending = ui.get("gpu-reference-action").click();
+    ui.resolveRead();
+    await pending;
+    assert.equal(ui.referenceReads(), 1);
+    assert.ok(ui.view().includes("仅为本次读取结果；下一次自动或手动刷新会清除，不会自动读取引用。"));
+    ui.selectDashboard();
+    const old = ui.get("dashboard-gpu-reference-action");
+    await ui.get("refresh").click();
+    old.click();
+    assert.equal(ui.get("dashboard-gpu-reference-action").textContent, "查看本机 GPU 引用（可选）");
+    assert.equal(ui.referenceReads(), 1);
+    ui.get("dashboard-gpu-reference-action").click();
+    assert.ok(!ui.view().includes("同资源插件引用"));
+    await ui.get("logout").click();
+    ui.selectDashboard();
+    assert.equal(ui.get("dashboard-gpu-reference-action"), null);
+    assert.equal(ui.referenceReads(), 1);
+  }
 });
 
 test("Live GPU reference keyboard focus survives a passive repaint without reading evidence", async () => {

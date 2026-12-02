@@ -903,15 +903,15 @@ function nodeRows(items, now) {
 function renderDashboard(root, now) {
   const nodes = clusterItems();
   const groups = groupReported(gpuItems());
-  if (nodes.length > 0) {
+  if (nodes.length > 0 || liveMode) {
     const snapshot = state.items;
     const counts = { AVAILABLE: 0, DEGRADED: 0, UNAVAILABLE: 0, UNKNOWN: 0, STALE: 0 };
     for (const item of nodes) counts[effectiveStatus(item, now)]++;
     const needsAttention = nodes.length - counts.AVAILABLE;
-    const summary = node("section", "attention-summary" + (needsAttention ? "" : " healthy"));
+    const summary = node("section", "attention-summary" + (nodes.length && !needsAttention ? " healthy" : ""));
     summary.setAttribute("aria-labelledby", "dashboard-task-title");
     const message = node("div", "dashboard-task-message");
-    const heading = node("h2", "", needsAttention ? needsAttention + " 个节点需要关注" : nodes.length + " 个节点 Ready 观察正常");
+    const heading = node("h2", "", nodes.length === 0 ? "当前未观察到节点" : needsAttention ? needsAttention + " 个节点需要关注" : nodes.length + " 个节点 Ready 观察正常");
     heading.id = "dashboard-task-title";
     message.append(heading);
     message.append(node("p", "", "仅依据当前 Node 观察，不代表 GPU 物理设备健康。"));
@@ -931,8 +931,9 @@ function renderDashboard(root, now) {
       });
       return action;
     }
-    actions.append(taskAction("node-attention-action", needsAttention ? "查看需关注节点" : "查看全部节点", "attention-action", "clusters", needsAttention ? "ATTENTION" : "ALL", "record-status"));
+    if (nodes.length > 0) actions.append(taskAction("node-attention-action", needsAttention ? "查看需关注节点" : "查看全部节点", "attention-action", "clusters", needsAttention ? "ATTENTION" : "ALL", "record-status"));
     actions.append(taskAction("dashboard-gpu-action", "查看 GPU 资源上报", "refresh-btn", "gpus", "ALL", "record-resource"));
+    if (liveMode) actions.append(taskAction("dashboard-gpu-reference-action", "查看本机 GPU 引用（可选）", "refresh-btn", "gpus", "ALL", "gpu-reference-action"));
     summary.append(message);
     summary.append(actions);
     if (needsAttention) {
@@ -1011,6 +1012,7 @@ function renderGPUReferences() {
     const [label, hint] = gpuReferenceMessages[result.state];
     status.append(node("strong", "", label));
     status.append(node("p", "", hint));
+    status.append(node("p", "", "仅为本次读取结果；下一次自动或手动刷新会清除，不会自动读取引用。"));
     if (result.state === "MATCHED_REFERENCES") {
       const counts = node("div", "gpu-reference-counts");
       counts.append(metric("同资源插件引用", result.plugin, "仅为引用记录"));
@@ -1018,8 +1020,8 @@ function renderGPUReferences() {
       status.append(counts);
     }
   } else {
-    status.append(node("strong", "", "尚未读取"));
-    status.append(node("p", "", "点击读取一次；结果在下一次刷新、会话失效或退出时清除。"));
+    status.append(node("strong", "", "尚未读取本次快照的引用"));
+    status.append(node("p", "", "点击读取一次；结果在下一次自动或手动刷新、会话失效或退出时清除。"));
   }
   body.append(status);
   const action = node("button", "refresh-btn session-primary", "读取 GPU 引用");
@@ -1048,8 +1050,8 @@ function renderGPUs(root, now) {
   cards.append(metric("Node 上报 Capacity", aggregateReported(groups, "capacity", now), "节点声明总量 · 非可用卡数"));
   cards.append(metric("Node 上报 Allocatable", aggregateReported(groups, "allocatable", now), "不代表空闲 GPU · 未扣除运行中 Pod 的占用"));
   root.append(cards);
-  renderReportedGroups(root, groups, now);
   if (liveMode) root.append(renderGPUReferences());
+  renderReportedGroups(root, groups, now);
   const page = recordPage(items, now);
   if (state.selectedGPUReport && page.items.includes(state.selectedGPUReport)) {
     root.append(renderGPUDetail(state.selectedGPUReport, now));
@@ -1225,7 +1227,7 @@ function renderTimed(preserveViewport = false) {
   const sameSnapshot = renderedItems === state.items;
   const viewFocus = typeof activeID === "string" &&
     (/^(node-record-|gpu-report-|gpu-group-|gpu-comparison-|record-table-|record-bottom-|record-empty-|node-attention-)/.test(activeID) ||
-      ["node-detail-close", "gpu-detail-close", "gpu-owner-link", "dashboard-gpu-action"].includes(activeID) ||
+      ["node-detail-close", "gpu-detail-close", "gpu-owner-link", "dashboard-gpu-action", "dashboard-gpu-reference-action"].includes(activeID) ||
       // This optional read button is rebuilt by passive age updates too.
       // A request or session change must instead use its own focus lifecycle.
       (activeID === "gpu-reference-action" && preserveViewport && sameSnapshot));
