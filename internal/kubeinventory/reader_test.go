@@ -270,6 +270,8 @@ func TestNodeBodyReadFailureClassification(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var recovered atomic.Bool
+			bodyFlushed := make(chan struct{})
+			releaseBody := make(chan struct{})
 			reader, _ := fixtureReader(t, func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				if r.URL.Query().Get("continue") == "" {
@@ -290,19 +292,36 @@ func TestNodeBodyReadFailureClassification(t *testing.T) {
 					w.Header().Set("Content-Length", "128")
 					_, _ = fmt.Fprint(w, "PRIVATE_UPSTREAM_MARKER")
 				case "timeout":
+					// Keep the HTTP body incomplete until the client read
+					// returns. Returning on r.Context cancellation races the
+					// client's timer with a valid final chunk (malformed JSON,
+					// rather than an interrupted transfer).
 					_, _ = fmt.Fprint(w, "PRIVATE_UPSTREAM_MARKER")
-					w.(http.Flusher).Flush()
-					<-r.Context().Done()
+					if err := http.NewResponseController(w).Flush(); err != nil {
+						t.Errorf("flush partial response: %v", err)
+					}
+					close(bodyFlushed)
+					<-releaseBody
 				case "malformed":
 					_, _ = fmt.Fprint(w, "PRIVATE_UPSTREAM_MARKER")
 				case "oversized":
 					_, _ = fmt.Fprint(w, strings.Repeat("x", maxResponseSize+1))
 				}
 			})
+			// Release before fixtureReader's server.Close cleanup, even if
+			// an assertion fails. No handler waits on client cancellation.
+			t.Cleanup(func() { close(releaseBody) })
 			if tc.name == "timeout" {
-				reader.client.Timeout = 250 * time.Millisecond
+				reader.client.Timeout = time.Second
 			}
 			got, err := reader.ListObservations(context.Background(), "tenant-a", []string{"project-a"})
+			if tc.name == "timeout" {
+				select {
+				case <-bodyFlushed:
+				default:
+					t.Fatal("timeout occurred before the partial HTTP response was flushed")
+				}
+			}
 			if !errors.Is(err, tc.want) || len(got.Items) != 0 || got.DataMode != "" || strings.Contains(err.Error(), "PRIVATE_UPSTREAM_MARKER") {
 				t.Fatalf("expected redacted %v and no partial inventory: mode=%q items=%d err=%v", tc.want, got.DataMode, len(got.Items), err)
 			}
