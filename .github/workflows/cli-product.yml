@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
     paths:
+      - '**/*.go'
       - 'Makefile'
       - 'cmd/**'
       - 'internal/**'
@@ -31,8 +32,10 @@ on:
       - 'docs/security/CONSOLE-SESSION-V0.md'
       - '.gitignore'
       - '.github/workflows/cli-product.yml'
+      - '.github/workflows/release-security.yml'
   pull_request:
     paths:
+      - '**/*.go'
       - 'Makefile'
       - 'cmd/**'
       - 'internal/**'
@@ -60,11 +63,17 @@ on:
       - 'docs/security/CONSOLE-SESSION-V0.md'
       - '.gitignore'
       - '.github/workflows/cli-product.yml'
+      - '.github/workflows/release-security.yml'
 
 permissions:
   contents: read
 
 jobs:
+  release-security:
+    uses: ./.github/workflows/release-security.yml
+    permissions:
+      contents: read
+
   build-and-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 20
