@@ -16,6 +16,11 @@ on:
       - 'scripts/installed-console-smoke.py'
       - 'scripts/installed-node-nvidia-smoke.py'
       - 'scripts/package-candidate.sh'
+      - 'scripts/check-release-identity.sh'
+      - 'scripts/test-release-identity.sh'
+      - 'scripts/test-release-bundle.py'
+      - 'LICENSE'
+      - 'NOTICE'
       - 'scripts/verify-candidate.py'
       - 'scripts/test_verify_candidate.py'
       - 'scripts/save-gpu-observation.sh'
@@ -40,6 +45,11 @@ on:
       - 'scripts/installed-console-smoke.py'
       - 'scripts/installed-node-nvidia-smoke.py'
       - 'scripts/package-candidate.sh'
+      - 'scripts/check-release-identity.sh'
+      - 'scripts/test-release-identity.sh'
+      - 'scripts/test-release-bundle.py'
+      - 'LICENSE'
+      - 'NOTICE'
       - 'scripts/verify-candidate.py'
       - 'scripts/test_verify_candidate.py'
       - 'scripts/save-gpu-observation.sh'
@@ -142,6 +152,81 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+
+  release-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Require release identity and archive regression tests
+        shell: bash
+        env:
+          EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_SHA"
+          for script in scripts/check-release-identity.sh scripts/test-release-identity.sh scripts/package-candidate.sh; do
+            bash -n "$script"
+          done
+          bash scripts/test-release-identity.sh
+          python3 scripts/test_verify_candidate.py
+          python3 scripts/test-release-bundle.py
+          printf 'release_contract_tests=PASS source_sha=%s\n' "$EXPECTED_SOURCE_SHA"
+      - name: Rehearse real Go release packaging in isolated local Git fixture (not for distribution)
+        shell: bash
+        env:
+          EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          GOTOOLCHAIN: local
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_SHA"
+          test "$(go env GOVERSION)" = go1.27.4
+          work="$(mktemp -d)"
+          trap 'rm -rf -- "$work"' EXIT
+          git init -q "$work/source"
+          git -C "$work/source" fetch --no-tags --depth=1 "$GITHUB_WORKSPACE" "$EXPECTED_SOURCE_SHA"
+          cd "$work/source"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_SHA"
+          # Fixture-only texts in a derived local commit. Never publish these as
+          # project licensing or create a remote tag/ref or upload this archive.
+          for file in LICENSE NOTICE; do
+            if [[ ! -e "$file" && ! -L "$file" ]]; then
+              printf 'CI rehearsal fixture only; no redistribution permission.\n' > "$file"
+            fi
+            test -f "$file" && test ! -L "$file" && test -s "$file"
+          done
+          git add -- LICENSE NOTICE
+          git -c user.name=CI-fixture -c user.email=ci@example.invalid commit --allow-empty -qm 'Disposable release rehearsal; not authorized for distribution'
+          fixture_sha="$(git rev-parse HEAD)"
+          test "$(git rev-parse HEAD^)" = "$EXPECTED_SOURCE_SHA"
+          test "$fixture_sha" != "$EXPECTED_SOURCE_SHA"
+          git update-ref refs/remotes/origin/main "$fixture_sha"
+          git tag v0.0.0 "$fixture_sha"
+          bash scripts/package-candidate.sh --release v0.0.0 "$fixture_sha"
+          arch="$(go env GOARCH)"
+          archive="dist/ccp-release-v0.0.0-$fixture_sha-linux-$arch.tar.gz"
+          mkdir "$work/installed"
+          python3 scripts/verify-candidate.py --expect-version v0.0.0 --expect-source "$fixture_sha" --extract-to "$work/installed" "$archive"
+          installed="$work/installed/$(basename "$archive" .tar.gz)"
+          test -s "$installed/LICENSE" && test -s "$installed/NOTICE"
+          for binary in ccp-demo ccp-console compute-control-panel migrate kueue-observe; do
+            output="$(env DATABASE_URL=not-used LISTEN_ADDR=invalid "$installed/bin/$binary" --version)"
+            [[ "$output" == "$binary v0.0.0 (commit $fixture_sha, built "*")" ]]
+            build_info="$(go version -m "$installed/bin/$binary")"
+            grep -F "vcs.revision=$fixture_sha" <<<"$build_info"
+            grep -F "vcs.modified=false" <<<"$build_info"
+          done
+          printf 'release_rehearsal=PASS source_sha=%s fixture_sha=%s binaries=5 distribution=false production=false\n' "$EXPECTED_SOURCE_SHA" "$fixture_sha"
 
   reject-postgres-15:
     runs-on: ubuntu-latest
