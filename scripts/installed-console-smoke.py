@@ -31,6 +31,7 @@ DENIED_TOKEN = "fixture-token-denied"
 UNAUTHENTICATED_TOKEN = "fixture-token-unauthenticated"
 UNAVAILABLE_TOKEN = "fixture-token-unavailable"
 INVALID_RESPONSE_TOKEN = "fixture-token-invalid-response"
+EMPTY_TOKEN = "fixture-token-empty-inventory"
 OBSERVATIONS = "/api/v1/observations"
 LOGIN = "/api/v1/console/login"
 SESSION = "/api/v1/console/session"
@@ -95,6 +96,14 @@ def smoke(binary, directory):
                 self.send_response(200)
                 self.end_headers()
                 self.wfile.write(b"PRIVATE_UPSTREAM_MARKER")
+                return
+            if authorization == "Bearer " + EMPTY_TOKEN:
+                payload = b'{"metadata":{"resourceVersion":"44"},"items":[]}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
                 return
             if authorization not in ("Bearer " + TOKEN_A, "Bearer " + TOKEN_B):
                 self.send_error(403, "PRIVATE_UPSTREAM_MARKER")
@@ -181,6 +190,49 @@ def smoke(binary, directory):
             bad_config("-kube-token-file", bad_token, b"Kubernetes token file", preflight=False)
             print("installed_live_config_diagnostics=PASS preflight_negative=8 startup_negative=1"
                   " listener=none upstream_calls=0 credentials=redacted")
+
+            # Online Node-only preflight: real HTTPS requests from the
+            # installed binary, but no Console socket, session or output IDs.
+            def check_node_source(value, expected, marker, count=1):
+                private_write(token, value)
+                before = len(calls)
+                result = subprocess.run(args + ["-check-node-source"], cwd=directory, env=env,
+                                        capture_output=True, timeout=15)
+                output = result.stdout + result.stderr
+                assert result.returncode == expected, (result.returncode, output)
+                assert marker in output, "missing Node source preflight result"
+                assert result.stdout == b"" and b"console HTTPS listener bound" not in output
+                for secret in (value, TOKEN_A, TOKEN_B, "PRIVATE_UPSTREAM_MARKER", "consumer-fixture-node",
+                               "fixture-uid", "tenant-fixture", "project-fixture", "cluster-fixture",
+                               str(token), str(upstream_cert)):
+                    assert secret.encode() not in output, "Node source check leaked inventory/configuration"
+                assert len(calls) == before + count, "unexpected preflight request count"
+                if count:
+                    assert calls[-1] == ("/api/v1/nodes?limit=100", "Bearer " + value)
+                return output
+
+            with socket.socket() as occupied:
+                occupied.bind(("127.0.0.1", port))
+                occupied.listen(1)
+                output = check_node_source(TOKEN_A, 0, b"nodes=1 gpu_reports=1")
+                assert b"physical_gpu_verified=false" in output
+                output = check_node_source(EMPTY_TOKEN, 0, b"nodes=0 gpu_reports=0")
+                assert b"physical_gpu_verified=false" in output
+                for value, marker in (
+                    (DENIED_TOKEN, b"SOURCE_PERMISSION"),
+                    (UNAUTHENTICATED_TOKEN, b"SOURCE_AUTHENTICATION"),
+                    (UNAVAILABLE_TOKEN, b"SOURCE_UNAVAILABLE"),
+                    (INVALID_RESPONSE_TOKEN, b"SOURCE_INVALID"),
+                ):
+                    output = check_node_source(value, 1, marker)
+                    assert b"nodes=" not in output and b"gpu_reports=" not in output
+                check_node_source("invalid fixture-secret with spaces", 1, b"Kubernetes token file", 0)
+                output = check_node_source(TOKEN_B, 0, b"nodes=1 gpu_reports=1")
+                assert b"physical_gpu_verified=false" in output
+            private_write(token, TOKEN_A)
+            calls.clear()
+            print("installed_live_node_source_preflight=PASS success=2 empty=1 failures=5"
+                  " listener=none occupied_port=accepted credentials=redacted recovery=verified physical_gpu=false")
 
             client_tls = ssl.create_default_context(cafile=str(console_cert))
             client_tls.minimum_version = ssl.TLSVersion.TLSv1_3

@@ -64,19 +64,7 @@ type observationReadHandler struct{ deps ObservationReadDependencies }
 // Only typed source errors known to this boundary may add a diagnostic code;
 // never serialize the error object, raw upstream response, or credentials.
 func writeObservationSourceFailure(w http.ResponseWriter, err error) {
-	var reason string
-	switch {
-	case errors.Is(err, observation.ErrSourceCredentials):
-		reason = "SOURCE_CREDENTIALS"
-	case errors.Is(err, observation.ErrSourceAuthentication):
-		reason = "SOURCE_AUTHENTICATION"
-	case errors.Is(err, observation.ErrSourcePermission):
-		reason = "SOURCE_PERMISSION"
-	case errors.Is(err, observation.ErrSourceUnavailable):
-		reason = "SOURCE_UNAVAILABLE"
-	case errors.Is(err, observation.ErrSourceInvalid):
-		reason = "SOURCE_INVALID"
-	}
+	reason := observation.SourceFailureReason(err)
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusBadGateway)

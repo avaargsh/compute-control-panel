@@ -282,6 +282,7 @@ PY
 
 # Live Console is now part of the local install, but requires credentials.
 "$bundle/bin/ccp-console" --help 2>&1 | grep -F 'validate local configuration without listening or contacting Kubernetes'
+"$bundle/bin/ccp-console" --help 2>&1 | grep -F 'verify configured Kubernetes Node inventory read without listening'
 status=0
 output="$("$bundle/bin/ccp-console" -check-config -admin-bcrypt-file "$run_dir/missing-verifier" 2>&1)" || status=$?
 test "$status" -eq 1
