@@ -113,8 +113,11 @@ bin/compute-control-panel --observe-nvidia --html > observation.html
 ```
 
 Open `observation.html` locally in a browser. It displays the exact NVML bytes,
-approximate GiB and occupancy, separate GPU and memory activity, SMI memory,
-temperature, ECC and UTC sampling intervals. It contains no scripts or remote
+approximate B/MiB/GiB and occupancy, separate GPU and memory activity, SMI memory,
+temperature, ECC and UTC sampling intervals. The compact device index compares
+readings across GPUs, distinguishes unsupported values from measured zero, and
+links each UUID to its detailed card using only local document fragments. It
+contains no scripts or remote
 assets and is not an automatically refreshed dashboard. This invocation collects
 a new sample; it does not convert an earlier JSON file. JSON remains the default.
 No Live Console route or time-series collector is

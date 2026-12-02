@@ -23,6 +23,15 @@
     meter{display:block;width:100%;height:14px;margin-top:8px;accent-color:#477398}.value.unavailable{font-size:17px;color:#526779}
     .scope{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:12px;margin-top:12px}
     .scope dt{font-size:12px;color:#4b657b;font-weight:650}.scope dd{margin:3px 0 0;overflow-wrap:anywhere;font-size:14px}
+    .index-list{list-style:none;margin:12px 0 0;padding:0;display:grid;gap:8px}
+    .index-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px 12px;padding:12px;border:1px solid #dbe3ec;border-radius:9px;background:#f8fafc}
+    .index-row>a{grid-column:1/-1;min-width:0}.index-sample{min-width:0}.index-value{display:block;font-weight:700;font-size:15px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+    .jump{display:inline-flex;align-items:center;min-height:44px;color:#15577c;text-decoration:underline;text-underline-offset:3px;font-size:13px;font-weight:650;overflow-wrap:anywhere}
+    .jump:focus-visible{outline:3px solid #126eaf;outline-offset:3px}
+    #gpu-index,.device{scroll-margin-top:12px}#gpu-index:target,.device:target{outline:3px solid #397ba5;outline-offset:2px}
+    .device-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;flex-wrap:wrap}
+    .device-head>div{min-width:0}
+    @media(min-width:900px){.index-row{grid-template-columns:minmax(0,2.25fr) repeat(5,minmax(0,1fr));align-items:center}.index-row>a{grid-column:auto}}
     footer{color:#526779;font-size:12px;margin-top:18px;overflow-wrap:anywhere}
     @media(max-width:480px){main{padding:18px 12px 36px}.panel,.device{padding:14px}.notice{padding:12px}.value{font-size:20px}}
     @media print{body{background:white}.device{break-inside:avoid}.notice{background:white}}
@@ -33,7 +42,7 @@
   <header><div><p class="eyebrow">COMPUTE CONTROL PANEL / NVIDIA</p><h1>NVIDIA 设备观察报告</h1></div><span class="tag">离线快照 · 未签名</span></header>
   <section class="notice" aria-label="证据边界">
     <strong>私有报告 · 仅用于本地诊断</strong>
-    <p>两个采集源仅对独立预期 UUID 集合和总显存进行核对。不是健康证明、实时监控、空闲容量、调度或计费依据。</p>
+    <p>两个采集源仅对独立预期 UUID 集合和总显存进行核对。不是健康证明、实时监控、空闲容量、调度、计费或物理 GPU 验收依据。</p>
     <p>活动百分比仅由 NVML 单次采样，未经 SMI 独立核对。此报告包含设备标识，请勿未经授权共享。</p>
   </section>
   <section class="panel" aria-labelledby="summary-title">
@@ -51,11 +60,27 @@
       <div><dt>nvidia-smi 采集区间（UTC）</dt><dd>{{utc .Comparison.SMI.StartedAt}}</dd><dd>{{utc .Comparison.SMI.FinishedAt}}</dd></div>
     </dl>
   </section>
+  <section class="panel" id="gpu-index" tabindex="-1" aria-labelledby="index-title">
+    <h2 id="index-title">设备速览 · {{len .Devices}} 条记录</h2>
+    <p class="hint">横向比较同一报告中的原始读数，选择 UUID 跳至对应详情。未支持不等于 0；不判断设备健康或空闲状态。</p>
+    <ul class="index-list">
+      {{range .Devices}}
+      <li class="index-row">
+        <a class="jump uuid" href="#device-{{.NVML.UUID}}">{{.NVML.UUID}}</a>
+        <div class="index-sample"><span class="label">显存占用</span><span class="index-value">约 {{ratio .NVML.UsedBytes .NVML.TotalBytes}}%</span></div>
+        <div class="index-sample"><span class="label">GPU 活动</span><span class="index-value">{{if .NVML.GPUUtilizationPercent}}{{.NVML.GPUUtilizationPercent}}%{{else}}未支持{{end}}</span></div>
+        <div class="index-sample"><span class="label">显存访问活动</span><span class="index-value">{{if .NVML.MemoryActivityPercent}}{{.NVML.MemoryActivityPercent}}%{{else}}未支持{{end}}</span></div>
+        <div class="index-sample"><span class="label">温度</span><span class="index-value">{{if .NVML.TemperatureC}}{{.NVML.TemperatureC}} °C{{else}}未支持{{end}}</span></div>
+        <div class="index-sample"><span class="label">不可纠正 ECC</span><span class="index-value">{{if .NVML.VolatileUncorrectedECC}}{{.NVML.VolatileUncorrectedECC}}{{else}}未支持{{end}}</span></div>
+      </li>
+      {{end}}
+    </ul>
+  </section>
   {{range .Devices}}
-  <article class="device">
-    <div class="device-head"><h2>物理设备标识（NVML / SMI）</h2><p class="uuid">{{.NVML.UUID}}</p></div>
+  <article class="device" id="device-{{.NVML.UUID}}" tabindex="-1">
+    <div class="device-head"><div><h2>物理设备标识（NVML / SMI）</h2><p class="uuid">{{.NVML.UUID}}</p></div><a class="jump" href="#gpu-index">返回设备速览</a></div>
     <div class="metrics">
-      <div class="metric"><h3>显存占用 / Framebuffer</h3><div class="value">约 {{gib .NVML.UsedBytes}} / {{gib .NVML.TotalBytes}} GiB</div>
+      <div class="metric"><h3>显存占用 / Framebuffer</h3><div class="value">约 {{mem .NVML.UsedBytes}} / {{mem .NVML.TotalBytes}}</div>
         <meter min="0" max="100" value="{{ratio .NVML.UsedBytes .NVML.TotalBytes}}" aria-label="NVML framebuffer usage percent"></meter>
         <p class="meta">约 {{ratio .NVML.UsedBytes .NVML.TotalBytes}}% · {{.NVML.UsedBytes}} / {{.NVML.TotalBytes}} bytes</p><p class="hint">已用 / 总量（保留原始字节），不代表可分配显存。</p></div>
       <div class="metric"><h3>GPU 利用率 / GPU utilization</h3>{{if .NVML.GPUUtilizationPercent}}<div class="value">{{.NVML.GPUUtilizationPercent}}%</div><meter min="0" max="100" value="{{.NVML.GPUUtilizationPercent}}" aria-label="NVML GPU utilization percent"></meter>{{else}}<div class="value unavailable">未支持</div>{{end}}<p class="hint">NVML 单次活动样本，不是时间趋势。</p></div>

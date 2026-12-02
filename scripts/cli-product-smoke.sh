@@ -104,6 +104,9 @@ set -eu
 test "$#" -eq 2
 test "$1" = '--query-gpu=uuid,memory.total,memory.used'
 test "$2" = '--format=csv,noheader,nounits'
+if test "${CCP_NVML_FIXTURE_MODE:-}" = mixed; then
+  printf 'GPU-aaaaaaaa-0000-1111-2222-cccccccccccc, %s, 2\n' "${CCP_SMI_FIXTURE_TOTAL:-8192}"
+fi
 printf 'GPU-aaaaaaaa-0000-1111-2222-bbbbbbbbbbbb, %s, 17\n' "${CCP_SMI_FIXTURE_TOTAL:-8192}"
 EOF
 chmod 0700 "$run_dir/smi-fixture"
@@ -176,6 +179,13 @@ printf '%s\n' 'installed_nvidia_observation=PASS cpu_fixture=true physical_gpu=f
 observe "$uuid" normal 8192 --html > "$run_dir/nvidia-observation.html"
 observe "$uuid" util-idle 8192 --html > "$run_dir/nvidia-idle.html"
 observe "$uuid" util-unsupported 8192 --html > "$run_dir/nvidia-unsupported.html"
+# Deliberately reverse the SMI row order; the second native device has zero
+# memory/temp and unsupported activity, but a measured nonzero ECC count.
+second_uuid=GPU-aaaaaaaa-0000-1111-2222-cccccccccccc
+observe "$uuid $second_uuid" mixed 8192 --html > "$run_dir/nvidia-mixed.html"
+test "$(grep -o 'class="index-row"' "$run_dir/nvidia-mixed.html" | wc -l)" -eq 2
+grep -F "href=\"#device-$second_uuid\"" "$run_dir/nvidia-mixed.html" >/dev/null
+grep -F '约 0 B / 8.00 GiB' "$run_dir/nvidia-mixed.html" >/dev/null
 for expected in "$revision" "$uuid" '1048576 / 8589934592 bytes' '17 / 8192 MiB' \
   'value="67" aria-label="NVML GPU utilization percent"' \
   'value="23" aria-label="NVML memory access activity percent"' '未签名 · 非容量权威'; do
@@ -185,7 +195,7 @@ grep -F 'value="0" aria-label="NVML GPU utilization percent"' "$run_dir/nvidia-i
 grep -F 'value="0" aria-label="NVML memory access activity percent"' "$run_dir/nvidia-idle.html" >/dev/null
 test "$(grep -o '>未支持</div>' "$run_dir/nvidia-unsupported.html" | wc -l)" -eq 2
 if grep -F 'aria-label="NVML GPU utilization percent"' "$run_dir/nvidia-unsupported.html"; then exit 1; fi
-for report in "$run_dir/nvidia-observation.html" "$run_dir/nvidia-idle.html" "$run_dir/nvidia-unsupported.html"; do
+for report in "$run_dir/nvidia-observation.html" "$run_dir/nvidia-idle.html" "$run_dir/nvidia-unsupported.html" "$run_dir/nvidia-mixed.html"; do
   grep -F "default-src 'none'" "$report" >/dev/null
   if grep -E '<script|<iframe|<link|<form' "$report"; then exit 1; fi
   if grep -F -- "$run_dir" "$report"; then exit 1; fi
@@ -432,9 +442,10 @@ test -s "$run_dir/demo.js"
 # Hosted CLI acceptance supplies the real browser; local packaging can still
 # be rehearsed explicitly without it, but cannot claim this browser result.
 if [[ -n "${CCP_TEST_CHROME:-}" ]]; then
-  report_browser_log="$(timeout 75s node cmd/ccp-console/browser_smoke.cjs "$CCP_TEST_CHROME" "$run_dir/nvidia-observation.html" --nvidia-report)"
+  report_browser_log="$(timeout 75s node cmd/ccp-console/browser_smoke.cjs "$CCP_TEST_CHROME" "$run_dir/nvidia-mixed.html" --nvidia-report)"
   printf '%s\n' "$report_browser_log"
   grep -Fx 'installed_nvidia_html_browser=PASS offline=verified responsive=320,390,768,1440 physical_gpu=false' <<<"$report_browser_log"
+  grep -Fx 'installed_nvidia_html_index=PASS mixed_devices=verified uuid_join=verified keyboard=verified fragments=local_only zero_vs_unsupported=verified physical_gpu=false' <<<"$report_browser_log"
   browser_log="$(timeout 75s node cmd/ccp-console/browser_smoke.cjs "$CCP_TEST_CHROME" "$base" --demo)"
   printf '%s\n' "$browser_log"
   grep -Fx 'installed_demo_chromium=PASS data_mode=demo diagnostic_journey=verified mobile=verified physical_gpu=false' <<<"$browser_log"

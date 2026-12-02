@@ -135,22 +135,54 @@ async function main() {
     assert.equal(navigation.errorText, undefined, "navigation failed");
     if (reportMode) {
       await until(async () => await evaluate('document.readyState === "complete" && document.title === "CCP · NVIDIA 设备观察报告"'), "offline report ready");
-      assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("meter"), e => e.value)'), [0.01, 67, 23]);
-      assert.equal(await evaluate('document.querySelectorAll(".device").length'), 1);
+      assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("meter"), e => e.value)'), [0.01, 67, 23, 0]);
+      assert.equal(await evaluate('document.querySelectorAll(".device").length'), 2);
+      const first = "GPU-aaaaaaaa-0000-1111-2222-bbbbbbbbbbbb";
+      const second = "GPU-aaaaaaaa-0000-1111-2222-cccccccccccc";
+      const rows = await evaluate(`Array.from(document.querySelectorAll(".index-row"),row=>({
+        uuid:row.querySelector("a").textContent,
+        values:[...row.querySelectorAll(".index-value")].map(e=>e.textContent)
+      }))`);
+      assert.deepEqual(rows,[
+        {uuid:first,values:["约 0.01%","67%","23%","42 °C","0"]},
+        {uuid:second,values:["约 0.00%","未支持","未支持","0 °C","5"]}
+      ]);
+      for (const [uuid, readings] of [[first,["1048576 / 8589934592 bytes","17 / 8192 MiB","约 1.00 MiB / 8.00 GiB"]],
+                                      [second,["0 / 8589934592 bytes","2 / 8192 MiB","约 0 B / 8.00 GiB","未支持"]]]) {
+        const text = await evaluate(byID("device-"+uuid)+".innerText");
+        for (const expected of readings) assert.ok(text.includes(expected), expected);
+      }
       const text = await evaluate("document.body.innerText");
-      for (const expected of ["1048576 / 8589934592 bytes", "17 / 8192 MiB", "42 °C", "私有报告", "未签名 · 非容量权威", "本机身份未证明"]) {
+      for (const expected of ["私有报告", "未签名 · 非容量权威", "本机身份未证明", "不是健康证明", "物理 GPU 验收依据"]) {
         assert.ok(text.includes(expected), expected);
       }
-      assert.equal(await evaluate('document.querySelectorAll("script,iframe,form,link,img,a,[src]").length'), 0);
+      assert.equal(await evaluate('document.querySelectorAll("script,iframe,form,link,img,[src]").length'), 0);
+      assert.equal(await evaluate(`[...document.querySelectorAll("a")].length===4 &&
+        [...document.querySelectorAll("a")].every(a=>a.getAttribute("href").startsWith("#") &&
+          document.getElementById(a.hash.slice(1)) && a.origin===location.origin && a.pathname===location.pathname)`),true);
       assert.ok((await evaluate('document.querySelector(\'meta[http-equiv="Content-Security-Policy"]\').content')).includes("default-src 'none'"));
       assert.equal(await evaluate('performance.getEntriesByType("resource").length'), 0);
       for (const width of [320, 390, 768, 1440]) {
         await send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
         await until(async () => await evaluate(`innerWidth === ${width}`), "report viewport " + width);
-        assert.equal(await evaluate(`document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll(".device,.metric,.notice")].every(e => e.getBoundingClientRect().left >= 0 && e.getBoundingClientRect().right <= innerWidth)`), true, "report fits " + width);
+        assert.equal(await evaluate(`document.documentElement.scrollWidth <= innerWidth &&
+          [...document.querySelectorAll(".device,.metric,.notice,.index-row,.index-sample,.jump")].every(e => e.getBoundingClientRect().left >= 0 && e.getBoundingClientRect().right <= innerWidth) &&
+          [...document.querySelectorAll(".jump")].every(e=>e.getBoundingClientRect().height>=44)`), true, "report fits " + width);
       }
+      await send("Emulation.setDeviceMetricsOverride",{width:320,height:800,deviceScaleFactor:1,mobile:false});
+      async function activate(selector,target) {
+        await evaluate(`document.querySelector(${JSON.stringify(selector)}).focus()`);
+        await send("Input.dispatchKeyEvent",{type:"keyDown",key:"Enter",code:"Enter",windowsVirtualKeyCode:13});
+        await send("Input.dispatchKeyEvent",{type:"keyUp",key:"Enter",code:"Enter",windowsVirtualKeyCode:13});
+        await until(async()=>await evaluate("location.hash === "+JSON.stringify("#"+target)), "fragment target "+target);
+        assert.equal(await evaluate("document.activeElement.id"),target,"native fragment keyboard focus");
+      }
+      await activate('.index-row a[href="#device-'+second+'"]',"device-"+second);
+      await activate('#device-'+second+' a',"gpu-index");
+      assert.equal(await evaluate('performance.getEntriesByType("resource").length'), 0);
       assert.equal(exceptions.length, 0);
       console.log("installed_nvidia_html_browser=PASS offline=verified responsive=320,390,768,1440 physical_gpu=false");
+      console.log("installed_nvidia_html_index=PASS mixed_devices=verified uuid_join=verified keyboard=verified fragments=local_only zero_vs_unsupported=verified physical_gpu=false");
       return;
     }
     if (demoMode) {

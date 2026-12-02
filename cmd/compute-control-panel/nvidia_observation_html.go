@@ -42,7 +42,16 @@ func writeNVIDIAHTML(ctx context.Context, out io.Writer, comparison gpuobservati
 	}{buildinfo.Line("compute-control-panel"), comparison, node, devices}
 	t, err := template.New("nvidia-observation").Funcs(template.FuncMap{
 		"utc": func(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) },
-		"gib": func(n uint64) string { return fmt.Sprintf("%.2f", float64(n)/float64(1<<30)) },
+		"mem": func(n uint64) string {
+			switch {
+			case n < 1<<20:
+				return fmt.Sprintf("%d B", n)
+			case n < 1<<30:
+				return fmt.Sprintf("%.2f MiB", float64(n)/float64(1<<20))
+			default:
+				return fmt.Sprintf("%.2f GiB", float64(n)/float64(1<<30))
+			}
+		},
 		"ratio": func(used, total uint64) string {
 			return fmt.Sprintf("%.2f", 100*float64(used)/float64(total))
 		},

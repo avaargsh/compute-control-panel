@@ -109,3 +109,11 @@ total memory under the recorded visibility. It is not a signed inventory,
 a device health or FREE classification, a complete MIG inventory, a
 Pod/Workload assignment, a release proof, or a production-readiness verdict.
 Keep those as independent acceptance gates.
+
+For a fresh, human-readable private report, use
+`bin/compute-control-panel --observe-nvidia --html > observation.html`
+(or the Node-bound variant with the required Node credentials), after
+`umask 077`. Open the output locally in a browser; the compact device index
+links each observed UUID to its detailed readings. It has no server,
+scripts or remote assets, is not real-time, and cannot establish capacity
+or physical acceptance. The default JSON output remains unchanged.

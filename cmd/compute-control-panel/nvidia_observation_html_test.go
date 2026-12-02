@@ -42,8 +42,24 @@ func TestNVIDIAHTMLReport(t *testing.T) {
 			t.Errorf("report missing %q", want)
 		}
 	}
-	if strings.Contains(html, "<script") || strings.Count(html, "<article class=\"device\">") != 2 || strings.Count(html, "<meter ") != 4 || strings.Count(html, ">未支持</div>") != 4 {
+	if strings.Contains(html, "<script") || strings.Count(html, "<article class=\"device\"") != 2 || strings.Count(html, "<meter ") != 4 || strings.Count(html, ">未支持</div>") != 4 {
 		t.Fatal("unexpected executable content, device count or unsupported metric rendering")
+	}
+	// The compact comparison must preserve each UUID and nullable readings;
+	// the detailed cards remain reachable through fragment-only links.
+	for _, expected := range []string{
+		`href="#device-` + uuid + `"`, `id="device-` + uuid + `"`,
+		`href="#device-` + other + `"`, `id="device-` + other + `"`,
+		`href="#gpu-index"`, `id="gpu-index"`,
+		`<span class="index-value">0%</span>`, `<span class="index-value">未支持</span>`,
+		"约 1.00 MiB / 8.00 GiB", "约 0 B / 8.00 GiB",
+	} {
+		if !strings.Contains(html, expected) {
+			t.Errorf("report quick index missing %q", expected)
+		}
+	}
+	if strings.Count(html, `class="index-row"`) != 2 || strings.Count(html, `href="#gpu-index"`) != 2 {
+		t.Fatal("one overview row and return link required per observed UUID")
 	}
 	out.Reset()
 	if err := writeNVIDIAHTML(context.Background(), &out, comparison, nil); err != nil || !strings.Contains(out.String(), "无 Kubernetes Node 绑定") || strings.Contains(out.String(), "node/1") {
