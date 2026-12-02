@@ -411,7 +411,12 @@ func (r *Reader) readJSON(ctx context.Context, path string, dst any) error {
 		return ErrUnavailable
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize+1))
-	if err != nil || len(body) > maxResponseSize || json.Unmarshal(body, dst) != nil {
+	if err != nil {
+		// A timeout or truncated HTTP transfer is a transport failure, even
+		// after valid response headers. Never interpret the partial body.
+		return ErrUnavailable
+	}
+	if len(body) > maxResponseSize || json.Unmarshal(body, dst) != nil {
 		return ErrInvalidResponse
 	}
 	return nil

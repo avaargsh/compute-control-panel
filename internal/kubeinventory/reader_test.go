@@ -256,6 +256,65 @@ func TestPaginationRepetitionFailsClosed(t *testing.T) {
 	}
 }
 
+// A transport failure on a later page must not turn the earlier page into
+// an inventory result, or be misreported as malformed source data.
+func TestNodeBodyReadFailureClassification(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want error
+	}{
+		{"truncated", ErrUnavailable},
+		{"timeout", ErrUnavailable},
+		{"malformed", ErrInvalidResponse},
+		{"oversized", ErrInvalidResponse},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var recovered atomic.Bool
+			reader, _ := fixtureReader(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Query().Get("continue") == "" {
+					_, _ = fmt.Fprint(w, `{"metadata":{"continue":"page-2","resourceVersion":"777"},"items":[{"metadata":{"name":"worker-a","uid":"node-uid-a","resourceVersion":"700"}}]}`)
+					return
+				}
+				if r.URL.Query().Get("continue") != "page-2" {
+					t.Error("unexpected continuation")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if recovered.Load() {
+					_, _ = fmt.Fprint(w, `{"metadata":{"resourceVersion":"777"},"items":[{"metadata":{"name":"worker-b","uid":"node-uid-b","resourceVersion":"701"}}]}`)
+					return
+				}
+				switch tc.name {
+				case "truncated":
+					w.Header().Set("Content-Length", "128")
+					_, _ = fmt.Fprint(w, "PRIVATE_UPSTREAM_MARKER")
+				case "timeout":
+					_, _ = fmt.Fprint(w, "PRIVATE_UPSTREAM_MARKER")
+					w.(http.Flusher).Flush()
+					<-r.Context().Done()
+				case "malformed":
+					_, _ = fmt.Fprint(w, "PRIVATE_UPSTREAM_MARKER")
+				case "oversized":
+					_, _ = fmt.Fprint(w, strings.Repeat("x", maxResponseSize+1))
+				}
+			})
+			if tc.name == "timeout" {
+				reader.client.Timeout = 250 * time.Millisecond
+			}
+			got, err := reader.ListObservations(context.Background(), "tenant-a", []string{"project-a"})
+			if !errors.Is(err, tc.want) || len(got.Items) != 0 || got.DataMode != "" || strings.Contains(err.Error(), "PRIVATE_UPSTREAM_MARKER") {
+				t.Fatalf("expected redacted %v and no partial inventory: mode=%q items=%d err=%v", tc.want, got.DataMode, len(got.Items), err)
+			}
+			recovered.Store(true)
+			got, err = reader.ListObservations(context.Background(), "tenant-a", []string{"project-a"})
+			if err != nil || got.DataMode != observation.ModeLive || len(got.Items) != 2 {
+				t.Fatalf("recovered source: mode=%q items=%d err=%v", got.DataMode, len(got.Items), err)
+			}
+		})
+	}
+}
+
 func TestInvalidNodeUIDOrGPUQuantityFailsClosed(t *testing.T) {
 	for _, payload := range []string{
 		`{"metadata":{"resourceVersion":"1"},"items":[{"metadata":{"name":"a","resourceVersion":"1"}}]}`,

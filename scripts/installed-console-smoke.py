@@ -31,6 +31,7 @@ DENIED_TOKEN = "fixture-token-denied"
 UNAUTHENTICATED_TOKEN = "fixture-token-unauthenticated"
 UNAVAILABLE_TOKEN = "fixture-token-unavailable"
 INVALID_RESPONSE_TOKEN = "fixture-token-invalid-response"
+TRUNCATED_RESPONSE_TOKEN = "fixture-token-truncated-response"
 EMPTY_TOKEN = "fixture-token-empty-inventory"
 OBSERVATIONS = "/api/v1/observations"
 LOGIN = "/api/v1/console/login"
@@ -96,6 +97,14 @@ def smoke(binary, directory):
                 self.send_response(200)
                 self.end_headers()
                 self.wfile.write(b"PRIVATE_UPSTREAM_MARKER")
+                return
+            if authorization == "Bearer " + TRUNCATED_RESPONSE_TOKEN:
+                self.send_response(200)
+                self.send_header("Content-Length", "128")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(b"PRIVATE_UPSTREAM_MARKER")
+                self.close_connection = True
                 return
             if authorization == "Bearer " + EMPTY_TOKEN:
                 payload = b'{"metadata":{"resourceVersion":"44"},"items":[]}'
@@ -222,6 +231,7 @@ def smoke(binary, directory):
                     (DENIED_TOKEN, b"SOURCE_PERMISSION"),
                     (UNAUTHENTICATED_TOKEN, b"SOURCE_AUTHENTICATION"),
                     (UNAVAILABLE_TOKEN, b"SOURCE_UNAVAILABLE"),
+                    (TRUNCATED_RESPONSE_TOKEN, b"SOURCE_UNAVAILABLE"),
                     (INVALID_RESPONSE_TOKEN, b"SOURCE_INVALID"),
                 ):
                     output = check_node_source(value, 1, marker)
@@ -231,7 +241,7 @@ def smoke(binary, directory):
                 assert b"physical_gpu_verified=false" in output
             private_write(token, TOKEN_A)
             calls.clear()
-            print("installed_live_node_source_preflight=PASS success=2 empty=1 failures=5"
+            print("installed_live_node_source_preflight=PASS success=2 empty=1 failures=6"
                   " listener=none occupied_port=accepted credentials=redacted recovery=verified physical_gpu=false")
 
             client_tls = ssl.create_default_context(cafile=str(console_cert))
@@ -301,6 +311,7 @@ def smoke(binary, directory):
                 assert b'"data_mode":"demo"' not in body
                 assert TOKEN_A.encode() not in body and TOKEN_B.encode() not in body
                 assert DENIED_TOKEN.encode() not in body
+                assert TRUNCATED_RESPONSE_TOKEN.encode() not in body
                 assert b"PRIVATE_UPSTREAM_MARKER" not in body
                 if reason:
                     assert json.loads(body) == {
@@ -391,6 +402,7 @@ def smoke(binary, directory):
                 for value, reason in (
                     (UNAUTHENTICATED_TOKEN, "SOURCE_AUTHENTICATION"),
                     (UNAVAILABLE_TOKEN, "SOURCE_UNAVAILABLE"),
+                    (TRUNCATED_RESPONSE_TOKEN, "SOURCE_UNAVAILABLE"),
                     (INVALID_RESPONSE_TOKEN, "SOURCE_INVALID"),
                 ):
                     private_write(token, value)
@@ -399,9 +411,10 @@ def smoke(binary, directory):
                 observe(cookie, "43", "1")
                 assert calls[before:] == [
                     ("/api/v1/nodes?limit=100", "Bearer " + value)
-                    for value in (UNAUTHENTICATED_TOKEN, UNAVAILABLE_TOKEN, INVALID_RESPONSE_TOKEN, TOKEN_B)
+                    for value in (UNAUTHENTICATED_TOKEN, UNAVAILABLE_TOKEN, TRUNCATED_RESPONSE_TOKEN,
+                                  INVALID_RESPONSE_TOKEN, TOKEN_B)
                 ]
-                print("installed_live_source_diagnostics=PASS categories=5 http=502"
+                print("installed_live_source_diagnostics=PASS categories=5 http=502 truncated_body=unavailable"
                       " anonymous=denied redaction=verified recovery=verified")
             finally:
                 stop(process)
