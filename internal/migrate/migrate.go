@@ -65,8 +65,8 @@ func Load(fsys fs.FS) ([]Migration, error) {
 	return out, nil
 }
 
-// Apply runs pending migrations, each in its own transaction, under an
-// advisory lock. Already-applied migrations must match their recorded name
+// Apply requires PostgreSQL 16 or newer and runs pending migrations, each
+// in its own transaction, under an advisory lock. Already-applied migrations must match their recorded name
 // and checksum. It returns the versions applied by this call.
 func Apply(ctx context.Context, db *sql.DB, migrations []Migration) ([]int, error) {
 	conn, err := db.Conn(ctx)
@@ -74,6 +74,16 @@ func Apply(ctx context.Context, db *sql.DB, migrations []Migration) ([]int, erro
 		return nil, err
 	}
 	defer conn.Close()
+
+	// Migration 0023 relies on PostgreSQL 16 role membership options.
+	// Check the same connection before touching the migration ledger.
+	var serverVersion int
+	if err := conn.QueryRowContext(ctx, `SELECT pg_catalog.current_setting('server_version_num')::integer`).Scan(&serverVersion); err != nil {
+		return nil, fmt.Errorf("read PostgreSQL server version: %w", err)
+	}
+	if serverVersion < 160000 {
+		return nil, fmt.Errorf("PostgreSQL 16 or newer is required (server_version_num=%d)", serverVersion)
+	}
 
 	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, lockKey); err != nil {
 		return nil, err
