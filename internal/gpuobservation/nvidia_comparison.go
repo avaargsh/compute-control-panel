@@ -26,11 +26,7 @@ func CollectNVIDIAComparison(ctx context.Context, probe, smi string, expected []
 	if ctx == nil {
 		return NVIDIAComparison{}, errors.New("missing observation context")
 	}
-	if !filepath.IsAbs(probe) || filepath.Clean(probe) != probe ||
-		!filepath.IsAbs(smi) || filepath.Clean(smi) != smi || probe == smi {
-		return NVIDIAComparison{}, errors.New("NVIDIA observation requires distinct clean absolute executable paths")
-	}
-	if _, err := expectedGPUUUIDSet(expected); err != nil {
+	if err := validateNVIDIAComparisonConfig(probe, smi, expected); err != nil {
 		return NVIDIAComparison{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
@@ -53,6 +49,17 @@ func CollectNVIDIAComparison(ctx context.Context, probe, smi string, expected []
 		return NVIDIAComparison{}, err
 	}
 	return NVIDIAComparison{NVML: native, SMI: cli}, nil
+}
+
+// Reject locally detectable configuration errors before any observation
+// source is contacted; executable and driver trust remains operator-owned.
+func validateNVIDIAComparisonConfig(probe, smi string, expected []string) error {
+	if !filepath.IsAbs(probe) || filepath.Clean(probe) != probe ||
+		!filepath.IsAbs(smi) || filepath.Clean(smi) != smi || probe == smi {
+		return errors.New("NVIDIA observation requires distinct clean absolute executable paths")
+	}
+	_, err := expectedGPUUUIDSet(expected)
+	return err
 }
 
 func expectedGPUUUIDSet(expected []string) (map[string]bool, error) {

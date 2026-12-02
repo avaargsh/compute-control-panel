@@ -117,6 +117,8 @@ bin/compute-control-panel --observe-node-nvidia > node-observation.json
 
 The command brackets the native comparison with two Node GETs and rejects a
 changed UID, deletion, resourceVersion drift, API denial or collector failure.
+Invalid local collector path configuration or malformed, missing or duplicate
+expected UUIDs are rejected before contacting the Kubernetes API.
 A report records the pinned API Node identity and bracket interval, but has
 `local_host_attested=false`, `signed=false` and `capacity_authority=false`.
 It is not cryptographic evidence that the local device belongs to this Node

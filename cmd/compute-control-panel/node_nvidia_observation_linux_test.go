@@ -17,7 +17,7 @@ import (
 
 func TestNodeNVIDIAObservationCLI(t *testing.T) {
 	const uuid = "GPU-aaaaaaaa-0000-1111-2222-bbbbbbbbbbbb"
-	for _, tc := range []string{"stable", "wrong UID", "replaced", "revision drift", "deleted", "denied", "wrong CA", "GPU mismatch"} {
+	for _, tc := range []string{"stable", "wrong UID", "replaced", "revision drift", "deleted", "denied", "wrong CA", "GPU mismatch", "missing UUIDs", "duplicate UUIDs", "invalid UUID", "relative probe", "same collectors"} {
 		t.Run(tc, func(t *testing.T) {
 			var calls atomic.Int32
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -63,12 +63,28 @@ func TestNodeNVIDIAObservationCLI(t *testing.T) {
 				total = "8190"
 			}
 			smi := write("smi", "#!/bin/sh\nset -eu\ntest \"$#\" -eq 2\nprintf '"+uuid+", "+total+", 17\\n'\n", 0700)
+			expected := uuid
+			invalidConfig := true
+			switch tc {
+			case "missing UUIDs":
+				expected = ""
+			case "duplicate UUIDs":
+				expected = uuid + " " + uuid
+			case "invalid UUID":
+				expected = "not-a-uuid"
+			case "relative probe":
+				probe = "nvml"
+			case "same collectors":
+				smi = probe
+			default:
+				invalidConfig = false
+			}
 			stdout, stderr, code := runCLI(t, []string{"--observe-node-nvidia"},
 				"CCP_GPU_API_SERVER="+srv.URL,
 				"CCP_GPU_API_CA_FILE="+write("ca.pem", string(ca), 0600),
 				"CCP_GPU_API_TOKEN_FILE="+write("token", "fixture-token", 0600),
 				"CCP_GPU_NODE_NAME=node", "CCP_GPU_NODE_UID=node-uid",
-				"CCP_NVML_PROBE="+probe, "CCP_NVIDIA_SMI="+smi, "CCP_EXPECTED_GPU_UUIDS="+uuid,
+				"CCP_NVML_PROBE="+probe, "CCP_NVIDIA_SMI="+smi, "CCP_EXPECTED_GPU_UUIDS="+expected,
 				"CCP_TEST_NODE_GPU_MARKER="+marker)
 			if tc == "stable" {
 				var report struct {
@@ -98,13 +114,13 @@ func TestNodeNVIDIAObservationCLI(t *testing.T) {
 			if tc == "wrong UID" || tc == "GPU mismatch" {
 				wantCalls = 1
 			}
-			if tc == "wrong CA" {
+			if tc == "wrong CA" || invalidConfig {
 				wantCalls = 0
 			}
 			if calls.Load() != wantCalls {
 				t.Fatalf("Node reads=%d want=%d", calls.Load(), wantCalls)
 			}
-			if tc == "wrong UID" || tc == "wrong CA" {
+			if tc == "wrong UID" || tc == "wrong CA" || invalidConfig {
 				if _, err := os.Stat(marker); !os.IsNotExist(err) {
 					t.Fatal("collector ran before successful Node and credential check")
 				}

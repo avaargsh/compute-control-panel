@@ -13,7 +13,7 @@ import (
 
 func TestCollectScopedNodeGPUObservation(t *testing.T) {
 	const uuid = "GPU-aaaaaaaa-0000-1111-2222-bbbbbbbbbbbb"
-	for _, tc := range []string{"stable", "native mismatch", "node revision drift", "pod replaced", "List failure", "foreign claim"} {
+	for _, tc := range []string{"stable", "native mismatch", "node revision drift", "pod replaced", "List failure", "foreign claim", "missing UUIDs", "duplicate UUIDs", "invalid UUID", "relative probe", "same collectors"} {
 		t.Run(tc, func(t *testing.T) {
 			dir := t.TempDir()
 			probe, smi := filepath.Join(dir, "nvml"), filepath.Join(dir, "smi")
@@ -72,16 +72,35 @@ func TestCollectScopedNodeGPUObservation(t *testing.T) {
 					}}},
 				}}, nil
 			})
-			got, err := CollectScopedNodeGPUObservation(context.Background(), read, reader, ScopedNodeGPUConfig{
+			cfg := ScopedNodeGPUConfig{
 				NodeName: "node", NodeUID: "node-uid", Namespace: "ns",
 				Probe: probe, SMI: smi, ExpectedUUIDs: []string{uuid},
-			})
+			}
+			invalidConfig := true
+			switch tc {
+			case "missing UUIDs":
+				cfg.ExpectedUUIDs = nil
+			case "duplicate UUIDs":
+				cfg.ExpectedUUIDs = []string{uuid, uuid}
+			case "invalid UUID":
+				cfg.ExpectedUUIDs = []string{"not-a-uuid"}
+			case "relative probe":
+				cfg.Probe = "nvml"
+			case "same collectors":
+				cfg.SMI = cfg.Probe
+			default:
+				invalidConfig = false
+			}
+			got, err := CollectScopedNodeGPUObservation(context.Background(), read, reader, cfg)
 			if tc != "stable" {
 				if err == nil || got.NodeName != "" || len(got.Native.NVML.Devices) != 0 || got.References.NodeUID != "" {
 					t.Fatalf("partial or invalid result: %+v %v", got, err)
 				}
 				if tc == "native mismatch" && lists != 0 {
 					t.Fatal("native mismatch reached kubelet")
+				}
+				if invalidConfig && (nodeReads != 0 || podReads != 0 || lists != 0) {
+					t.Fatalf("invalid local configuration reached observation sources: nodes=%d pods=%d kubelet=%d", nodeReads, podReads, lists)
 				}
 				return
 			}

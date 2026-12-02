@@ -25,6 +25,9 @@ func CollectNodeNVIDIAComparison(ctx context.Context, read IdentityJSONReader, n
 	if ctx == nil {
 		return NodeNVIDIAComparison{}, errors.New("missing observation context")
 	}
+	if err := validateNVIDIAComparisonConfig(probe, smi, expected); err != nil {
+		return NodeNVIDIAComparison{}, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	start := time.Now().UTC()

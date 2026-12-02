@@ -16,6 +16,8 @@ TOKEN = "installed-node-nvidia-test-only"
 CASES = {
     "stable": 2, "wrong UID": 1, "replaced": 2, "revision drift": 2,
     "deleted": 2, "denied": 2, "wrong CA": 0, "GPU mismatch": 1,
+    "missing UUIDs": 0, "duplicate UUIDs": 0, "invalid UUID": 0,
+    "relative probe": 0, "same collectors": 0,
 }
 
 
@@ -85,6 +87,16 @@ def smoke(binary, probe, smi, revision, directory):
                     "CCP_EXPECTED_GPU_UUIDS": UUID, "CCP_NVML_FIXTURE_MODE": "normal",
                     "CCP_SMI_FIXTURE_TOTAL": "8190" if case == "GPU mismatch" else "8192",
                 }
+                if case == "missing UUIDs":
+                    env["CCP_EXPECTED_GPU_UUIDS"] = ""
+                elif case == "duplicate UUIDs":
+                    env["CCP_EXPECTED_GPU_UUIDS"] = UUID + " " + UUID
+                elif case == "invalid UUID":
+                    env["CCP_EXPECTED_GPU_UUIDS"] = "not-a-uuid"
+                elif case == "relative probe":
+                    env["CCP_NVML_PROBE"] = "nvml"
+                elif case == "same collectors":
+                    env["CCP_NVIDIA_SMI"] = str(probe)
                 result = subprocess.run([str(binary), "--observe-node-nvidia"], cwd=directory,
                                         env=env, capture_output=True, text=True, timeout=35)
                 assert calls == [("/api/v1/nodes/node", "Bearer " + TOKEN)] * expected_reads, case
@@ -114,7 +126,7 @@ def smoke(binary, probe, smi, revision, directory):
         finally:
             source.shutdown()
             worker.join(timeout=5)
-    print("installed_node_nvidia_consumer=PASS scenarios=8 tls=verified cpu_fixture=true physical_gpu=false")
+    print(f"installed_node_nvidia_consumer=PASS scenarios={len(CASES)} tls=verified cpu_fixture=true physical_gpu=false")
 
 
 if __name__ == "__main__":

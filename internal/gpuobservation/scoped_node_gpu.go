@@ -30,6 +30,9 @@ type ScopedNodeGPUObservation struct {
 // identity bracket rejects revision drift and filters foreign owners. No
 // partial result is returned if any phase fails.
 func CollectScopedNodeGPUObservation(ctx context.Context, read IdentityJSONReader, reader PodResourcesReader, cfg ScopedNodeGPUConfig) (ScopedNodeGPUObservation, error) {
+	if err := validateNVIDIAComparisonConfig(cfg.Probe, cfg.SMI, cfg.ExpectedUUIDs); err != nil {
+		return ScopedNodeGPUObservation{}, err
+	}
 	var native NVIDIAComparison
 	refs, err := collectScopedIdentity(ctx, read, reader, cfg.NodeName, cfg.NodeUID, cfg.Namespace, 30*time.Second,
 		func(ctx context.Context, beforeFinished time.Time) error {
