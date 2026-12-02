@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <title>CCP · NVIDIA 设备观察报告</title>
+  <style>
+    :root{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:#182b42;background:#f4f7fb;line-height:1.5}
+    *{box-sizing:border-box}body{margin:0}main{max-width:1120px;margin:auto;padding:24px 20px 48px}
+    header{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:20px}
+    h1,h2,h3,p{margin:0}h1{font-size:clamp(24px,4vw,36px);line-height:1.25}h2{font-size:19px}h3{font-size:15px}
+    .eyebrow{font-size:12px;font-weight:750;letter-spacing:.09em;color:#41647d;margin-bottom:7px}
+    .tag{background:#e7edf4;color:#3a536b;border:1px solid #ccd8e4;border-radius:8px;padding:8px 12px;font-size:13px;font-weight:650}
+    .notice{background:#fff6e4;border:1px solid #e2c885;border-radius:12px;padding:15px 18px;margin-bottom:18px;color:#634717}
+    .notice p{margin-top:6px}.panel,.device{background:#fff;border:1px solid #dbe3ec;border-radius:12px;padding:18px;margin-bottom:16px}
+    .summary-grid,.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px;margin-top:12px}
+    .metric{border:1px solid #e0e7ee;background:#f8fafc;border-radius:9px;padding:12px;min-width:0}
+    .label{display:block;color:#4b657b;font-size:12px;font-weight:650}.value{font-size:22px;font-weight:720;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+    .meta,.hint{font-size:12px;color:#4b657b;overflow-wrap:anywhere}.meta{margin-top:6px}.hint{margin-top:8px}
+    .device-head{border-bottom:1px solid #e0e7ee;padding-bottom:10px}.uuid,code{font-family:ui-monospace,monospace;overflow-wrap:anywhere}
+    meter{display:block;width:100%;height:14px;margin-top:8px;accent-color:#477398}.value.unavailable{font-size:17px;color:#526779}
+    .scope{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:12px;margin-top:12px}
+    .scope dt{font-size:12px;color:#4b657b;font-weight:650}.scope dd{margin:3px 0 0;overflow-wrap:anywhere;font-size:14px}
+    footer{color:#526779;font-size:12px;margin-top:18px;overflow-wrap:anywhere}
+    @media(max-width:480px){main{padding:18px 12px 36px}.panel,.device{padding:14px}.notice{padding:12px}.value{font-size:20px}}
+    @media print{body{background:white}.device{break-inside:avoid}.notice{background:white}}
+  </style>
+</head>
+<body>
+<main>
+  <header><div><p class="eyebrow">COMPUTE CONTROL PANEL / NVIDIA</p><h1>NVIDIA 设备观察报告</h1></div><span class="tag">离线快照 · 未签名</span></header>
+  <section class="notice" aria-label="证据边界">
+    <strong>私有报告 · 仅用于本地诊断</strong>
+    <p>两个采集源仅对独立预期 UUID 集合和总显存进行核对。不是健康证明、实时监控、空闲容量、调度或计费依据。</p>
+    <p>活动百分比仅由 NVML 单次采样，未经 SMI 独立核对。此报告包含设备标识，请勿未经授权共享。</p>
+  </section>
+  <section class="panel" aria-labelledby="summary-title">
+    <h2 id="summary-title">采集范围与时间</h2>
+    <div class="summary-grid">
+      <div class="metric"><span class="label">双源匹配设备记录</span><div class="value">{{len .Devices}}</div><p class="hint">不是完整物理库存证明</p></div>
+      <div class="metric"><span class="label">证据状态</span><div class="value unavailable">未签名 · 非容量权威</div><p class="hint">本机身份未证明</p></div>
+    </div>
+    <dl class="scope">
+      {{with .Node}}
+      <div><dt>API Node（固定 UID 与版本）</dt><dd>{{.NodeName}}</dd><dd class="uuid">{{.NodeUID}}</dd><dd class="uuid">resourceVersion: {{.NodeResourceVersion}}</dd><dd class="meta">Node API 核对不等于本机硬件归属证明。</dd></div>
+      <div><dt>Node 核对区间（UTC）</dt><dd>{{utc .StartedAt}}</dd><dd>{{utc .FinishedAt}}</dd></div>
+      {{else}}<div><dt>范围</dt><dd>仅本机 NVIDIA 观察 · 无 Kubernetes Node 绑定</dd></div>{{end}}
+      <div><dt>NVML 采集区间（UTC）</dt><dd>{{utc .Comparison.NVML.StartedAt}}</dd><dd>{{utc .Comparison.NVML.FinishedAt}}</dd></div>
+      <div><dt>nvidia-smi 采集区间（UTC）</dt><dd>{{utc .Comparison.SMI.StartedAt}}</dd><dd>{{utc .Comparison.SMI.FinishedAt}}</dd></div>
+    </dl>
+  </section>
+  {{range .Devices}}
+  <article class="device">
+    <div class="device-head"><h2>物理设备标识（NVML / SMI）</h2><p class="uuid">{{.NVML.UUID}}</p></div>
+    <div class="metrics">
+      <div class="metric"><h3>显存占用 / Framebuffer</h3><div class="value">约 {{gib .NVML.UsedBytes}} / {{gib .NVML.TotalBytes}} GiB</div>
+        <meter min="0" max="100" value="{{ratio .NVML.UsedBytes .NVML.TotalBytes}}" aria-label="NVML framebuffer usage percent"></meter>
+        <p class="meta">约 {{ratio .NVML.UsedBytes .NVML.TotalBytes}}% · {{.NVML.UsedBytes}} / {{.NVML.TotalBytes}} bytes</p><p class="hint">已用 / 总量（保留原始字节），不代表可分配显存。</p></div>
+      <div class="metric"><h3>GPU 利用率 / GPU utilization</h3>{{if .NVML.GPUUtilizationPercent}}<div class="value">{{.NVML.GPUUtilizationPercent}}%</div><meter min="0" max="100" value="{{.NVML.GPUUtilizationPercent}}" aria-label="NVML GPU utilization percent"></meter>{{else}}<div class="value unavailable">未支持</div>{{end}}<p class="hint">NVML 单次活动样本，不是时间趋势。</p></div>
+      <div class="metric"><h3>显存访问活动 / Memory activity</h3>{{if .NVML.MemoryActivityPercent}}<div class="value">{{.NVML.MemoryActivityPercent}}%</div><meter min="0" max="100" value="{{.NVML.MemoryActivityPercent}}" aria-label="NVML memory access activity percent"></meter>{{else}}<div class="value unavailable">未支持</div>{{end}}<p class="hint">显存访问活动与显存占用比例是不同指标。</p></div>
+      <div class="metric"><h3>温度 / Temperature</h3>{{if .NVML.TemperatureC}}<div class="value">{{.NVML.TemperatureC}} °C</div>{{else}}<div class="value unavailable">未支持</div>{{end}}<p class="hint">原始单次读数，未判定健康。</p></div>
+      <div class="metric"><h3>不可纠正 ECC（volatile）</h3>{{if .NVML.VolatileUncorrectedECC}}<div class="value">{{.NVML.VolatileUncorrectedECC}}</div>{{else}}<div class="value unavailable">未支持</div>{{end}}<p class="hint">原始计数，不是故障结论。</p></div>
+      <div class="metric"><h3>SMI 显存读数（独立区间）</h3><div class="value">{{.SMI.UsedMiB}} / {{.SMI.TotalMiB}} MiB</div><p class="hint">与 NVML 总量按 MiB 舍入容差核对；已用量可能随时间变化。</p></div>
+    </div>
+  </article>
+  {{end}}
+  <footer>构建: {{.Build}} · 离线文档不会自动刷新，不访问网络。</footer>
+</main>
+</body>
+</html>

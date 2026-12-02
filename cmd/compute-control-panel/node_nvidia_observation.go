@@ -14,7 +14,7 @@ import (
 
 // This opt-in mode uses trusted operator configuration and a Node GET-only
 // Kubernetes credential. It adds no listener, signing, or allocation path.
-func runNodeNVIDIAObservation(ctx context.Context, out io.Writer) error {
+func runNodeNVIDIAObservation(ctx context.Context, out io.Writer, htmlReport bool) error {
 	reader, err := provider.NewServiceAccountKubernetesObservationReader(
 		os.Getenv("CCP_GPU_API_SERVER"), os.Getenv("CCP_GPU_API_CA_FILE"), os.Getenv("CCP_GPU_API_TOKEN_FILE"))
 	if err != nil {
@@ -29,6 +29,9 @@ func runNodeNVIDIAObservation(ctx context.Context, out io.Writer) error {
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if htmlReport {
+		return writeNVIDIAHTML(ctx, out, observation.Comparison, &observation)
 	}
 	return json.NewEncoder(out).Encode(map[string]any{
 		"schema":              "ccp.node-nvidia-observation.v1",

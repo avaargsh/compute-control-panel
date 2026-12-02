@@ -111,7 +111,7 @@ observe() {
   env LISTEN_ADDR=invalid DATABASE_URL=not-used \
     CCP_NVML_PROBE="$run_dir/nvml-fixture" CCP_NVIDIA_SMI="$run_dir/smi-fixture" \
     CCP_EXPECTED_GPU_UUIDS="$1" CCP_NVML_FIXTURE_MODE="$2" CCP_SMI_FIXTURE_TOTAL="$3" \
-    "$bundle/bin/compute-control-panel" --observe-nvidia
+    "$bundle/bin/compute-control-panel" --observe-nvidia "${@:4}"
 }
 uuid=GPU-aaaaaaaa-0000-1111-2222-bbbbbbbbbbbb
 observe "$uuid" normal 8192 | jq -e --arg revision "$revision" --arg uuid "$uuid" '
@@ -172,6 +172,33 @@ deny_observation GPU_INVENTORY_MISMATCH "$uuid" normal 8190
 deny_observation GPU_SMI_FAILED "$uuid" normal malformed
 printf '%s\n' 'installed_nvidia_diagnostics=PASS stages=4 redaction=verified no_partial_report=true'
 printf '%s\n' 'installed_nvidia_observation=PASS cpu_fixture=true physical_gpu=false signed=false capacity_authority=false mismatch=denied listener=none'
+
+observe "$uuid" normal 8192 --html > "$run_dir/nvidia-observation.html"
+observe "$uuid" util-idle 8192 --html > "$run_dir/nvidia-idle.html"
+observe "$uuid" util-unsupported 8192 --html > "$run_dir/nvidia-unsupported.html"
+for expected in "$revision" "$uuid" '1048576 / 8589934592 bytes' '17 / 8192 MiB' \
+  'value="67" aria-label="NVML GPU utilization percent"' \
+  'value="23" aria-label="NVML memory access activity percent"' '未签名 · 非容量权威'; do
+  grep -F -- "$expected" "$run_dir/nvidia-observation.html" >/dev/null
+done
+grep -F 'value="0" aria-label="NVML GPU utilization percent"' "$run_dir/nvidia-idle.html" >/dev/null
+grep -F 'value="0" aria-label="NVML memory access activity percent"' "$run_dir/nvidia-idle.html" >/dev/null
+test "$(grep -o '>未支持</div>' "$run_dir/nvidia-unsupported.html" | wc -l)" -eq 2
+if grep -F 'aria-label="NVML GPU utilization percent"' "$run_dir/nvidia-unsupported.html"; then exit 1; fi
+for report in "$run_dir/nvidia-observation.html" "$run_dir/nvidia-idle.html" "$run_dir/nvidia-unsupported.html"; do
+  grep -F "default-src 'none'" "$report" >/dev/null
+  if grep -E '<script|<iframe|<link|<form' "$report"; then exit 1; fi
+  if grep -F -- "$run_dir" "$report"; then exit 1; fi
+done
+status=0
+observe "$uuid" util-late-fail 8192 --html > "$run_dir/denied.html" 2> "$run_dir/denied.log" || status=$?
+test "$status" -eq 1
+test ! -s "$run_dir/denied.html"
+grep -F 'reason_code=GPU_NVML_FAILED' "$run_dir/denied.log" >/dev/null
+for private in "$uuid" "$run_dir"; do
+  if grep -F -- "$private" "$run_dir/denied.log"; then exit 1; fi
+done
+printf '%s\n' 'installed_nvidia_html=PASS measured=verified zero=verified unsupported=verified late_failure=denied offline=true physical_gpu=false'
 
 # Test the installed Node-bound mode with the same CPU fixtures and a
 # pinned, disposable TLS Node API; source unit tests alone do not exercise
@@ -405,6 +432,9 @@ test -s "$run_dir/demo.js"
 # Hosted CLI acceptance supplies the real browser; local packaging can still
 # be rehearsed explicitly without it, but cannot claim this browser result.
 if [[ -n "${CCP_TEST_CHROME:-}" ]]; then
+  report_browser_log="$(timeout 75s node cmd/ccp-console/browser_smoke.cjs "$CCP_TEST_CHROME" "$run_dir/nvidia-observation.html" --nvidia-report)"
+  printf '%s\n' "$report_browser_log"
+  grep -Fx 'installed_nvidia_html_browser=PASS offline=verified responsive=320,390,768,1440 physical_gpu=false' <<<"$report_browser_log"
   browser_log="$(timeout 75s node cmd/ccp-console/browser_smoke.cjs "$CCP_TEST_CHROME" "$base" --demo)"
   printf '%s\n' "$browser_log"
   grep -Fx 'installed_demo_chromium=PASS data_mode=demo diagnostic_journey=verified mobile=verified physical_gpu=false' <<<"$browser_log"

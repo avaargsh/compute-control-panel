@@ -8,8 +8,11 @@ const { once } = require("node:events");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
+const { pathToFileURL } = require("node:url");
 const [chrome, origin, pin, scenario] = process.argv.slice(2);
 const demoMode = pin === "--demo";
+const reportMode = pin === "--nvidia-report";
+const localMode = demoMode || reportMode;
 const installedLiveMode = scenario === "--installed-live";
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -24,16 +27,20 @@ async function until(predicate, label, timeout = 10000) {
 
 async function main() {
   assert.equal(typeof WebSocket, "function", "Node with native WebSocket required");
-  assert.ok(scenario === undefined || (installedLiveMode && !demoMode), "unknown browser smoke scenario");
-  assert.match(origin, demoMode ? /^http:\/\/127\.0\.0\.1:\d+$/ : /^https:\/\/127\.0\.0\.1:\d+$/);
-  if (!demoMode) assert.match(pin, /^[A-Za-z0-9+/]{43}=$/, "disposable TLS public key pin required");
+  assert.ok(scenario === undefined || (installedLiveMode && !localMode), "unknown browser smoke scenario");
+  if (reportMode) {
+    assert.ok(path.isAbsolute(origin) && path.extname(origin) === ".html" && (await fs.stat(origin)).isFile(), "local HTML report required");
+  } else {
+    assert.match(origin, demoMode ? /^http:\/\/127\.0\.0\.1:\d+$/ : /^https:\/\/127\.0\.0\.1:\d+$/);
+  }
+  if (!localMode) assert.match(pin, /^[A-Za-z0-9+/]{43}=$/, "disposable TLS public key pin required");
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), "ccp-browser-"));
   const child = spawn(chrome, [
     "--headless=new", "--no-first-run", "--no-default-browser-check",
     "--disable-background-networking", "--disable-component-update", "--disable-dev-shm-usage",
     "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0",
     "--user-data-dir=" + profile,
-    ...(demoMode ? [] : ["--ignore-certificate-errors-spki-list=" + pin]), "about:blank",
+    ...(localMode ? [] : ["--ignore-certificate-errors-spki-list=" + pin]), "about:blank",
   ], { stdio: ["ignore", "ignore", "pipe"] });
   let ws, launchError, stderr = "";
   let ready = false;
@@ -124,8 +131,28 @@ async function main() {
     }
     await send("Runtime.enable");
     await send("Page.enable");
-    const navigation = await send("Page.navigate", { url: origin + "/" });
+    const navigation = await send("Page.navigate", { url: reportMode ? pathToFileURL(origin).href : origin + "/" });
     assert.equal(navigation.errorText, undefined, "navigation failed");
+    if (reportMode) {
+      await until(async () => await evaluate('document.readyState === "complete" && document.title === "CCP · NVIDIA 设备观察报告"'), "offline report ready");
+      assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("meter"), e => e.value)'), [0.01, 67, 23]);
+      assert.equal(await evaluate('document.querySelectorAll(".device").length'), 1);
+      const text = await evaluate("document.body.innerText");
+      for (const expected of ["1048576 / 8589934592 bytes", "17 / 8192 MiB", "42 °C", "私有报告", "未签名 · 非容量权威", "本机身份未证明"]) {
+        assert.ok(text.includes(expected), expected);
+      }
+      assert.equal(await evaluate('document.querySelectorAll("script,iframe,form,link,img,a,[src]").length'), 0);
+      assert.ok((await evaluate('document.querySelector(\'meta[http-equiv="Content-Security-Policy"]\').content')).includes("default-src 'none'"));
+      assert.equal(await evaluate('performance.getEntriesByType("resource").length'), 0);
+      for (const width of [320, 390, 768, 1440]) {
+        await send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
+        await until(async () => await evaluate(`innerWidth === ${width}`), "report viewport " + width);
+        assert.equal(await evaluate(`document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll(".device,.metric,.notice")].every(e => e.getBoundingClientRect().left >= 0 && e.getBoundingClientRect().right <= innerWidth)`), true, "report fits " + width);
+      }
+      assert.equal(exceptions.length, 0);
+      console.log("installed_nvidia_html_browser=PASS offline=verified responsive=320,390,768,1440 physical_gpu=false");
+      return;
+    }
     if (demoMode) {
       // Follow the packaged Demo quickstart, using the actual served HTML,
       // assets and synthetic observations. No source checkout is needed by

@@ -160,6 +160,24 @@ def smoke(binary, probe, smi, revision, directory):
                     for private in (UUID, str(directory), str(probe), str(smi), "node-uid", "node/1",
                                     "node/2", "8589934592", "8190", f"127.0.0.1:{source.server_port}"):
                         assert private not in result.stderr, case
+                if case in ("stable", "revision drift"):
+                    calls.clear()
+                    html = subprocess.run([str(binary), "--observe-node-nvidia", "--html"], env=env,
+                                          capture_output=True, text=True, timeout=15)
+                    assert calls == [("/api/v1/nodes/node", "Bearer " + TOKEN)] * expected_reads, case
+                    for private in (TOKEN, str(directory), str(probe), str(smi),
+                                    f"127.0.0.1:{source.server_port}", "control plane listening"):
+                        assert private not in html.stdout + html.stderr, case
+                    if case == "stable":
+                        assert html.returncode == 0 and not html.stderr, case
+                        for expected in (revision, UUID, "node-uid", "resourceVersion: node/1", "本机身份未证明",
+                                         'value="67" aria-label="NVML GPU utilization percent"',
+                                         'value="23" aria-label="NVML memory access activity percent"', "default-src 'none'"):
+                            assert expected in html.stdout, expected
+                        assert "<script" not in html.stdout, case
+                    else:
+                        assert html.returncode == 1 and not html.stdout, case
+                        assert "reason_code=GPU_IDENTITY_CONFLICT" in html.stderr, case
                 print(f"installed Node NVIDIA case {case}: PASS node_reads={expected_reads}")
         finally:
             source.shutdown()
@@ -167,6 +185,7 @@ def smoke(binary, probe, smi, revision, directory):
     print(f"installed_node_nvidia_consumer=PASS scenarios={len(CASES)} tls=verified cpu_fixture=true physical_gpu=false")
     print("installed_node_nvidia_utilization=PASS measured=verified zero=verified unsupported=verified failed_before_second_get=verified physical_gpu=false")
     print("installed_node_nvidia_diagnostics=PASS stages=7 redaction=verified no_partial_report=true")
+    print("installed_node_nvidia_html=PASS pinned=verified revision_drift=denied offline=true physical_gpu=false")
 
 
 if __name__ == "__main__":

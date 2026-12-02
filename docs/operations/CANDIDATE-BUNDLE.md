@@ -104,7 +104,20 @@ jq -r '.comparison.nvml.Devices[] |
 ```
 
 Columns: UUID, used bytes, total bytes, temperature (°C), GPU activity (%),
-memory access activity (%). No Live Console route or time-series collector is
+memory access activity (%). Alternatively, collect a fresh private observation
+as a self-contained, responsive HTML report:
+
+```bash
+umask 077
+bin/compute-control-panel --observe-nvidia --html > observation.html
+```
+
+Open `observation.html` locally in a browser. It displays the exact NVML bytes,
+approximate GiB and occupancy, separate GPU and memory activity, SMI memory,
+temperature, ECC and UTC sampling intervals. It contains no scripts or remote
+assets and is not an automatically refreshed dashboard. This invocation collects
+a new sample; it does not convert an earlier JSON file. JSON remains the default.
+No Live Console route or time-series collector is
 enabled by this command. Any failure exits nonzero without a report, database
 access or a listener. Do not upload
 raw host inventory without authorization. This is not a signed Pool evidence
@@ -144,6 +157,18 @@ A report records the pinned API Node identity and bracket interval, but has
 It is not cryptographic evidence that the local device belongs to this Node
 or cluster. Establish that independently; never use this mode remotely with
 another machine's Node identity. No database or HTTP listener is started.
+
+The same pinned Node checks apply to the optional private HTML output:
+
+```bash
+umask 077
+bin/compute-control-panel --observe-node-nvidia --html > node-observation.html
+```
+
+This adds the API Node UID, resourceVersion and bracket interval to the report;
+it does not attest local hardware identity. Both HTML formats include private
+inventory identifiers. Do not serve them publicly or upload them without
+authorization. Collection failure emits no HTML report.
 
 ### Collect native GPU readings and scoped kubelet references together (Linux)
 
