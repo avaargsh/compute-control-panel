@@ -37,6 +37,8 @@ async function preview(items) {
   };
   const gpus = new Element();
   gpus.dataset = { page: "gpus" };
+  const clusters = new Element();
+  clusters.dataset = { page: "clusters" };
   // Run the actual embedded JS, including its first fetch and tab listener.
   class Clock extends Date {
     static now() { return Date.parse("2026-11-25T00:00:00Z"); }
@@ -46,7 +48,7 @@ async function preview(items) {
     document: {
       getElementById: get,
       createElement: (tag) => new Element(tag),
-      querySelectorAll: () => [gpus],
+      querySelectorAll: () => [clusters, gpus],
       addEventListener() {},
     },
     Node: Element,
@@ -60,8 +62,10 @@ async function preview(items) {
   await vm.runInContext(app, context, { filename: "app.js" });
   const dashboard = text(get("view"));
   const dashboardRows = rows(get("view"));
+  clusters.click();
+  const clusterRows = rows(get("view"));
   gpus.click();
-  return { dashboard, dashboardRows, gpus: text(get("view")), gpuRows: rows(get("view")), readSnapshot: vm.runInContext("readObservationSnapshot", context), login: vm.runInContext("liveLogin", context), logout: vm.runInContext("liveLogout", context) };
+  return { dashboard, dashboardRows, clusterRows, gpus: text(get("view")), gpuRows: rows(get("view")), readSnapshot: vm.runInContext("readObservationSnapshot", context), login: vm.runInContext("liveLogin", context), logout: vm.runInContext("liveLogout", context) };
 }
 
 function quantity(capacity, allocatable = capacity, name = "example.com/gpu") {
@@ -165,6 +169,63 @@ test("a fresh GPU counter cannot display an available physical-device status", a
   assert.equal(result.gpus.includes("正常"), false);
 });
 
+function nodeRecord(uid, status = "DEGRADED", reason_code = "NODE_UNSCHEDULABLE") {
+  return {
+    source: "synthetic/demo", source_revision: "fixture-v42", project_id: "project-a",
+    resource: { kind: "Node", name: "worker-a", cluster_id: "cluster-a", uid, resource_version: "42" },
+    status, reason_code,
+    observed_at: "2026-11-24T23:59:59.123456789Z",
+    expires_at: "2026-11-25T00:01:00Z",
+  };
+}
+
+test("same-name nodes retain their independent UID and revision in visible evidence", async () => {
+  const result = await preview([
+    nodeRecord("uid-before"),
+    { ...nodeRecord("uid-after"), resource: { ...nodeRecord("uid-after").resource,
+      cluster_id: "cluster-b", resource_version: "43" }, source_revision: "fixture-v43" },
+  ]);
+  const first = result.clusterRows.find(row => row.includes("uid-before"));
+  const second = result.clusterRows.find(row => row.includes("uid-after"));
+  assert.ok(first, "first UID visible");
+  assert.ok(second, "second UID visible");
+  assert.ok(first.includes("cluster-a") && first.includes("42") && first.includes("fixture-v42"));
+  assert.ok(second.includes("cluster-b") && second.includes("43") && second.includes("fixture-v43"));
+  assert.ok(first.includes("synthetic/demo") && first.includes("project-a"));
+  assert.ok(first.includes("2026-11-24T23:59:59.123456789Z") && first.includes("2026-11-25T00:01:00Z"));
+  assert.ok(first.includes("NODE_UNSCHEDULABLE") && first.includes("节点已标记不可调度；检查维护计划。"));
+  assert.ok(!first.includes("uid-after") && !second.includes("uid-before"));
+});
+
+test("GPU evidence uses only the owning node UID; never a physical-device UID or a guessed name", async () => {
+  const reported = { ...quantity("4", "3"), resource: { kind: "NodeGPUResource", name: "worker-a/example.com/gpu",
+    cluster_id: "cluster-a", node_uid: "node-owner", uid: "must-not-display-device-uid", resource_version: "44" },
+    source_revision: "fixture-v44", project_id: "project-a" };
+  const unreported = { ...quantity("2", "1"), resource: { kind: "NodeGPUResource", name: "worker-a/example.com/gpu",
+    cluster_id: "cluster-b", uid: "must-not-guess-node-uid" } };
+  const result = await preview([nodeRecord("uid-before"), reported, unreported]);
+  const a = result.gpuRows.find(row => row.includes("node-owner"));
+  const b = result.gpuRows.find(row => row.includes("cluster-b"));
+  assert.ok(a && a.includes("所属 Node UID（非设备 UID）") && a.includes("44") && a.includes("fixture-v44"));
+  assert.ok(b && b.includes("所属 Node UID（非设备 UID）") && b.includes("未上报"));
+  assert.ok(!result.gpus.includes("uid-before") && !result.gpus.includes("must-not-display-device-uid") &&
+    !result.gpus.includes("must-not-guess-node-uid"));
+});
+
+test("diagnostics do not confuse stale observations with the original source reason", async () => {
+  const stale = { ...nodeRecord("uid-stale"), expires_at: "2026-11-25T00:00:00Z" };
+  const invalid = { ...nodeRecord("uid-invalid"), expires_at: "not-a-time" };
+  const unknown = nodeRecord("uid-unknown", "UNKNOWN", "UNRECOGNIZED_FIXTURE_CODE");
+  const result = await preview([stale, invalid, unknown]);
+  const byUID = uid => result.clusterRows.find(row => row.includes(uid));
+  assert.ok(byUID("uid-stale").includes("观察已过期；刷新以获取最新状态。"));
+  assert.ok(byUID("uid-stale").includes("NODE_UNSCHEDULABLE"), "source reason retained separately");
+  assert.ok(byUID("uid-invalid").includes("观察时间未验证；检查时钟与来源。"));
+  assert.ok(byUID("uid-invalid").includes("无有效时间"));
+  assert.ok(byUID("uid-unknown").includes("UNRECOGNIZED_FIXTURE_CODE"));
+  assert.ok(byUID("uid-unknown").includes("来源返回未识别的诊断码；请检查源记录。"));
+});
+
 async function transitions({ observedIn = 0, includeGPU = false } = {}) {
   let now = Date.parse("2026-11-25T00:00:00Z");
   let result = "success";
@@ -251,6 +312,7 @@ test("healthy observation becomes stale at its expiry without an HTTP request", 
   ui.advance(1);
   assert.equal(metric(ui.view(), "Ready 节点"), "0");
   assert.equal(ui.view().includes("观察过期"), true);
+  assert.equal(ui.view().includes("观察已过期；刷新以获取最新状态。"), true);
   assert.equal(ui.readCount(), 1);
 });
 

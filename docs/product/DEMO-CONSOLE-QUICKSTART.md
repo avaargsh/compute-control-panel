@@ -32,10 +32,12 @@ The standalone Demo process accepts **only** `127.0.0.1:<port>` listen addresses
 | Page | Shown | Not claimed |
 |---|---|---|
 | Dashboard | synthetic cluster count, Node count and Node-reported capacity grouped by exact extended resource name | true free GPUs, active usage or costs |
-| Clusters | Node Ready, degraded/unknown diagnostics, last observed time | actual fleet registration or remediation |
-| GPUs | per-resource capacity/allocatable totals and raw Node reports with freshness and UNKNOWN status | physical device UID, utilization or allocation/release evidence |
+| Clusters | Node Ready, human-readable diagnostics, source reason, Node UID, project, source/resource version, original observation and expiry timestamps | actual fleet registration or remediation |
+| GPUs | per-resource capacity/allocatable totals and raw Node reports with ownership UID (if reported), source evidence, freshness and UNKNOWN status | physical device UID, utilization or allocation/release evidence |
 
 Different extended resource names (for example NVIDIA whole GPUs, MIG slices and Ascend resources) are deliberately not added together. A resource-name total is shown only when all its reported records have valid, current timestamps; expired reports remain visible in the raw table but are not current totals. Missing reports are distinct from explicit zero.
+
+Node UID identifies the reported Node object, not a physical device. The GPU row uses only the returned owning Node UID; if the source omits it, the UI shows that it is unreported, without guessing an identity from a name. Local expiry produces an explicit diagnosis while retaining the original source reason code.
 
 All views are powered by the same in-memory `observation.Snapshot`. There is no separate Demo JSON schema. The browser refuses a payload marked as `live` or containing any non-synthetic source, and shows a failure rather than retaining a false green status.
 

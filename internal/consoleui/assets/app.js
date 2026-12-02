@@ -19,6 +19,20 @@ const statusNames = {
   STALE: "观察过期",
 };
 const statusValues = new Set(Object.keys(statusNames));
+const reasonMessages = {
+  NODE_UNSCHEDULABLE: "节点已标记不可调度；检查维护计划。",
+  NODE_TERMINATING: "节点正在删除；确认替换计划。",
+  NODE_NOT_READY: "节点 Ready=False；检查 kubelet 与节点健康。",
+  NODE_READY_UNKNOWN: "节点 Ready=Unknown；检查心跳及控制面通信。",
+  NODE_READY_MISSING: "缺少 Ready 条件；检查节点状态上报。",
+  READY_CONDITION_CONFLICT: "Ready 条件冲突；检查 Node.status。",
+  SOURCE_REPORTED_UNKNOWN: "来源未确认状态；检查源记录。",
+  CONDITION_INVALID: "来源状态无效；检查源记录。",
+  OBSERVATION_INVALID: "观察记录无效；检查时间及来源。",
+  OBSERVATION_IN_FUTURE: "观察时间晚于当前时间；检查时钟。",
+  OBSERVATION_EXPIRED: "观察已过期；刷新以获取最新状态。",
+  NODE_ALLOCATABLE_NOT_FREE_CAPACITY: "仅上报资源总量；不能确认空闲或物理设备状态。",
+};
 
 function node(tag, className, text) {
   const element = document.createElement(tag);
@@ -57,6 +71,67 @@ function effectiveStatus(item) {
 function pill(item) {
   const status = effectiveStatus(item);
   return node("span", "pill " + status, statusNames[status]);
+}
+
+// Evidence is rendered as text only. Never derive an owning Node UID from
+// a GPU resource name or from resource.uid (which is not a Node identity).
+function evidenceValue(value) {
+  return typeof value === "string" && value.trim() ? value : "未上报";
+}
+
+function evidenceField(label, value) {
+  const field = node("div", "evidence-field");
+  field.append(node("span", "evidence-label", label));
+  field.append(node("span", "mono evidence-value", evidenceValue(value)));
+  return field;
+}
+
+function identityEvidence(item) {
+  const box = node("div", "evidence-stack");
+  if (item.resource?.kind === "NodeGPUResource") {
+    box.append(evidenceField("集群", item.resource?.cluster_id));
+    box.append(evidenceField("所属 Node UID（非设备 UID）", item.resource?.node_uid));
+  } else {
+    box.append(evidenceField("Node UID", item.resource?.uid));
+  }
+  box.append(evidenceField("resourceVersion", item.resource?.resource_version));
+  box.append(evidenceField("来源版本", item.source_revision));
+  box.append(evidenceField("来源", item.source));
+  box.append(evidenceField("项目", item.project_id));
+  return box;
+}
+
+function rawTime(value) {
+  return typeof value === "string" && Number.isFinite(Date.parse(value)) ? value : "无有效时间";
+}
+
+function observationWindow(item) {
+  const box = node("div", "evidence-stack");
+  box.append(evidenceField("观察开始（原始时间）", rawTime(item.observed_at)));
+  box.append(evidenceField("有效截止（原始时间）", rawTime(item.expires_at)));
+  return box;
+}
+
+function diagnosticText(item) {
+  const freshness = observationFreshness(item, Date.now());
+  // Local expiry is a presentation-time conclusion, not a new source fact.
+  if (freshness === "STALE") return reasonMessages.OBSERVATION_EXPIRED;
+  if (freshness !== "CURRENT") return "观察时间未验证；检查时钟与来源。";
+  if (item.resource?.kind === "NodeGPUResource") return reasonMessages.NODE_ALLOCATABLE_NOT_FREE_CAPACITY;
+  const code = item.reason_code;
+  if (typeof code === "string" && code) {
+    return Object.hasOwn(reasonMessages, code) ? reasonMessages[code] : "来源返回未识别的诊断码；请检查源记录。";
+  }
+  if (item.status === "AVAILABLE") return "来源报告节点 Ready；不证明 GPU 可用。";
+  if (item.status === "UNKNOWN") return reasonMessages.SOURCE_REPORTED_UNKNOWN;
+  return "缺少诊断码；请检查源记录。";
+}
+
+function diagnosticCell(item) {
+  const box = node("div", "diagnostic-stack");
+  box.append(node("div", "diagnostic-text", diagnosticText(item)));
+  box.append(evidenceField("源诊断码", item.reason_code));
+  return box;
 }
 
 function metric(title, value, hint) {
@@ -183,9 +258,10 @@ function nodeRows(items) {
   return items.map((item) => [
     node("strong", "name", item.resource?.name ?? "未知节点"),
     node("span", "mono", item.resource?.cluster_id ?? "—"),
+    identityEvidence(item),
     pill(item),
-    node("span", "mono", item.reason_code || "—"),
-    timeLabel(item.observed_at),
+    diagnosticCell(item),
+    observationWindow(item),
   ]);
 }
 
@@ -201,7 +277,7 @@ function renderDashboard(root) {
     "来自 Node.status.capacity · 不同资源名不相加；详情见 GPUs"));
   root.append(cards);
   renderReportedGroups(root, groups, now);
-  root.append(panel("节点状态", liveMode ? "观察来源：Kubernetes Node.status" : "观察来源：synthetic/demo", ["节点", "集群", "状态", "诊断代码", "观察时间"], nodeRows(nodes)));
+  root.append(panel("节点状态", liveMode ? "观察来源：Kubernetes Node.status" : "观察来源：synthetic/demo", ["节点", "集群", "身份与来源", "状态", "诊断", "观察窗口"], nodeRows(nodes)));
   root.append(note("注意：节点的 allocatable 是 Kubernetes 声明的可分配资源总量，不代表当前空闲 GPU；GPU 物理 UID、占用和释放状态需要独立证据。"));
 }
 
@@ -214,7 +290,7 @@ function renderClusters(root) {
   cards.append(metric("需关注 / 不可用", nodes.filter((item) => !["AVAILABLE"].includes(effectiveStatus(item))).length,
     "包含 DEGRADED、UNKNOWN 与 STALE"));
   root.append(cards);
-  root.append(panel("集群节点", "只读 · 不支持创建或修改", ["节点", "集群", "状态", "诊断原因", "观察时间"], nodeRows(nodes)));
+  root.append(panel("集群节点", "只读 · 不支持创建或修改", ["节点", "集群", "身份与来源", "状态", "诊断", "观察窗口"], nodeRows(nodes)));
   root.append(note("源数据缺失、过期或状态不明确时，界面会展示 UNKNOWN/STALE；不将未知状态默认渲染为正常。"));
 }
 
@@ -231,13 +307,14 @@ function renderGPUs(root) {
   const rows = items.map((item) => [
     node("strong", "name", reportedResourceName(item) ?? "资源名缺失或无效"),
     node("span", "mono", item.resource?.name?.split("/")[0] ?? "—"),
+    identityEvidence(item),
     node("span", "mono", reportedQuantity(item, "capacity") ?? "—"),
     node("span", "mono", reportedQuantity(item, "allocatable") ?? "—"),
     pill(item),
-    node("span", "mono", item.reason_code || "—"),
-    timeLabel(item.observed_at),
+    diagnosticCell(item),
+    observationWindow(item),
   ]);
-  root.append(panel("GPU 资源记录", "原始上报含过期记录 · 不是设备清单或使用率", ["资源名", "节点", "容量", "Allocatable", "状态", "证据原因", "观察时间"], rows));
+  root.append(panel("GPU 资源记录", "原始上报含过期记录 · 不是设备清单或使用率", ["资源名", "节点", "身份与来源", "容量", "Allocatable", "状态", "诊断", "观察窗口"], rows));
   root.append(note("该视图不包含 PCIe 拓扑、HBM、GPU 使用率、物理设备 UID 或 GPU RELEASED。引入真实 DRA/HAMi 证据前，不得用于成本 FINAL。"));
 }
 

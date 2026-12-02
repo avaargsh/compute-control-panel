@@ -88,6 +88,18 @@ async function main() {
     const byID = id => "document.getElementById(" + JSON.stringify(id) + ")";
     const connection = () => evaluate(byID("connection") + "?.textContent");
     const view = () => evaluate(byID("view") + "?.textContent");
+    const evidence = selector => evaluate(
+      'Array.from(document.querySelectorAll(' + JSON.stringify(selector) + '), row => Object.fromEntries(Array.from(row.querySelectorAll(".evidence-field"), field => [field.querySelector(".evidence-label").textContent, field.querySelector(".evidence-value").textContent])))'
+    );
+    function assertProvenance(fields) {
+      assert.equal(fields["resourceVersion"], "42");
+      assert.equal(fields["来源版本"], "42");
+      assert.equal(fields["来源"], "kubernetes/core/v1/node.status");
+      assert.equal(fields["项目"], "project-a");
+      const observed = Date.parse(fields["观察开始（原始时间）"]);
+      const expires = Date.parse(fields["有效截止（原始时间）"]);
+      assert.ok(Number.isFinite(observed) && expires > observed, "valid observation interval");
+    }
     await send("Runtime.enable");
     await send("Page.enable");
     const navigation = await send("Page.navigate", { url: origin + "/" });
@@ -102,6 +114,11 @@ async function main() {
     assert.ok((await view()).includes("按资源名查看"), "dashboard must not sum different resource units");
     await evaluate('document.querySelector(\'[data-page="clusters"]\').click()');
     assert.ok((await view()).includes("browser-live-node"));
+    const nodes = await evidence("#view .panel tbody tr");
+    assert.equal(nodes.length, 1);
+    assert.equal(nodes[0]["Node UID"], "uid-live");
+    assertProvenance(nodes[0]);
+    assert.ok((await view()).includes("来源报告节点 Ready；不证明 GPU 可用。"));
     await evaluate('document.querySelector(\'[data-page="gpus"]\').click()');
     const gpu = await view();
     assert.ok(gpu.includes("nvidia.com/gpu") && gpu.includes("Allocatable") && gpu.includes("非空闲数"), "GPU resource rendering");
@@ -113,10 +130,20 @@ async function main() {
       ["nvidia.com/gpu", "1", "4", "3"],
       ["nvidia.com/mig-1g.10gb", "1", "8", "6"],
     ], "exact per-type resource counts in the authenticated UI");
+    const gpuEvidence = await evidence("#view .panel:last-of-type tbody tr");
+    assert.equal(gpuEvidence.length, 3);
+    for (const fields of gpuEvidence) {
+      assert.equal(fields["所属 Node UID（非设备 UID）"], "uid-live");
+      assert.equal(fields["集群"], "cluster-a");
+      assert.equal(fields["源诊断码"], "NODE_ALLOCATABLE_NOT_FREE_CAPACITY");
+      assertProvenance(fields);
+    }
+    assert.ok((await view()).includes("仅上报资源总量；不能确认空闲或物理设备状态。"));
     await evaluate(byID("refresh") + ".click()");
     await until(async () => (await connection())?.includes("Live 会话或数据读取失败"), "upstream denial");
     assert.ok(!(await view()).includes("nvidia.com/gpu"), "old resource retained");
     assert.ok(!(await view()).includes("browser-live-node"), "old node retained");
+    assert.ok(!(await view()).includes("uid-live"), "old node identity retained");
     assert.ok((await view()).includes("没有模拟数据回退"), "missing no-fallback warning");
     await evaluate(byID("logout") + ".click()");
     await until(async () => (await connection()) === "已退出登录", "logout");

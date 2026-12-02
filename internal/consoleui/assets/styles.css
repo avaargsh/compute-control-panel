@@ -64,6 +64,12 @@ td { border-top: 1px solid #f0f2f6; padding: 15px 20px; color: #4e5e73; font-siz
 tbody tr:hover { background: #fafdfd; }
 .name { font-weight: 700; color: #263a4d; }
 .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-variant-numeric: tabular-nums; }
+/* Keep provenance and diagnostic text readable without widening the app shell. */
+.evidence-stack, .diagnostic-stack { min-width: 165px; max-width: 230px; overflow-wrap: anywhere; }
+.evidence-field + .evidence-field { margin-top: 7px; }
+.evidence-label { display: block; color: #61758a; font-size: 10px; font-weight: 650; }
+.evidence-value { display: block; color: #33465d; font-size: 11px; overflow-wrap: anywhere; }
+.diagnostic-text { font-weight: 600; color: #344862; margin-bottom: 7px; }
 .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 10px; font-weight: 730; padding: 5px 8px; border-radius: 5px; background: #f0f3f7; color: #66768b; white-space: nowrap; }
 .pill.AVAILABLE { color: #167452; background: #e7f8ef; }
 .pill.DEGRADED, .pill.STALE { color: #93600e; background: #fff4d7; }
