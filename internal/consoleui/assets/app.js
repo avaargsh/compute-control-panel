@@ -861,31 +861,39 @@ function renderDashboard(root, now) {
     const heading = node("h2", "", needsAttention ? needsAttention + " 个节点需要关注" : nodes.length + " 个节点 Ready 观察正常");
     heading.id = "dashboard-task-title";
     message.append(heading);
-    if (needsAttention) {
-      message.append(node("p", "dashboard-task-breakdown", `不可用 ${counts.UNAVAILABLE} · 需关注 ${counts.DEGRADED} · 未验证 ${counts.UNKNOWN} · 观察过期 ${counts.STALE}`));
-    }
     message.append(node("p", "", "仅依据当前 Node 观察，不代表 GPU 物理设备健康。"));
     const actions = node("div", "dashboard-task-actions");
-    for (const [id, label, className, page, status, focus] of [
-      ["node-attention-action", needsAttention ? "查看需关注节点" : "查看全部节点", "attention-action", "clusters", needsAttention ? "ATTENTION" : "ALL", "record-status"],
-      ["dashboard-gpu-action", "查看 GPU 资源上报", "refresh-btn", "gpus", "ALL", "record-resource"],
-    ]) {
+    function taskAction(id, label, className, page, status, focus) {
       const action = node("button", className, label);
       action.type = "button";
       action.id = id;
       action.addEventListener("click", () => {
         if (state.page !== "dashboard" || !state.loaded || state.failed || state.items !== snapshot ||
-            action.isConnected === false || document.visibilityState === "hidden") return;
+            action.disabled || action.isConnected === false || document.visibilityState === "hidden") return;
         resetDetails();
         state.page = page;
         recordFilters[page] = { ...newRecordFilter(), status };
         renderTimed();
         $(focus).focus();
       });
-      actions.append(action);
+      return action;
     }
+    actions.append(taskAction("node-attention-action", needsAttention ? "查看需关注节点" : "查看全部节点", "attention-action", "clusters", needsAttention ? "ATTENTION" : "ALL", "record-status"));
+    actions.append(taskAction("dashboard-gpu-action", "查看 GPU 资源上报", "refresh-btn", "gpus", "ALL", "record-resource"));
     summary.append(message);
     summary.append(actions);
+    if (needsAttention) {
+      const breakdown = node("div", "dashboard-task-breakdown");
+      for (const status of ["UNAVAILABLE", "DEGRADED", "UNKNOWN", "STALE"]) {
+        const action = taskAction("node-attention-" + status, undefined, "attention-state", "clusters", status, "record-status");
+        action.disabled = counts[status] === 0;
+        action.append(node("span", "pill " + status, statusNames[status]));
+        action.append(node("strong", "attention-count", counts[status]));
+        action.setAttribute("aria-label", "查看" + statusNames[status] + "节点（" + counts[status] + " 条）");
+        breakdown.append(action);
+      }
+      summary.append(breakdown);
+    }
     root.append(summary);
   }
   const cards = node("div", "card-grid");
@@ -1161,8 +1169,8 @@ function renderTimed(preserveViewport = false) {
   const samePage = renderedPage === state.page;
   const sameSnapshot = renderedItems === state.items;
   const viewFocus = typeof activeID === "string" &&
-    (/^(node-record-|gpu-report-|gpu-group-|gpu-comparison-|record-table-|record-bottom-|record-empty-)/.test(activeID) ||
-      ["node-detail-close", "gpu-detail-close", "gpu-owner-link", "node-attention-action", "dashboard-gpu-action"].includes(activeID));
+    (/^(node-record-|gpu-report-|gpu-group-|gpu-comparison-|record-table-|record-bottom-|record-empty-|node-attention-)/.test(activeID) ||
+      ["node-detail-close", "gpu-detail-close", "gpu-owner-link", "dashboard-gpu-action"].includes(activeID));
   // Only passive, same-snapshot repaints retain table scroll. Explicit
   // filters/page switches and new/denied snapshots must not inherit positions
   // or index-based focus that belonged to a different record.
@@ -1182,9 +1190,10 @@ function renderTimed(preserveViewport = false) {
     if (replacement && !replacement.disabled && replacement.tabIndex !== -1) {
       replacement.focus({ preventScroll: true });
     } else if (viewFocus || (activeID?.startsWith("record-") && $("record-filter").hidden)) {
-      const fallback = $("record-filter").hidden
+      const attentionFallback = sameSnapshot && activeID?.startsWith("node-attention-") ? $("node-attention-action") : null;
+      const fallback = attentionFallback ?? ($("record-filter").hidden
         ? Array.from(document.querySelectorAll("[data-page]")).find(button => button.dataset.page === state.page)
-        : $("record-query");
+        : $("record-query"));
       fallback?.focus({ preventScroll: true });
     }
   }

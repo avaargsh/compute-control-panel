@@ -92,7 +92,12 @@ h1 { font-size: 25px; margin: 0; letter-spacing: -.8px; font-weight: 750; }
 .attention-summary h2 { font-size: 16px; margin: 0; }
 .attention-summary p { margin: 5px 0 0; font-size: 12px; line-height: 1.5; }
 .dashboard-task-message { flex: 1 1 240px; min-width: 0; }
-.dashboard-task-breakdown { font-weight: 650; }
+.dashboard-task-breakdown { flex: 1 1 100%; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); gap: 8px; }
+.attention-state { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 48px; min-width: 0; padding: 9px 11px; background: white; color: #344862; border: 1px solid #d7e1ec; border-radius: 7px; text-align: left; }
+.attention-state:not(:disabled):hover { border-color: #12627a; background: #f5fafc; }
+.attention-state:disabled { cursor: default; background: #f7fafc; }
+.attention-state:disabled .pill { color: #526982; background: #e9eef4; }
+.attention-state .attention-count { font-size: 19px; font-variant-numeric: tabular-nums; }
 .dashboard-task-actions { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
 .dashboard-task-actions button { min-height: 44px; white-space: normal; }
 .attention-action { color: #69420b; background: #fff; border: 1px solid #b77818; border-radius: 7px; padding: 9px 12px; font-size: 12px; font-weight: 650; }

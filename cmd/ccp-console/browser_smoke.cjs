@@ -137,7 +137,13 @@ async function main() {
       const metrics = () => evaluate('Array.from(document.querySelectorAll("#view .metric-value"), e => e.textContent)');
       assert.deepEqual(await metrics(), ["1", "3", "按资源名查看"]);
       assert.equal(await evaluate(byID("dashboard-task-title") + ".textContent"), "1 个节点需要关注");
-      assert.ok((await view()).includes("不可用 0 · 需关注 1 · 未验证 0 · 观察过期 0"));
+      const attentionState = await evaluate(`(() => [...document.querySelectorAll(".attention-state")].map(b => ({id: b.id, count: b.querySelector(".attention-count").textContent, disabled: b.disabled})))()`);
+      assert.deepEqual(attentionState, [
+        {id:"node-attention-UNAVAILABLE", count:"0", disabled:true},
+        {id:"node-attention-DEGRADED", count:"1", disabled:false},
+        {id:"node-attention-UNKNOWN", count:"0", disabled:true},
+        {id:"node-attention-STALE", count:"0", disabled:true},
+      ]);
       await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 667, deviceScaleFactor: 1, mobile: false });
       await until(() => evaluate("innerWidth === 320 && innerHeight === 667"), "short mobile dashboard viewport");
       assert.equal(await evaluate(`(() => {
@@ -158,8 +164,17 @@ async function main() {
             });
         })()`), true, "dashboard task actions fit at " + width + "px");
       }
-      await evaluate(byID("dashboard-gpu-action") + ".focus()");
       const taskEnter = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 };
+      await evaluate(byID("node-attention-DEGRADED") + ".focus();renderTimed(true)");
+      assert.equal(await evaluate("document.activeElement.id"), "node-attention-DEGRADED");
+      await send("Input.dispatchKeyEvent", { ...taskEnter, type: "keyDown", text: "\r", unmodifiedText: "\r" });
+      await send("Input.dispatchKeyEvent", { ...taskEnter, type: "keyUp" });
+      assert.equal(await evaluate(byID("record-status") + ".value"), "DEGRADED");
+      assert.equal(await evaluate(byID("record-count") + ".textContent"), "匹配 1 / 3 · 显示 1–1");
+      assert.equal(await evaluate("document.activeElement.id"), "record-status");
+      await evaluate('document.querySelector(\'[data-page="dashboard"]\').click()');
+      console.log("installed_demo_attention_breakdown=PASS status_filter=verified focus=verified responsive=320,390,768,1024,1440 zero_disabled=verified");
+      await evaluate(byID("dashboard-gpu-action") + ".focus()");
       await send("Input.dispatchKeyEvent", { ...taskEnter, type: "keyDown", text: "\r", unmodifiedText: "\r" });
       await send("Input.dispatchKeyEvent", { ...taskEnter, type: "keyUp" });
       assert.equal(await evaluate(byID("page-title") + ".textContent"), "GPU 资源上报");
@@ -309,6 +324,7 @@ async function main() {
       assert.equal(await evaluate(byID("live-recovery-action") + " === null"), true);
       assert.ok((await view()).includes("nvidia.com/gpu"), "Dashboard shows single resource name");
       assert.equal(await evaluate(byID("dashboard-task-title") + ".textContent"), "1 个节点 Ready 观察正常");
+      assert.equal(await evaluate('document.querySelector(".dashboard-task-breakdown") === null'), true, "all Ready shows no empty status categories");
       assert.equal(await evaluate(byID("node-attention-action") + ".textContent"), "查看全部节点");
       await evaluate(byID("node-attention-action") + ".click()");
       assert.equal(await evaluate(byID("record-status") + ".value"), "ALL");

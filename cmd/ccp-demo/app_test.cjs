@@ -90,6 +90,7 @@ async function preview(items) {
     click: (label) => clickViewButton(get("view"), label),
     emptyAction: name => findViewButton(get("view"), name, "record-empty-" + name),
     bottomAction: direction => findViewButton(get("view"), direction, "record-bottom-" + direction),
+    attentionAction: status => findViewButton(get("view"), status, "node-attention-" + status),
     groupAction: name => findViewButton(get("view"), "查看明细", "gpu-group-" + (name === null ? "!invalid" : encodeURIComponent(name))),
     replaceItems: async (next) => { items = next; await get("refresh").click(); },
     view: () => text(get("view")), rowTexts: () => rows(get("view")), readCount: () => reads,
@@ -739,20 +740,42 @@ test("Dashboard starts with a health-aware task choice, not an empty alert list"
   assert.equal(ui.readCount(), 1);
 });
 
-test("Dashboard exposes the current attention breakdown without claiming device health", async () => {
+test("Dashboard attention counts drill into each effective Node state without claiming device health", async () => {
   const ui = await preview([
     nodeRecord("ready", "AVAILABLE", ""), nodeRecord("degraded"),
     nodeRecord("not-ready", "UNAVAILABLE", "NODE_NOT_READY"),
     nodeRecord("unknown", "UNKNOWN", "NODE_READY_UNKNOWN"),
     { ...nodeRecord("expired", "AVAILABLE", ""), expires_at: "2026-11-25T00:00:00Z" },
+    { ...nodeRecord("future", "AVAILABLE", ""), observed_at: "2026-11-25T00:00:10Z" },
+    quantity("4"),
   ]);
-  assert.ok(ui.dashboard.includes("4 个节点需要关注"));
-  assert.ok(ui.dashboard.includes("不可用 1 · 需关注 1 · 未验证 1 · 观察过期 1"));
+  assert.ok(ui.dashboard.includes("5 个节点需要关注"));
   assert.ok(ui.dashboard.some(value => value.includes("不代表 GPU 物理设备健康")));
+  for (const [status, count] of Object.entries({ DEGRADED: 1, UNAVAILABLE: 1, UNKNOWN: 2, STALE: 1 })) {
+    ui.selectDashboard();
+    const action = ui.attentionAction(status);
+    assert.equal(action.disabled, false);
+    assert.equal(action.children[1].textContent, String(count));
+    action.click();
+    assert.equal(ui.get("record-status").value, status);
+    assert.equal(ui.get("record-count").textContent, `匹配 ${count} / 6 · 显示 1–${count}`);
+  }
   ui.selectDashboard();
   ui.click("查看需关注节点");
-  assert.equal(ui.get("record-count").textContent, "匹配 4 / 5 · 显示 1–4");
+  assert.equal(ui.get("record-count").textContent, "匹配 5 / 6 · 显示 1–5");
   assert.equal(ui.readCount(), 1);
+  ui.selectDashboard();
+  const staleAction = ui.attentionAction("STALE");
+  await ui.replaceItems([nodeRecord("ready", "AVAILABLE", ""), nodeRecord("degraded")]);
+  for (const status of ["UNAVAILABLE", "UNKNOWN", "STALE"]) {
+    const action = ui.attentionAction(status);
+    assert.equal(action.disabled, true);
+    assert.equal(action.children[1].textContent, "0");
+    action.click();
+    assert.equal(ui.get("page-title").textContent, "资源总览");
+  }
+  staleAction.click();
+  assert.equal(ui.get("page-title").textContent, "资源总览");
 });
 
 test("GPU and Node cross-links locate the destination page beyond the first 50 records", async () => {
@@ -884,7 +907,7 @@ async function transitions({ observedIn = 0, includeGPU = false } = {}) {
       const found = find(ids.get("view"), element => element.id === id);
       if (found) return found;
     }
-    if (/^(node-record-|gpu-report-|gpu-group-|gpu-comparison-|record-table-|node-detail-close$|gpu-detail-close$|gpu-owner-link$|node-attention-action$|dashboard-gpu-action$)/.test(id)) return null;
+    if (/^(node-record-|gpu-report-|gpu-group-|gpu-comparison-|record-table-|node-detail-close$|gpu-detail-close$|gpu-owner-link$|node-attention-|dashboard-gpu-action$)/.test(id)) return null;
     if (!ids.has(id)) ids.set(id, create());
     return ids.get(id);
   };
@@ -1022,6 +1045,24 @@ test("Detached Dashboard attention actions cannot reapply filters after denial o
   assert.equal(ui.get("page-title").textContent, "资源总览");
   ui.click("查看全部节点");
   assert.equal(ui.get("record-status").value, "ALL");
+});
+
+test("Dashboard category actions appear at expiry, retain same-snapshot focus and disappear on read failure", async () => {
+  const ui = await transitions();
+  ui.showDashboard();
+  assert.equal(ui.get("node-attention-STALE"), null);
+  ui.advance(1000);
+  const action = ui.get("node-attention-STALE");
+  assert.equal(action.disabled, false);
+  assert.equal(action.children[1].textContent, "1");
+  action.focus();
+  ui.resume();
+  assert.equal(ui.active(), ui.get("node-attention-STALE"));
+  assert.equal(ui.readCount(), 1);
+  await ui.refresh("failure");
+  assert.equal(ui.get("node-attention-STALE"), null);
+  action.click();
+  assert.equal(ui.get("page-title").textContent, "资源总览");
 });
 
 test("GPU table is keyboard reachable and its scroll position survives passive repaint", async () => {
