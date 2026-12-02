@@ -193,7 +193,11 @@ current browser read separately. A successful fenced read (even an empty
 inventory) verifies both; a typed, session-fenced Kubernetes error verifies
 only the session and reports a failed Node read. Generic failures, session
 replacement, logout and invalidation withdraw any earlier positive check.
-On a source error, the browser provides the allowlisted diagnostic code and
+A failed session endpoint (including transport, invalid response, or an
+identity change between fences) instead shows `Console 会话未确认`, leaves
+both checks unconfirmed, discards observations and source diagnoses, and
+offers a fresh read without suggesting Node preflight or RBAC changes.
+HTTP 401 still directs users to login. On a typed source error, the browser provides the allowlisted diagnostic code and
 the `-check-node-source` command suffix for the administrator; run it using the
 same configured launch arguments on the Console host, then retry the browser
 read. The browser never executes this CLI check or accepts cluster credentials.

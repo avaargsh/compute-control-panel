@@ -1287,7 +1287,7 @@ async function liveLifecycle(load, snapshot = (n, record) => record(n === 2 ? "i
     })(),
   });
   let resolveRead, reads = 0, sessionReads = 0, authenticated = initiallyAuthenticated;
-  let failLogout = false, loginStatus = 0, observationStatus = 0, observationError, interval;
+  let failLogout = false, loginStatus = 0, observationStatus = 0, observationError, sessionFailure, interval;
   let deadlineController, stalledSignal;
   const deadlines = { timeout(ms) {
     assert.equal(ms, 35000, "browser deadline must allow the 30s server write timeout");
@@ -1299,6 +1299,7 @@ async function liveLifecycle(load, snapshot = (n, record) => record(n === 2 ? "i
   const fetcher = async (path, options) => {
     if (path.endsWith("/session")) {
       sessionReads++;
+      if (sessionFailure) return sessionFailure();
       return { ok: authenticated, status: authenticated ? 200 : 401, json: async () => session };
     }
     if (path.endsWith("/login")) {
@@ -1342,6 +1343,7 @@ async function liveLifecycle(load, snapshot = (n, record) => record(n === 2 ? "i
     failLogout: (fail = true) => { failLogout = fail; },
     failLogin: (status) => { loginStatus = status; },
     failObservation: (status, error) => { observationStatus = status; observationError = error; },
+    failSession: (failure = null) => { sessionFailure = failure; },
     expireSession: () => { authenticated = false; },
     replaceSession: () => { session.csrf_token += "-replacement"; },
     sessionReads: () => sessionReads,
@@ -1501,6 +1503,47 @@ test("Live connection checks distinguish session, source failure, empty success 
   await ui.get("logout").click();
   checks("需登录", "未确认");
   assert.ok(!ui.view().includes("SOURCE_PERMISSION"));
+});
+
+test("Live session fence failures never diagnose the Node source", async () => {
+  const failures = [
+    ["first fence HTTP 503", "first", () => ({ ok: false, status: 503 })],
+    ["first fence transport timeout", "first", () => { throw new Error("PRIVATE_SESSION_ERROR"); }],
+    ["first fence malformed JSON", "first", () => ({ ok: true, json: async () => { throw new Error("PRIVATE_SESSION_ERROR"); } })],
+    ["first fence invalid identity", "first", () => ({ ok: true, json: async () => ({ authenticated: true, project_id: "project-a" }) })],
+    ["second fence HTTP 503 with source diagnosis", "second-source", () => ({ ok: false, status: 503 })],
+    ["second fence malformed JSON after valid data", "second", () => ({ ok: true, json: async () => { throw new Error("PRIVATE_SESSION_ERROR"); } })],
+  ];
+  for (const [name, phase, failure] of failures) {
+    const ui = await liveLifecycle(ctx => vm.runInNewContext(app, ctx, { filename: "app.js" }), (_, record) => record("current-node"));
+    ui.selectClusters();
+    query(ui, "current-node");
+    ui.click("current-node");
+    if (phase === "first") ui.failSession(failure);
+    if (phase === "second-source") ui.failObservation(502, { code: "OBSERVATION_SOURCE_FAILED", reason_code: "SOURCE_PERMISSION" });
+    const pending = ui.get("refresh").click();
+    if (phase !== "first") {
+      for (let i = 0; i < 32 && ui.reads() < 2; i++) await Promise.resolve();
+      assert.equal(ui.reads(), 2, name);
+      ui.failSession(failure);
+      ui.resolveRead();
+    }
+    await pending;
+    assert.equal(ui.reads(), phase === "first" ? 1 : 2, name);
+    assert.ok(ui.view().includes("Console 会话未确认"), name);
+    assert.ok(!ui.view().includes("-check-node-source") && !ui.view().includes("SOURCE_PERMISSION"), name);
+    assert.ok(!ui.view().includes("PRIVATE_SESSION_ERROR") && !ui.view().includes("current-node"), name);
+    assert.equal(ui.get("session-check").textContent, "未确认", name);
+    assert.equal(ui.get("node-source-check").textContent, "未确认", name);
+    assert.equal(ui.get("record-query").value, "", name);
+    assert.equal(ui.get("refresh").disabled, false, name);
+    ui.failSession();
+    ui.failObservation(0);
+    ui.resolveRead();
+    await ui.click("重新读取");
+    assert.equal(ui.get("connection").textContent, "Live 数据已验证", name);
+    assert.ok(ui.view().includes("current-node") && !ui.view().includes("节点观测详情"), name);
+  }
 });
 
 test("Live recovery displays only allowlisted source diagnoses and never raw error text", async () => {
@@ -1804,6 +1847,8 @@ test("Live mid-read session replacement still fails closed and only a new verifi
   assert.match(ui.get("connection").textContent, /读取或验证失败/);
   assert.equal(ui.get("session-check").textContent, "未确认");
   assert.equal(ui.get("node-source-check").textContent, "未确认");
+  assert.ok(ui.view().includes("Console 会话未确认"));
+  assert.ok(!ui.view().includes("-check-node-source"));
   assert.equal(ui.get("record-query").value, "");
   assert.ok(!ui.view().includes("current-node") && !ui.view().includes("节点观测详情"));
   await ui.get("refresh").click();

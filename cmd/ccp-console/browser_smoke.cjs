@@ -307,6 +307,32 @@ async function main() {
       assert.equal(owner["Node UID"], "fixture-uid");
       assert.equal(owner["resourceVersion"], "43");
       assert.equal(owner["项目"], "project-fixture");
+      // Inject a one-shot browser-side session transport response, not a
+      // Kubernetes error or a change to the server's actual session. The
+      // installed fixture must record no Node read for this failed fence.
+      await evaluate(`(() => {
+        const fetchOriginal = window.fetch;
+        window.fetch = function(path, options) {
+          if (path === "/api/v1/console/session") {
+            window.fetch = fetchOriginal;
+            return Promise.resolve(new Response("PRIVATE_SESSION_MARKER", {status: 503}));
+          }
+          return fetchOriginal.call(this, path, options);
+        };
+        ${byID("refresh")}.click();
+      })()`);
+      await until(async () => (await connection())?.includes("Console 会话读取或验证失败"), "installed Live session fence failure");
+      assert.deepEqual(await connectionChecks(), ["未确认", "未确认"]);
+      assert.equal(await evaluate(byID("live-recovery-title") + ".textContent"), "Console 会话未确认");
+      assert.equal(await evaluate('document.querySelector(".preflight-guide") === null'), true);
+      const sessionFailedView = await view();
+      for (const privateValue of ["PRIVATE_SESSION_MARKER", "fixture-uid", "consumer-fixture-node", "SOURCE_PERMISSION", "-check-node-source"]) {
+        assert.ok(!sessionFailedView.includes(privateValue), "session failure retained " + privateValue);
+      }
+      await evaluate(byID("live-recovery-action") + ".click()");
+      await until(async () => (await connection()) === "Live 数据已验证", "installed Live session fence recovery");
+      assert.deepEqual(await connectionChecks(), ["已校验", "读取成功"]);
+      assert.ok((await view()).includes("consumer-fixture-node"));
       await evaluate(byID("logout") + ".click()");
       await until(async () => (await connection()) === "已退出登录", "installed Live logout");
       assert.deepEqual(await connectionChecks(), ["需登录", "未确认"]);
@@ -322,6 +348,7 @@ async function main() {
       console.log("installed_live_recovery_ui=PASS sign_in_action=verified mobile=verified retry_action=verified keyboard_focus=verified");
       console.log("installed_live_source_diagnostics_ui=PASS rbac_hint=verified redaction=verified recovery=verified");
       console.log("installed_live_connection_checks=PASS session_fence=verified source_failure=separated preflight_hint=verified mobile=verified recovery=verified logout=cleared");
+      console.log("installed_live_session_failure_ui=PASS injected_session_http503=verified source_hint=absent redaction=verified recovery=verified");
       return;
     }
     await until(async () => (await connection())?.includes("未登录或会话已过期，请登录"), "anonymous login guidance");

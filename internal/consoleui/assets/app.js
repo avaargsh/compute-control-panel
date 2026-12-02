@@ -868,6 +868,7 @@ const liveRecoveryViews = {
   credentials: ["检查登录凭据", "确认管理员用户名，并重新输入密码。", "返回登录", "login"],
   throttled: ["请稍后再试", "服务已限制登录频率，请等待后再输入密码，避免连续提交。", "返回登录", "login"],
   login: ["登录未确认", "确认 Console 服务和网络连接后，再重新登录。", "返回登录", "login"],
+  "session-unconfirmed": ["Console 会话未确认", "本次会话未通过验证，Node 数据源状态未知。请重新读取；如果仍失败，请检查 Console 服务和浏览器会话，不要先修改 Kubernetes 凭据或 RBAC。", "重新读取", "refresh"],
   upstream: ["数据读取未完成", "先重新读取。如果仍失败，请管理员检查 Console 到 Kubernetes API 的连接、CA、凭据文件和 Node 读取权限。", "重新读取", "refresh"],
   "source-credentials": ["集群凭据文件异常", "请管理员检查 Console 的 ServiceAccount Token 文件是否存在、可读且格式正确。修复文件后重新读取，无需在网页输入集群凭据。", "重新读取", "refresh"],
   "source-authentication": ["Kubernetes 身份验证失败", "请管理员核对 ServiceAccount Token 的有效期及 audience，按集群策略轮换凭据后重新读取。无需重新输入 Console 密码。", "重新读取", "refresh"],
@@ -1057,6 +1058,8 @@ class ConsoleHTTPError extends Error {
   }
 }
 
+class ConsoleSessionError extends Error {}
+
 // Leave room for the server's 30s write deadline. The browser signal also
 // covers response-body reads and lets a stalled request unlock the controls.
 // Never automatically retry an authentication mutation.
@@ -1088,12 +1091,20 @@ async function readObservationSnapshot(mode, fetcher = fetch, onSession = null) 
     return response.json();
   };
   const sessionFence = async () => {
-    const session = await read("/api/v1/console/session");
+    let session;
+    try {
+      session = await read("/api/v1/console/session");
+    } catch (error) {
+      // Preserve HTTP 401 for the signed-out path. Transport and decoding
+      // failures here are session failures, not Kubernetes source evidence.
+      if (error instanceof ConsoleHTTPError) throw error;
+      throw new ConsoleSessionError("console session unreadable");
+    }
     if (session?.authenticated !== true || typeof session.project_id !== "string" ||
         !session.project_id || session.project_id.trim() !== session.project_id ||
         typeof session.csrf_token !== "string" || !session.csrf_token ||
         session.csrf_token.trim() !== session.csrf_token) {
-      throw new Error("unverified console session");
+      throw new ConsoleSessionError("unverified console session");
     }
     // The existing CSRF value is unique per session. Keep it in this call only;
     // it is not returned in the observation payload or persisted in the UI.
@@ -1117,7 +1128,7 @@ async function readObservationSnapshot(mode, fetcher = fetch, onSession = null) 
     if (before && error instanceof ConsoleHTTPError && error.recovery) {
       const after = await sessionFence();
       if (after.project !== before.project || after.token !== before.token) {
-        throw new Error("console session or scope changed");
+        throw new ConsoleSessionError("console session or scope changed");
       }
     }
     throw error;
@@ -1131,7 +1142,7 @@ async function readObservationSnapshot(mode, fetcher = fetch, onSession = null) 
   if (mode === "live") {
     const after = await sessionFence();
     if (after.project !== before.project || after.token !== before.token) {
-      throw new Error("console session or scope changed");
+      throw new ConsoleSessionError("console session or scope changed");
     }
   }
   return payload;
@@ -1269,6 +1280,9 @@ async function runLiveAction(action) {
       // refresh can recheck it; do not repeatedly lock the sign-in UI.
       livePaused = true;
       clearLive("未登录或会话已过期，请登录。", { neutral: true, recovery: "signed-out" });
+    } else if (error instanceof ConsoleSessionError ||
+        (error instanceof ConsoleHTTPError && error.path === "/api/v1/console/session")) {
+      clearLive("Console 会话读取或验证失败，请刷新重试。", { recovery: "session-unconfirmed" });
     } else {
       clearLive("Live 数据读取或验证失败，请刷新重试。", {
         recovery: error instanceof ConsoleHTTPError && error.recovery ? error.recovery : "upstream",
