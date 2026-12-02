@@ -1,24 +1,7 @@
 name: Go Release Vulnerability Gate
 
 on:
-  push:
-    branches: [main]
-  pull_request:
-    paths:
-      - '**/*.go'
-      - 'go.mod'
-      - 'go.sum'
-      - 'Makefile'
-      - 'scripts/**'
-      - 'migrations/**'
-      - 'native/nvml_probe/**'
-      - 'docs/operations/CANDIDATE-BUNDLE.md'
-      - 'docs/product/**'
-      - 'docs/security/**'
-      - 'LICENSE'
-      - 'NOTICE'
-      - '.github/workflows/release-security.yml'
-  workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
