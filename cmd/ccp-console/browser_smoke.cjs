@@ -138,6 +138,12 @@ async function main() {
       assert.deepEqual(await metrics(), ["1", "3", "按资源名查看"]);
       assert.equal(await evaluate(byID("dashboard-task-title") + ".textContent"), "1 个节点需要关注");
       assert.ok((await view()).includes("不可用 0 · 需关注 1 · 未验证 0 · 观察过期 0"));
+      await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 667, deviceScaleFactor: 1, mobile: false });
+      await until(() => evaluate("innerWidth === 320 && innerHeight === 667"), "short mobile dashboard viewport");
+      assert.equal(await evaluate(`(() => {
+        const b = ${byID("node-attention-action")}.getBoundingClientRect();
+        return b.top >= 0 && b.bottom <= innerHeight && b.height >= 44;
+      })()`), true, "the primary Demo action is fully visible on the first 320×667 viewport");
       for (const width of [320, 390, 768, 1024, 1440]) {
         await send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
         await until(() => evaluate("innerWidth === " + width), "dashboard viewport " + width);

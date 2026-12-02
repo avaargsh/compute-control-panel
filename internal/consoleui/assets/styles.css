@@ -178,6 +178,9 @@ tbody tr:hover { background: #fafdfd; }
   .metric-card { padding: 16px; }
   .metric-value { font-size: 27px; margin: 8px 0 3px; }
   .demo-banner { padding: 11px; }
+  body:not([data-mode="live"]) .demo-banner { margin-bottom: 16px; }
+  body:not([data-mode="live"]) .demo-banner + .page-heading { margin-bottom: 16px; }
+  body:not([data-mode="live"]) .demo-banner + .page-heading + .status-strip { margin-bottom: 14px; }
   .session-form { padding: 14px 16px 16px; }
   .session-field { flex-basis: 100%; }
   .session-actions { flex: 1 1 100%; }
