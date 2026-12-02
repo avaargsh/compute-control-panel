@@ -56,12 +56,12 @@ class WorkflowTriggerTest(unittest.TestCase):
         )
 
 
-    def test_stacked_identity_target_triggers_kind_without_widening_push(self):
+    def test_stacked_identity_console_and_pool_targets_without_widening_push(self):
         source = WORKFLOW.read_text(encoding="utf-8")
         pr = source.split("  pull_request:\n", 1)[1].split("  push:\n", 1)[0]
         push = source.split("  push:\n", 1)[1].split("  workflow_dispatch:", 1)[0]
         self.assertIn(
-            '    branches: [main, "feat/native-gpu-observation-20261201", "integration/product-stack-20261201", "staging/pool-kind-acceptance-20261202"]\n', pr
+            '    branches: [main, "feat/native-gpu-observation-20261201", "integration/product-stack-20261201", "integration/gpu-reference-session-20261201", "staging/pool-kind-acceptance-20261202"]\n', pr
         )
         self.assertIn("    branches: [main]\n", push)
 
