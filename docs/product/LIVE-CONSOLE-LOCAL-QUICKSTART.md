@@ -188,6 +188,16 @@ Expected manual acceptance:
 6. Select **刷新数据**. Each browser request has a 35-second deadline (including response reading); a stalled request clears the pending state and allows recovery rather than locking the controls indefinitely. Login and logout are not automatically retried after a deadline; follow the explicit recovery guidance. A denied or unreachable upstream must clear previous results; the Live UI must not fall back to Demo data. A disposable-cluster administrator may deliberately revoke the reader's access to test this; restore only the original approved grant afterwards.
 7. Select **退出**. The page clears results, and the previously authenticated API session must return 401 when replayed. The optional reference route remains separately configured.
 
+"Console 会话" and "Node 清单读取" in the Live status strip report the
+current browser read separately. A successful fenced read (even an empty
+inventory) verifies both; a typed, session-fenced Kubernetes error verifies
+only the session and reports a failed Node read. Generic failures, session
+replacement, logout and invalidation withdraw any earlier positive check.
+On a source error, the browser provides the allowlisted diagnostic code and
+the `-check-node-source` command suffix for the administrator; run it using the
+same configured launch arguments on the Console host, then retry the browser
+read. The browser never executes this CLI check or accepts cluster credentials.
+
 The browser UI currently renders Node.status observations only. GPU reference
 summaries are available through the separately enabled API in section 6, not
 an implemented GPU-reference UI. The Compute Pool handler in the integrated

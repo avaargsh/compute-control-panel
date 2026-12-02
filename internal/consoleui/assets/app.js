@@ -885,6 +885,35 @@ const sourceRecoveryByReason = {
   SOURCE_INVALID: "source-invalid",
 };
 
+// This is evidence from the current browser read, not the result of an
+// independently executed CLI preflight. A generic failure or invalidated
+// session must never retain a positive check from an older snapshot.
+function liveSourceReason() {
+  return Object.keys(sourceRecoveryByReason).find(reason => sourceRecoveryByReason[reason] === liveRecovery);
+}
+
+function syncLiveConnectionChecks() {
+  if (!liveMode) return;
+  const update = (id, label, kind) => {
+    $(id).textContent = label;
+    $(id).className = "connection-step-state " + kind;
+  };
+  if (state.loaded && !state.failed) {
+    update("session-check", "已校验", "verified");
+    update("node-source-check", state.items.length === 0 ? "读取成功 · 空清单" : "读取成功", "verified");
+  } else if (liveSourceReason()) {
+    // The source diagnostic is only returned after the second session fence.
+    update("session-check", "已校验", "verified");
+    update("node-source-check", "读取失败", "error");
+  } else if (!state.loaded) {
+    update("session-check", "验证中", "waiting");
+    update("node-source-check", "待验证", "waiting");
+  } else {
+    update("session-check", liveRecovery === "signed-out" ? "需登录" : "未确认", "waiting");
+    update("node-source-check", "未确认", "waiting");
+  }
+}
+
 function renderLiveRecovery(root) {
   const [title, hint, label, action] = liveRecoveryViews[liveRecovery];
   const panel = node("section", "recovery-panel");
@@ -894,6 +923,25 @@ function renderLiveRecovery(root) {
   panel.append(heading);
   panel.append(node("p", "recovery-status", $("connection").textContent + " 没有模拟数据回退。"));
   panel.append(node("p", "recovery-hint", hint));
+  const reason = liveSourceReason();
+  if (reason || liveRecovery === "upstream") {
+    const guide = node("aside", "preflight-guide");
+    guide.setAttribute("aria-label", "管理员排查步骤");
+    if (reason) {
+      const diagnostic = node("p");
+      diagnostic.append(node("span", "", "诊断码："));
+      diagnostic.append(node("code", "", reason));
+      guide.append(diagnostic);
+      guide.append(node("p", "", "本次 Console 会话已校验。请修复 Node 数据源，无需重新登录。"));
+    }
+    const command = node("p");
+    command.append(node("span", "", "在 Console 主机上，以原启动参数追加 "));
+    command.append(node("code", "", "-check-node-source"));
+    command.append(node("span", "", "，验证只读 Node 数据源（不会启动监听）。"));
+    guide.append(command);
+    guide.append(node("p", "", "预检成功后返回此页重新读取；它不验证浏览器会话或物理 GPU。请勿在网页中输入集群凭据。"));
+    panel.append(guide);
+  }
   const button = node("button", "refresh-btn session-primary", label);
   button.id = "live-recovery-action";
   button.type = "button";
@@ -917,6 +965,7 @@ function renderLiveRecovery(root) {
 }
 
 function render(now) {
+  syncLiveConnectionChecks();
   const page = pages[state.page];
   $("page-crumb").textContent = page[0];
   $("page-title").textContent = page[1];

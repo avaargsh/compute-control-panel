@@ -1466,6 +1466,43 @@ test("Live recovery panel offers the appropriate safe action without creating a 
   assert.ok(!ui.view().includes("重新读取"));
 });
 
+test("Live connection checks distinguish session, source failure, empty success and invalidation", async () => {
+  const ui = await liveLifecycle(ctx => vm.runInNewContext(app, ctx, { filename: "app.js" }),
+    (_, record) => ({ ...record("current-node"), items: [] }), false);
+  function checks(session, source) {
+    assert.equal(ui.get("session-check").textContent, session);
+    assert.equal(ui.get("node-source-check").textContent, source);
+  }
+  checks("需登录", "未确认");
+  assert.equal(ui.get("session-check").className, "connection-step-state waiting");
+  assert.ok(!ui.view().includes("-check-node-source"), "anonymous state is not a source diagnosis");
+  ui.failObservation(502, { code: "OBSERVATION_SOURCE_FAILED", reason_code: "SOURCE_PERMISSION", message: "PRIVATE_UPSTREAM" });
+  ui.get("username").value = "fixture-admin";
+  ui.get("password").value = "fixture-password";
+  await ui.get("login-form").submit({ preventDefault() {} });
+  checks("已校验", "读取失败");
+  assert.equal(ui.get("session-check").className, "connection-step-state verified");
+  assert.equal(ui.get("node-source-check").className, "connection-step-state error");
+  assert.ok(ui.view().includes("SOURCE_PERMISSION") && ui.view().includes("-check-node-source"));
+  assert.ok(!ui.view().includes("PRIVATE_UPSTREAM"));
+  ui.failObservation(0);
+  const pending = ui.click("重新读取");
+  checks("验证中", "待验证");
+  ui.resolveRead();
+  await pending;
+  checks("已校验", "读取成功 · 空清单");
+  assert.ok(!ui.view().includes("-check-node-source"));
+  assert.equal(ui.loginAttempts().length, 1);
+  ui.hide();
+  checks("未确认", "未确认");
+  ui.show();
+  for (let i = 0; i < 64 && ui.get("connection").textContent !== "Live 数据已验证"; i++) await Promise.resolve();
+  checks("已校验", "读取成功 · 空清单");
+  await ui.get("logout").click();
+  checks("需登录", "未确认");
+  assert.ok(!ui.view().includes("SOURCE_PERMISSION"));
+});
+
 test("Live recovery displays only allowlisted source diagnoses and never raw error text", async () => {
   for (const [reason, title, code, status = 502] of [
     ["SOURCE_CREDENTIALS", "集群凭据文件异常"],
@@ -1483,6 +1520,11 @@ test("Live recovery displays only allowlisted source diagnoses and never raw err
     ui.get("password").value = "fixture-password";
     await ui.get("login-form").submit({ preventDefault() {} });
     assert.ok(ui.view().includes(title), reason + " / " + status);
+    const typed = title !== "数据读取未完成";
+    assert.equal(ui.get("session-check").textContent, typed ? "已校验" : "未确认");
+    assert.equal(ui.get("node-source-check").textContent, typed ? "读取失败" : "未确认");
+    assert.equal(ui.view().includes(reason), typed);
+    assert.ok(ui.view().includes("-check-node-source"));
     assert.ok(!ui.view().some(value => value.includes("PRIVATE_TOKEN_AND_ENDPOINT") || value.includes("current-node")));
     assert.ok(ui.view().includes("重新读取"));
     assert.match(ui.get("connection").textContent, /Live 数据读取或验证失败/);
@@ -1760,6 +1802,8 @@ test("Live mid-read session replacement still fails closed and only a new verifi
   ui.resolveRead();
   await pending;
   assert.match(ui.get("connection").textContent, /读取或验证失败/);
+  assert.equal(ui.get("session-check").textContent, "未确认");
+  assert.equal(ui.get("node-source-check").textContent, "未确认");
   assert.equal(ui.get("record-query").value, "");
   assert.ok(!ui.view().includes("current-node") && !ui.view().includes("节点观测详情"));
   await ui.get("refresh").click();

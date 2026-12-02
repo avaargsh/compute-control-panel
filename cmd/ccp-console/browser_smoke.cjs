@@ -230,6 +230,8 @@ async function main() {
       await until(async () => (await connection())?.includes("未登录或会话已过期，请登录"), "installed Live sign-in guidance");
       assert.equal(await evaluate("document.body.dataset.mode"), "live");
       assert.ok(!(await view()).includes("consumer-fixture-node"));
+      const connectionChecks = () => evaluate(`[${byID("session-check")}.textContent, ${byID("node-source-check")}.textContent]`);
+      assert.deepEqual(await connectionChecks(), ["需登录", "未确认"]);
       assert.equal(await evaluate(byID("live-recovery-title") + ".textContent"), "登录后查看资源");
       await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
       await until(() => evaluate("innerWidth === 390"), "installed Live narrow recovery viewport");
@@ -244,6 +246,7 @@ async function main() {
       await evaluate(byID("username") + '.value="admin";' +
         byID("password") + '.value="ccp-consumer-test-only";' + byID("login") + ".click()");
       await until(async () => (await connection()) === "Live 数据已验证", "installed Live first observation");
+      assert.deepEqual(await connectionChecks(), ["已校验", "读取成功"]);
       assert.equal(await evaluate(byID("password") + ".value"), "");
       assert.equal(await evaluate(byID("live-recovery-action") + " === null"), true);
       assert.ok((await view()).includes("nvidia.com/gpu"), "Dashboard shows single resource name");
@@ -275,12 +278,23 @@ async function main() {
       assert.ok(failedView.includes("没有模拟数据回退"));
       assert.ok(failedView.includes("Node 读取权限"));
       assert.equal(await evaluate(byID("live-recovery-title") + ".textContent"), "Kubernetes 读取权限不足");
+      assert.deepEqual(await connectionChecks(), ["已校验", "读取失败"]);
+      assert.ok(failedView.includes("SOURCE_PERMISSION") && failedView.includes("-check-node-source"));
+      assert.equal(await evaluate(`(() => {
+        const guide = document.querySelector(".preflight-guide");
+        const box = guide.getBoundingClientRect();
+        return box.left >= 0 && box.right <= innerWidth &&
+          document.documentElement.scrollWidth <= innerWidth &&
+          guide.scrollWidth <= guide.clientWidth;
+      })()`), true, "preflight guidance fits at phone width");
       assert.ok(!failedView.includes("PRIVATE_UPSTREAM_MARKER") && !failedView.includes("fixture-token-denied"));
       assert.equal(await evaluate(byID("record-resource") + ".value"), "");
       assert.equal(await evaluate(byID("record-filter") + ".hidden"), true);
       assert.equal(await evaluate(byID("live-recovery-action") + ".textContent"), "重新读取");
       await evaluate(byID("live-recovery-action") + ".focus();" + byID("live-recovery-action") + ".click()");
       await until(async () => (await connection()) === "Live 数据已验证", "installed Live rotated credential recovery");
+      assert.deepEqual(await connectionChecks(), ["已校验", "读取成功"]);
+      assert.equal(await evaluate('document.querySelector(".preflight-guide") === null'), true);
       assert.equal(await evaluate(byID("live-recovery-action") + " === null"), true);
       assert.equal(await evaluate("document.activeElement.id"), "refresh", "keyboard focus returns to the available refresh control");
       assert.equal(await evaluate('document.querySelector(".gpu-detail") === null'), true);
@@ -295,6 +309,7 @@ async function main() {
       assert.equal(owner["项目"], "project-fixture");
       await evaluate(byID("logout") + ".click()");
       await until(async () => (await connection()) === "已退出登录", "installed Live logout");
+      assert.deepEqual(await connectionChecks(), ["需登录", "未确认"]);
       assert.equal(await evaluate(byID("live-recovery-title") + ".textContent"), "登录后查看资源");
       assert.ok(!(await view()).includes("fixture-uid") && !(await view()).includes("consumer-fixture-node"));
       assert.equal(await evaluate('fetch("/api/v1/console/session", {cache:"no-store"}).then(r=>r.status)'), 401);
@@ -306,6 +321,7 @@ async function main() {
       console.log("installed_live_chromium=PASS upstream=fixture tls=verified rotation=verified recovery=verified logout=verified physical_gpu=false");
       console.log("installed_live_recovery_ui=PASS sign_in_action=verified mobile=verified retry_action=verified keyboard_focus=verified");
       console.log("installed_live_source_diagnostics_ui=PASS rbac_hint=verified redaction=verified recovery=verified");
+      console.log("installed_live_connection_checks=PASS session_fence=verified source_failure=separated preflight_hint=verified mobile=verified recovery=verified logout=cleared");
       return;
     }
     await until(async () => (await connection())?.includes("未登录或会话已过期，请登录"), "anonymous login guidance");

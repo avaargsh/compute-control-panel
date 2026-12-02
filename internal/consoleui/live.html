@@ -66,6 +66,10 @@
           <span id="connection" class="status-label waiting">连接中…</span>
           <span class="status-detail">数据源 <strong id="source">—</strong></span>
           <span class="status-detail">最后观察 <strong id="observed">—</strong></span>
+          <div class="connection-checks" aria-label="本次接入验证">
+            <span class="connection-step"><span>01 · Console 会话</span><strong id="session-check" class="connection-step-state waiting">验证中</strong></span>
+            <span class="connection-step"><span>02 · Node 清单读取</span><strong id="node-source-check" class="connection-step-state waiting">待验证</strong></span>
+          </div>
         </div>
         <section class="record-filter" id="record-filter" aria-label="观察明细筛选" hidden>
           <div class="record-filter-fields">
