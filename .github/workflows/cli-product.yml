@@ -70,12 +70,19 @@ permissions:
 
 jobs:
   release-security:
+    needs: build-and-smoke
     uses: ./.github/workflows/release-security.yml
+    with:
+      artifact-id: ${{ needs.build-and-smoke.outputs.artifact-id }}
+      archive-sha256: ${{ needs.build-and-smoke.outputs.archive-sha256 }}
     permissions:
       contents: read
 
   build-and-smoke:
     runs-on: ubuntu-latest
+    outputs:
+      artifact-id: ${{ steps.candidate-upload.outputs.artifact-id }}
+      archive-sha256: ${{ steps.candidate-digest.outputs.archive-sha256 }}
     timeout-minutes: 20
     services:
       postgres:
@@ -151,7 +158,23 @@ jobs:
           bash -n scripts/pool_migration_rehearsal_ci.sh
           bash scripts/pool_migration_rehearsal_ci.sh .pool-main-baseline "$archive" | tee "$log"
           grep -Fx "pool_bundle_install=PASS source_sha=$EXPECTED_SOURCE_SHA postgres=real paths=upgrade,fresh migrations=archive candidate_sql=source_only listener=none production=false" "$log"
+      - name: Bind validated candidate archive to downstream security scan
+        id: candidate-digest
+        shell: bash
+        env:
+          EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_SHA"
+          archive="dist/ccp-candidate-$EXPECTED_SOURCE_SHA-linux-$(go env GOARCH).tar.gz"
+          test -f "$archive" && test ! -L "$archive"
+          test -f "$archive.sha256" && test ! -L "$archive.sha256"
+          digest="$(sha256sum "$archive" | cut -d ' ' -f1)"
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+          printf 'archive-sha256=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+          printf 'validated_candidate_archive_sha256=%s source_sha=%s\n' "$digest" "$EXPECTED_SOURCE_SHA"
       - name: Store validated candidate bundle (not a release)
+        id: candidate-upload
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 immutable commit
         with:
           name: ccp-candidate-${{ github.event.pull_request.head.sha || github.sha }}-linux

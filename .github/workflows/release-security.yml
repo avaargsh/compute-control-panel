@@ -2,6 +2,13 @@ name: Go Release Vulnerability Gate
 
 on:
   workflow_call:
+    inputs:
+      artifact-id:
+        required: true
+        type: string
+      archive-sha256:
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -12,6 +19,8 @@ jobs:
     timeout-minutes: 30
     env:
       EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      EXPECTED_ARTIFACT_ID: ${{ inputs.artifact-id }}
+      EXPECTED_ARCHIVE_SHA256: ${{ inputs.archive-sha256 }}
       GOTOOLCHAIN: local
       GOWORK: 'off'
       CGO_ENABLED: '0'
@@ -25,6 +34,9 @@ jobs:
           REPORT_DIR="$RUNNER_TEMP/ccp-vulnerability-report"
           mkdir -m 0700 "$REPORT_DIR"
           printf 'REPORT_DIR=%s\n' "$REPORT_DIR" >> "$GITHUB_ENV"
+          [[ "$EXPECTED_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "$EXPECTED_ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          printf 'artifact_id=%s\nexpected_archive_sha256=%s\n' "$EXPECTED_ARTIFACT_ID" "$EXPECTED_ARCHIVE_SHA256" > "$REPORT_DIR/artifact-binding.txt"
           printf 'source_sha=%s\nstarted_utc=%s\nscanner=golang.org/x/vuln/cmd/govulncheck@v1.10.0\ndatabase=https://vuln.go.dev\npolicy=all_scan_exit_codes_must_be_zero\nproduction=false\n' \
             "$EXPECTED_SOURCE_SHA" "$(date -u +%FT%TZ)" > "$REPORT_DIR/context.txt"
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -35,7 +47,13 @@ jobs:
         with:
           go-version: '1.27.4'
           cache: false
-      - name: Build and verify exact-source candidate; install pinned scanner
+      - name: Download the installation-validated candidate by artifact ID
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          artifact-ids: ${{ inputs.artifact-id }}
+          path: ${{ runner.temp }}/ccp-scan-download
+          merge-multiple: true
+      - name: Verify downloaded candidate; install pinned scanner
         shell: bash
         run: |
           set -euo pipefail
@@ -47,8 +65,14 @@ jobs:
           go version -m "$GOBIN/govulncheck" | tee "$REPORT_DIR/scanner-build-info.txt"
           grep -E 'mod[[:space:]]+golang.org/x/vuln[[:space:]]+v1\.10\.0([[:space:]]|$)' "$REPORT_DIR/scanner-build-info.txt"
           sha256sum "$GOBIN/govulncheck" > "$REPORT_DIR/scanner.sha256"
-          bash scripts/package-candidate.sh
-          archive="dist/ccp-candidate-$EXPECTED_SOURCE_SHA-linux-$(go env GOARCH).tar.gz"
+          download="$RUNNER_TEMP/ccp-scan-download"
+          archive="$download/ccp-candidate-$EXPECTED_SOURCE_SHA-linux-$(go env GOARCH).tar.gz"
+          test -f "$archive" && test ! -L "$archive"
+          test -f "$archive.sha256" && test ! -L "$archive.sha256"
+          test "$(find "$download" -mindepth 1 -maxdepth 1 -printf '.\n' | wc -l)" -eq 2
+          digest="$(sha256sum "$archive" | cut -d ' ' -f1)"
+          test "$digest" = "$EXPECTED_ARCHIVE_SHA256"
+          printf 'scanned_candidate_archive_sha256=%s artifact_id=%s source_sha=%s\n' "$digest" "$EXPECTED_ARTIFACT_ID" "$EXPECTED_SOURCE_SHA" | tee -a "$REPORT_DIR/artifact-binding.txt"
           mkdir -m 0700 "$RUNNER_TEMP/ccp-scan-install"
           python3 scripts/verify-candidate.py --expect-source "$EXPECTED_SOURCE_SHA" \
             --extract-to "$RUNNER_TEMP/ccp-scan-install" "$archive" | tee "$REPORT_DIR/archive-verification.txt"
