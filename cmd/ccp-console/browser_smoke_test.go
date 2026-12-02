@@ -102,7 +102,6 @@ func TestLiveConsoleChromium(t *testing.T) {
 	t.Log("live_console_chromium=PASS upstream=fixture physical_gpu=false")
 }
 
-
 // Exercise the same real browser flow against the existing disposable Kind
 // API and its two independently scoped ServiceAccounts. No GPU is installed.
 func TestLiveConsoleKindChromium(t *testing.T) {
