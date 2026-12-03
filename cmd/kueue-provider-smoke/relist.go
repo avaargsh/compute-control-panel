@@ -687,7 +687,7 @@ func relistJournalDelete(ctx context.Context, repo *postgres.Repository, store *
 	if err != nil {
 		return provider.KueueCreatePin{}, err
 	}
-	unknown, err := dispatcher.Dispatch(ctx, pending.TenantID, "operation-"+pending.ID, "relist-delete-writer", time.Minute)
+	unknown, err := dispatcher.ReconcileEvent(ctx, pending.TenantID, "operation-"+pending.ID, "relist-delete-writer", time.Minute)
 	if err != nil {
 		return provider.KueueCreatePin{}, fmt.Errorf("uid-fenced accepted DELETE dispatch: %w", err)
 	}
@@ -782,11 +782,16 @@ func relistRecoverDelete(getenv func(string) string, out io.Writer) error {
 		previous.TargetResourceUID != pin.UID || previous.ProviderResourceUID != "" {
 		return fmt.Errorf("delete journal is not UNKNOWN: %+v err=%v", previous, err)
 	}
-	worker, err := relistWorker(repo, adapter)
+	dispatcher, err := recovery.NewDeleteDispatcher(repo, map[string]recovery.RegisteredProvider{
+		relistProvider: {
+			Adapter: journalReadOnly{Adapter: adapter}, ClusterScope: smokeNamespace, Source: relistSource,
+			AdapterVersion: relistVersion, CapabilityDigest: relistCapability,
+		},
+	})
 	if err != nil {
 		return err
 	}
-	next, err := worker.RecoverUnknown(ctx, remove.TenantID, remove.OperationID, "relist-delete-recovery", time.Minute)
+	next, err := dispatcher.ReconcileEvent(ctx, remove.TenantID, "operation-"+remove.OperationID, "relist-delete-recovery", time.Minute)
 	if err != nil {
 		return fmt.Errorf("inspect-only delete recovery: %w", err)
 	}

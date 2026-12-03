@@ -107,3 +107,38 @@ func (r *Repository) StartAcceptedDelete(ctx context.Context, tenantID, operatio
 		return o.Start(version, owner, fence, now)
 	})
 }
+
+// ListAcceptedDeleteWakeups returns a bounded, tenant-scoped keyset page of
+// candidate event IDs, not dispatch authority. Broker delivery state is
+// deliberately irrelevant: a PUBLISHED event may outlive a crashed consumer.
+// PostgreSQL's clock decides which lease is expired. The caller must resolve
+// and fence every candidate again before execution/recovery.
+func (r *Repository) ListAcceptedDeleteWakeups(ctx context.Context, tenantID, afterEventID string, limit int) ([]string, error) {
+	if !outboxLabel(tenantID) || (afterEventID != "" && !outboxLabel(afterEventID)) || limit < 1 || limit > 100 {
+		return nil, operation.ErrInvalid
+	}
+	rows, err := r.db.QueryContext(ctx, `SELECT e.event_id
+		FROM public.compute_operations o JOIN public.compute_outbox_events e
+		ON e.tenant_id=o.tenant_id AND e.aggregate_id=o.compute_operation_id
+		WHERE o.tenant_id=$1 AND ($2='' OR e.event_id>$2)
+		AND e.producer=$3 AND e.aggregate_type='compute_operation'
+		AND e.aggregate_version=1 AND e.event_type=$4 AND e.schema_version=1
+		AND o.operation_kind='DELETE' AND o.desired_generation>1 AND o.allocation_id IS NULL
+		AND o.compute_operation_id NOT LIKE 'pd-operation-%'
+		AND (o.status IN ('PENDING','UNKNOWN') OR
+			(o.status IN ('LEASED','IN_FLIGHT','RECONCILING') AND o.lease_expires_at<=clock_timestamp()))
+		ORDER BY e.event_id LIMIT $5`, tenantID, afterEventID, producerName, operationPendingV1, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}

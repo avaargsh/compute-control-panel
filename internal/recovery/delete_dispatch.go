@@ -74,3 +74,60 @@ func (d *DeleteDispatcher) Dispatch(ctx context.Context, tenantID, eventID, owne
 	}
 	return unknown, applyErr
 }
+
+// ReconcileEvent is the broker-independent wake-up entry point. The
+// committed operation journal, not message delivery or ACK history, selects
+// execution vs inspection. An active lease remains fenced by PostgreSQL.
+// Terminal operations are no-ops; this never commits resource release.
+func (d *DeleteDispatcher) ReconcileEvent(ctx context.Context, tenantID, eventID, owner string, ttl time.Duration) (operation.Operation, error) {
+	if !validLabel(tenantID) || !validLabel(eventID) || !validLabel(owner) || !operation.ValidLeaseTTL(ttl) {
+		return operation.Operation{}, operation.ErrInvalid
+	}
+	current, err := d.repo.GetAcceptedDeleteEvent(ctx, tenantID, eventID)
+	if err != nil {
+		return operation.Operation{}, err
+	}
+	switch current.Status {
+	case operation.Pending:
+		return d.Dispatch(ctx, tenantID, eventID, owner, ttl)
+	case operation.Unknown, operation.Leased, operation.InFlight, operation.Reconciling:
+		worker := Worker{journal: d.repo, providers: d.providers}
+		return worker.RecoverUnknown(ctx, tenantID, current.ID, owner, ttl)
+	default:
+		return current, nil
+	}
+}
+
+// DeleteWakeupResult records one independently processed candidate. A failure
+// is reported, not silently acknowledged or retried within the same page.
+type DeleteWakeupResult struct {
+	EventID   string
+	Operation operation.Operation
+	Err       error
+}
+
+// SweepPage makes bounded progress even without a broker wake-up (including
+// after publication, process loss or an expired IN_FLIGHT lease). Advance the
+// cursor to the last returned EventID even on per-event failures; start the
+// next complete sweep from "" to revisit failed/newly eligible operations.
+// No external call runs inside an Outbox/Inbox transaction. A failed
+// candidate cannot block later IDs, and CAS handles concurrent sweeps.
+// The trusted caller owns periodic scheduling, tenant scope and deadlines.
+func (d *DeleteDispatcher) SweepPage(ctx context.Context, tenantID, afterEventID, owner string, ttl time.Duration, limit int) ([]DeleteWakeupResult, error) {
+	if !validLabel(tenantID) || !validLabel(owner) || !operation.ValidLeaseTTL(ttl) {
+		return nil, operation.ErrInvalid
+	}
+	ids, err := d.repo.ListAcceptedDeleteWakeups(ctx, tenantID, afterEventID, limit)
+	if err != nil {
+		return nil, err
+	}
+	results := make([]DeleteWakeupResult, 0, len(ids))
+	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return results, err
+		}
+		o, err := d.ReconcileEvent(ctx, tenantID, id, owner, ttl)
+		results = append(results, DeleteWakeupResult{EventID: id, Operation: o, Err: err})
+	}
+	return results, ctx.Err()
+}
