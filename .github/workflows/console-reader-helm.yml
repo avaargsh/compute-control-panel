@@ -1,0 +1,44 @@
+name: Console reader Helm lifecycle (disposable kind)
+
+on:
+  pull_request:
+    paths:
+      - 'charts/ccp-console-reader/**'
+      - 'scripts/console_reader_helm_kind_smoke.sh'
+      - '.github/workflows/console-reader-helm.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  reader-helm-kind:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GOTOOLCHAIN: local
+      CCP_DISPOSABLE_KIND_SMOKE: '1'
+      EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Install existing pinned kind version
+        run: |
+          go install sigs.k8s.io/kind@v0.30.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Require real Helm lifecycle and RBAC verdict
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse --verify HEAD)" = "$EXPECTED_SOURCE_SHA"
+          bash -n scripts/console_reader_helm_kind_smoke.sh
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          bash scripts/console_reader_helm_kind_smoke.sh | tee "$log"
+          grep -Fx "console_reader_helm=PASS source_sha=$EXPECTED_SOURCE_SHA kind=real lifecycle=install,upgrade,uninstall rbac=node_list_only releases=isolated production=false" "$log"
