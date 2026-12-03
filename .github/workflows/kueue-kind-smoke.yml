@@ -38,6 +38,10 @@ on:
       - 'cmd/pd-jobset-provider-smoke/**'
   workflow_dispatch:
 
+concurrency:
+  group: kueue-kind-${{ github.event.pull_request.number || 'push' }}-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -64,8 +68,10 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          EVENT_ACTION: ${{ github.event.action || '' }}
+          BASE_REF_CHANGED: ${{ github.event.changes.base.ref != null }}
         run: |
-          python3 .github/scripts/kueue_kind_gate.py scope "$GITHUB_EVENT_NAME" "$BASE_SHA" "$HEAD_SHA" >> "$GITHUB_OUTPUT"
+          python3 .github/scripts/kueue_kind_gate.py scope "$GITHUB_EVENT_NAME" "$BASE_SHA" "$HEAD_SHA" "$EVENT_ACTION" "$BASE_REF_CHANGED" >> "$GITHUB_OUTPUT"
 
   disposable-kind:
     needs: scope
