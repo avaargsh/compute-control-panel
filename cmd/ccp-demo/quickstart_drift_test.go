@@ -76,6 +76,8 @@ func TestDocumentedQuickstartDoesNotDrift(t *testing.T) {
 	}
 
 	helpDoc := fencedBlock(t, contributing, "`make help` prints:", "text")
+	// Exercise nested Make even when the test is invoked directly with go test.
+	t.Setenv("MAKELEVEL", "1")
 	helpOut := makeHelp(t, root)
 	if helpDoc != helpOut {
 		t.Fatalf("CONTRIBUTING make help text drifted\ndocumented:\n%s\nmake help:\n%s", helpDoc, helpOut)
@@ -263,7 +265,7 @@ func documentedDemoRecipeLine(t *testing.T, contributing string) int {
 
 func makeHelp(t *testing.T, root string) string {
 	t.Helper()
-	cmd := exec.Command("make", "help")
+	cmd := exec.Command("make", "--no-print-directory", "help")
 	cmd.Dir = root
 	out, err := cmd.Output()
 	if err != nil {
