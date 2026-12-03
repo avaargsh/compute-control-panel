@@ -10,7 +10,13 @@ on:
       - 'scripts/test-release-bundle.py'
       - 'Makefile'
       - 'scripts/console_reader_helm_kind_smoke.sh'
-      - 'cmd/ccp-console/browser_smoke.cjs'
+      - 'cmd/ccp-console/**'
+      # Console imports API, provider and storage packages transitively.
+      - 'internal/**'
+      - 'go.mod'
+      - 'go.sum'
+      - 'scripts/build-date.sh'
+      - 'docs/product/LIVE-CONSOLE-LOCAL-QUICKSTART.md'
       - '.github/workflows/console-reader-helm.yml'
   workflow_dispatch:
 
