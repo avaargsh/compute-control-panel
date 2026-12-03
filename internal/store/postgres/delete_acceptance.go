@@ -14,9 +14,92 @@ import (
 
 const workloadDeleteRequestedV1 = "compute.workload.delete_requested.v1"
 
+// ErrDeleteScopeChanged denies an intent if its authorized scope changed.
+var ErrDeleteScopeChanged = errors.New("Workload delete authorization scope changed")
+
+type WorkloadDeleteScope struct {
+	ProjectID         string
+	OwnerService      string
+	OwnerResourceType string
+	OwnerResourceID   string
+}
+
+// WorkloadDeleteTarget is a read-only candidate, not dispatch authority.
+// Create is empty when the latest Allocation has no unique successful CREATE.
+type WorkloadDeleteTarget struct {
+	TenantID         string
+	WorkloadID       string
+	Scope            WorkloadDeleteScope
+	SourceGeneration int64
+	Create           operation.Operation
+}
+
+// GetWorkloadDeleteTarget resolves the tenant-scoped owner and historical
+// CREATE from one snapshot. The acceptance transaction rechecks the scope,
+// generation and UID.
+func (r *Repository) GetWorkloadDeleteTarget(ctx context.Context, tenantID, workloadID string) (WorkloadDeleteTarget, error) {
+	if strings.TrimSpace(tenantID) == "" || strings.TrimSpace(workloadID) == "" {
+		return WorkloadDeleteTarget{}, operation.ErrInvalid
+	}
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return WorkloadDeleteTarget{}, err
+	}
+	defer tx.Rollback()
+	var target WorkloadDeleteTarget
+	var allocationID, providerID sql.NullString
+	err = tx.QueryRowContext(ctx, `SELECT w.tenant_id,w.workload_id,w.project_id,
+		w.owner_service,w.owner_resource_type,w.owner_resource_id,
+		COALESCE(a.desired_generation,w.desired_generation),a.allocation_id,a.provider_id
+		FROM public.compute_workloads w
+		LEFT JOIN public.compute_allocations a ON a.tenant_id=w.tenant_id AND a.workload_id=w.workload_id
+			AND a.allocation_id=w.latest_allocation_id
+		WHERE w.tenant_id=$1 AND w.workload_id=$2`, tenantID, workloadID).
+		Scan(&target.TenantID, &target.WorkloadID, &target.Scope.ProjectID, &target.Scope.OwnerService,
+			&target.Scope.OwnerResourceType, &target.Scope.OwnerResourceID, &target.SourceGeneration,
+			&allocationID, &providerID)
+	if err != nil {
+		return WorkloadDeleteTarget{}, err
+	}
+	if allocationID.Valid && providerID.Valid {
+		rows, err := tx.QueryContext(ctx, "SELECT "+operationColumns+
+			" FROM public.compute_operations WHERE tenant_id=$1 AND workload_id=$2 AND allocation_id=$3"+
+			" AND provider_id=$4 AND desired_generation=$5 AND operation_kind='CREATE' AND status='SUCCEEDED' LIMIT 2",
+			tenantID, workloadID, allocationID.String, providerID.String, target.SourceGeneration)
+		if err != nil {
+			return WorkloadDeleteTarget{}, err
+		}
+		var count int
+		for rows.Next() {
+			create, err := scanOperation(rows)
+			if err != nil {
+				rows.Close()
+				return WorkloadDeleteTarget{}, err
+			}
+			count++
+			target.Create = create
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return WorkloadDeleteTarget{}, err
+		}
+		if err := rows.Close(); err != nil {
+			return WorkloadDeleteTarget{}, err
+		}
+		if count != 1 {
+			target.Create = operation.Operation{}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return WorkloadDeleteTarget{}, err
+	}
+	return target, nil
+}
+
 // AcceptWorkloadDeleteParams is an internal, authorized intent, not an HTTP
 // request body. The exact target and provider must match the durable CREATE.
 type AcceptWorkloadDeleteParams struct {
+	Scope             WorkloadDeleteScope
 	Operation         operation.Operation
 	CreateOperationID string
 	WorkloadEventID   string
@@ -34,7 +117,8 @@ func validateAcceptWorkloadDelete(p AcceptWorkloadDeleteParams) error {
 		return operation.ErrInvalid
 	}
 	for _, v := range []string{o.ID, o.TenantID, o.WorkloadID, o.ProviderID, o.IdempotencyKey,
-		o.TargetResourceID, o.TargetResourceUID, p.CreateOperationID, p.WorkloadEventID, p.OperationEventID, p.CorrelationID} {
+		o.TargetResourceID, o.TargetResourceUID, p.CreateOperationID, p.WorkloadEventID, p.OperationEventID, p.CorrelationID,
+		p.Scope.ProjectID, p.Scope.OwnerService, p.Scope.OwnerResourceType, p.Scope.OwnerResourceID} {
 		if v == "" || strings.TrimSpace(v) != v || strings.ContainsRune(v, 0) {
 			return operation.ErrInvalid
 		}
@@ -67,11 +151,17 @@ func (r *Repository) AcceptWorkloadDelete(ctx context.Context, p AcceptWorkloadD
 	var generation, version int64
 	var desiredState, phase string
 	var allocationID sql.NullString
-	err = tx.QueryRowContext(ctx, `SELECT desired_generation,version,desired_state,observed_phase,latest_allocation_id
+	var scope WorkloadDeleteScope
+	err = tx.QueryRowContext(ctx, `SELECT desired_generation,version,desired_state,observed_phase,latest_allocation_id,
+		project_id,owner_service,owner_resource_type,owner_resource_id
 		FROM public.compute_workloads WHERE tenant_id=$1 AND workload_id=$2 FOR UPDATE`,
-		o.TenantID, o.WorkloadID).Scan(&generation, &version, &desiredState, &phase, &allocationID)
+		o.TenantID, o.WorkloadID).Scan(&generation, &version, &desiredState, &phase, &allocationID,
+		&scope.ProjectID, &scope.OwnerService, &scope.OwnerResourceType, &scope.OwnerResourceID)
 	if err != nil {
 		return operation.Operation{}, false, err
+	}
+	if scope != p.Scope {
+		return operation.Operation{}, false, ErrDeleteScopeChanged
 	}
 	existing, err := scanOperation(tx.QueryRowContext(ctx,
 		"SELECT "+operationColumns+" FROM public.compute_operations WHERE tenant_id=$1 AND idempotency_key=$2",

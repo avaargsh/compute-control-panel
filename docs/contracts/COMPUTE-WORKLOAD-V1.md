@@ -113,7 +113,7 @@ DELETE /api/v1/workloads/{workload_id}
 Idempotency-Key: compute-delete-<stable-opaque-id>
 ```
 
-DELETE records desired_state=DELETE_REQUESTED and returns 202. It does not report RELEASED because the API or Kubernetes accepted a deletion request. The caller waits for authoritative provider absence and applicable Kueue reservation release.
+DELETE requires authenticated service identity, a current Project grant, matching durable owner scope and injected owner/Guard authorization even on replay. The only optional body property is `authorization` (same shape as CREATE); Tenant, Project, Provider, Allocation, generation and target UID are resolved server-side. The staged handler persists a new generation and `desired_state=DELETE_REQUESTED`, marks the Workload and historical Allocation `RELEASING`, and returns 202 with `workload_id`, `desired_generation`, `desired_state`, `compute_operation_id` and `status_url`. Exact authorized retries reuse the receipt; changed intent conflicts. The handler is not mounted by default. It does not report RELEASED because the API or Kubernetes accepted a deletion request. The caller waits for authoritative provider absence and applicable Kueue reservation release.
 
 ## 4. Allocation reference
 

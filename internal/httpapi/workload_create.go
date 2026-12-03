@@ -472,7 +472,11 @@ func validateWorkloadCreateRequest(request WorkloadCreateRequest) error {
 			}
 		}
 	}
-	if auth := request.Authorization; auth != nil {
+	return validateWorkloadAuthorization(request.Authorization)
+}
+
+func validateWorkloadAuthorization(auth *WorkloadAuthorizationRequest) error {
+	if auth != nil {
 		if strings.TrimSpace(auth.GuardOperationID) == "" || utf8.RuneCountInString(auth.GuardOperationID) > 256 ||
 			strings.TrimSpace(auth.PermitRef) == "" || utf8.RuneCountInString(auth.PermitRef) > 256 ||
 			!validWorkloadDigest(auth.ActionHash) ||
