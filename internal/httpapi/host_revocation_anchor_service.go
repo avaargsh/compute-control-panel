@@ -16,10 +16,10 @@ import (
 // the independent signer process. Its signing key is distinct from the host
 // CA and its listener accepts only the separately pinned runtime client.
 type HostRevocationAnchorServiceConfig struct {
-	HostIssuerCAPEM    []byte
+	HostIssuerCAPEM     []byte
 	AnchorPrivateKeyPEM []byte
-	AnchorScope        string
-	Listener           HostRevocationAnchorListenerOptions
+	AnchorScope         string
+	Listener            HostRevocationAnchorListenerOptions
 }
 
 // HostRevocationAnchorServiceDependencies requires the publisher capability,
