@@ -151,11 +151,20 @@ func newIngressDualCRLFixture(t *testing.T, ctx context.Context, authority *host
 				t.Fatalf("unexpected effective CRL function ACL: read=%t publish=%t expectedPublish=%t err=%v", canRead, canPublish, login.publisher, err)
 			}
 		}
-		publisher, err := postgres.NewHostCRLAuthority(publisherDB)
+		if _, err := postgres.NewCheckedHostCRLReader(ctx, publisherDB); err == nil {
+			t.Fatal("startup accepted publisher as CRL reader")
+		}
+		if _, err := postgres.NewCheckedHostCRLAuthority(ctx, readerDB); err == nil {
+			t.Fatal("startup accepted reader as publisher")
+		}
+		if _, err := postgres.NewCheckedHostCRLReader(ctx, db); err == nil {
+			t.Fatal("startup accepted administrative CRL connection")
+		}
+		publisher, err := postgres.NewCheckedHostCRLAuthority(ctx, publisherDB)
 		if err != nil {
 			t.Fatal(err)
 		}
-		reader, err := postgres.NewHostCRLReader(readerDB)
+		reader, err := postgres.NewCheckedHostCRLReader(ctx, readerDB)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -130,7 +130,10 @@ func testHostSessionIngressRestrictedPostgresLifecycle(t *testing.T, dual, manag
 				t.Fatalf("writer did not deny %q: %v", statement, err)
 			}
 		}
-		repo, err := postgres.NewRepository(db)
+		if _, err := postgres.NewCheckedHostSessionRepository(ctx, admin); err == nil {
+			t.Fatal("startup accepted administrative HostSession connection")
+		}
+		repo, err := postgres.NewCheckedHostSessionRepository(ctx, db)
 		if err != nil {
 			t.Fatal(err)
 		}
