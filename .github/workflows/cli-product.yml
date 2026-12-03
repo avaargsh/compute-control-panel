@@ -259,6 +259,17 @@ jobs:
           archive="dist/ccp-release-v0.0.0-$fixture_sha-linux-$arch.tar.gz"
           mkdir "$work/installed"
           python3 scripts/verify-candidate.py --expect-version v0.0.0 --expect-source "$fixture_sha" --extract-to "$work/installed" "$archive"
+          # Ephemeral test-only key; never publish it or the fixture signature.
+          umask 077
+          openssl genpkey -algorithm ED25519 -out "$work/rehearsal.key"
+          openssl pkey -in "$work/rehearsal.key" -pubout -out "$work/rehearsal.pub"
+          fingerprint="$(openssl pkey -pubin -in "$work/rehearsal.pub" -outform DER | sha256sum | cut -d ' ' -f1)"
+          openssl pkeyutl -sign -inkey "$work/rehearsal.key" -rawin -in "$archive.sha256" -out "$work/rehearsal.sig"
+          python3 scripts/verify-candidate.py --expect-version v0.0.0 --expect-source "$fixture_sha" \
+            --release-public-key "$work/rehearsal.pub" --release-signature "$work/rehearsal.sig" \
+            --release-key-fingerprint "$fingerprint" | tee "$work/signature-verdict"
+          grep -F 'signature_verified=true production=false' "$work/signature-verdict"
+          printf 'release_signature_rehearsal=PASS source_sha=%s fixture_sha=%s key=ephemeral distribution=false production=false\n' "$EXPECTED_SOURCE_SHA" "$fixture_sha"
           installed="$work/installed/$(basename "$archive" .tar.gz)"
           test -s "$installed/LICENSE" && test -s "$installed/NOTICE"
           test -s "$installed/THIRD-PARTY-LICENSES.txt"

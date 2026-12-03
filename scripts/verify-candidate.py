@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import subprocess
 import tarfile
 import tempfile
 import zlib
@@ -161,7 +162,55 @@ def inspect_tar(raw, staged, root, required=REQUIRED):
     return hashes
 
 
-def verify_candidate(archive, expected_source, extract_to=None, *, expected_version=None):
+def verify_release_signature(sidecar, public_key, signature, fingerprint):
+    # The independently trusted fingerprint binds the canonical Ed25519 public
+    # key, not a key supplied by the archive distributor without verification.
+    if not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
+        reject("invalid_release_key_fingerprint")
+    with regular_input(public_key, MAX_METADATA) as stream:
+        key = stream.read(MAX_METADATA + 1)
+    with regular_input(signature, 64) as stream:
+        sig = stream.read(65)
+    if len(key) > MAX_METADATA or len(sig) != 64:
+        reject("invalid_release_signature_input")
+    try:
+        with tempfile.TemporaryDirectory(prefix="ccp-signature-") as work:
+            directory = Path(work)
+            pem, der = directory / "key.pem", directory / "key.der"
+            message, signed = directory / "message", directory / "signature"
+            pem.write_bytes(key)
+            message.write_bytes(sidecar.encode("ascii"))
+            signed.write_bytes(sig)
+            canonical = subprocess.run(
+                ["openssl", "pkey", "-pubin", "-in", str(pem), "-outform", "DER"],
+                capture_output=True, timeout=10, check=False,
+            )
+            public = canonical.stdout
+            # RFC 8410 Ed25519 SubjectPublicKeyInfo: OID 1.3.101.112,
+            # absent parameters, and a 32-byte public key.
+            if (canonical.returncode != 0 or len(public) != 44
+                    or not public.startswith(bytes.fromhex("302a300506032b6570032100"))):
+                reject("invalid_release_public_key")
+            if hashlib.sha256(public).hexdigest() != fingerprint:
+                reject("release_key_fingerprint_mismatch")
+            der.write_bytes(public)
+            result = subprocess.run(
+                ["openssl", "pkeyutl", "-verify", "-pubin", "-keyform", "DER",
+                 "-inkey", str(der), "-rawin", "-in", str(message), "-sigfile", str(signed)],
+                capture_output=True, timeout=10, check=False,
+            )
+            if result.returncode != 0:
+                reject("release_signature_invalid")
+    except (OSError, subprocess.TimeoutExpired):
+        reject("release_signature_verifier_unavailable")
+
+
+def verify_candidate(archive, expected_source, extract_to=None, *, expected_version=None,
+                     public_key=None, signature=None, key_fingerprint=None):
+    signed = (public_key, signature, key_fingerprint)
+    if any(value is not None for value in signed):
+        if expected_version is None or any(value is None for value in signed):
+            reject("release_signature_requires_version_key_signature_fingerprint")
     archive = Path(archive)
     required = REQUIRED
     if expected_version is None:
@@ -181,6 +230,8 @@ def verify_candidate(archive, expected_source, extract_to=None, *, expected_vers
     expected = re.fullmatch(r"([0-9a-f]{64})  " + re.escape(archive.name) + r"\n", sidecar)
     if not expected:
         reject("invalid_sidecar")
+    if public_key is not None:
+        verify_release_signature(sidecar, public_key, signature, key_fingerprint)
     with tempfile.TemporaryDirectory(prefix="ccp-verify-") as work:
         staged = Path(work) / "payload"
         staged.mkdir(mode=0o700)
@@ -220,10 +271,15 @@ def main():
     parser.add_argument("--expect-source", required=True, help="40-character SHA from the trusted CI run")
     parser.add_argument("--extract-to", type=Path, help="existing trusted directory; creates a new candidate subdirectory")
     parser.add_argument("--expect-version", help="explicit trusted stable release version; default verifies candidates only")
+    parser.add_argument("--release-public-key", type=Path, help="independently trusted Ed25519 public key PEM")
+    parser.add_argument("--release-signature", type=Path, help="raw detached signature of the exact .sha256 sidecar")
+    parser.add_argument("--release-key-fingerprint", help="independently trusted lowercase SHA256 of DER public key")
     args = parser.parse_args()
     marker = "release_verify" if args.expect_version is not None else "candidate_verify"
     try:
-        revision, arch, migrations = verify_candidate(args.archive, args.expect_source, args.extract_to, expected_version=args.expect_version)
+        revision, arch, migrations = verify_candidate(args.archive, args.expect_source, args.extract_to,
+            expected_version=args.expect_version, public_key=args.release_public_key,
+            signature=args.release_signature, key_fingerprint=args.release_key_fingerprint)
     except InvalidCandidate as error:
         parser.exit(1, f"{marker}=FAIL reason={error}\n")
     except FileExistsError:
@@ -232,9 +288,10 @@ def main():
         parser.exit(1, f"{marker}=FAIL reason=unreadable_or_invalid_input\n")
     extracted = "yes" if args.extract_to is not None else "no"
     version_field = f" version={args.expect_version}" if args.expect_version is not None else ""
+    signature_verified = str(args.release_public_key is not None).lower()
     print(f"{marker}=PASS{version_field} source_sha={revision} os=linux arch={arch} "
           f"binaries=5 numbered_migrations={migrations} extracted={extracted} "
-          "executed=false signature_verified=false production=false")
+          f"executed=false signature_verified={signature_verified} production=false")
 
 
 if __name__ == "__main__":

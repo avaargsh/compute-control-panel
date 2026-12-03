@@ -87,6 +87,31 @@ The five expected binaries are `ccp-demo`, `ccp-console`,
 reported commit with the source and CI run. Do not extract or run untrusted
 archives based only on a checksum delivered alongside them.
 
+## Verify an independently signed preview release
+
+A maintainer-authorized Ed25519 signature may cover the exact release
+archive's adjacent `.sha256` file (including its filename and newline).
+Obtain the trusted public key PEM and its DER SHA256 fingerprint through an
+independent authorized channel, not solely alongside the downloaded archive.
+With OpenSSL supporting Ed25519, supply all three signature arguments as well
+as the trusted release version and source SHA:
+
+```bash
+python3 /trusted/ccp-source/scripts/verify-candidate.py \
+  --expect-version "$RELEASE_VERSION" --expect-source "$REVIEWED_MAIN_SHA" \
+  --release-public-key "$TRUSTED_PUBLIC_KEY" \
+  --release-key-fingerprint "$TRUSTED_KEY_FINGERPRINT" \
+  --release-signature "$DETACHED_SIGNATURE" "$archive"
+```
+
+The verifier checks the key algorithm and pinned fingerprint, signature over
+the captured checksum bytes, and the archive bytes against that same digest,
+before extraction. Omitting all signature flags retains the explicitly
+unsigned mode. Partial signature arguments fail closed. A successful
+`signature_verified=true` proves only verification against the supplied
+trusted key; it does not establish legal clearance, SBOM review, approval,
+or production readiness. CI uses disposable keys, never a release key.
+
 ## Explicit SemVer preview release packaging (maintainer only)
 
 The default package command and verifier continue to accept candidate archives

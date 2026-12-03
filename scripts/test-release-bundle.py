@@ -112,6 +112,35 @@ done
         with self.assertRaises(verify.InvalidCandidate):
             verify.verify_candidate(archive, "b" * 40, expected_version="v0.1.0")
 
+    def test_signed_release_requires_trusted_key_and_exact_sidecar(self):
+        archive = self.release()
+        key, pub, sig = (self.root / name for name in ("key.pem", "pub.pem", "release.sig"))
+        sidecar = archive.with_name(archive.name + ".sha256")
+        subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519", "-out", str(key)], check=True)
+        subprocess.run(["openssl", "pkey", "-in", str(key), "-pubout", "-out", str(pub)], check=True)
+        der = subprocess.check_output(["openssl", "pkey", "-pubin", "-in", str(pub), "-outform", "DER"])
+        fingerprint = hashlib.sha256(der).hexdigest()
+        subprocess.run(["openssl", "pkeyutl", "-sign", "-inkey", str(key), "-rawin",
+                        "-in", str(sidecar), "-out", str(sig)], check=True)
+        kwargs = dict(expected_version="v0.1.0", public_key=pub, signature=sig,
+                      key_fingerprint=fingerprint)
+        self.assertEqual(verify.verify_candidate(archive, self.sha, **kwargs), (self.sha, "amd64", 1))
+        for changed in (dict(key_fingerprint="0" * 64), dict(signature=None), dict(expected_version=None)):
+            with self.subTest(changed=changed), self.assertRaises(verify.InvalidCandidate):
+                verify.verify_candidate(archive, self.sha, **(kwargs | changed))
+        old = sig.read_bytes()
+        sig.write_bytes(bytes([old[0] ^ 1]) + old[1:])
+        with self.assertRaises(verify.InvalidCandidate):
+            verify.verify_candidate(archive, self.sha, **kwargs)
+        sig.write_bytes(old)
+        # A distributor who replaces both archive and checksum still cannot
+        # replace the independently signed sidecar.
+        with archive.open("ab") as stream:
+            stream.write(b"tampered")
+        sidecar.write_text(f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n")
+        with self.assertRaises(verify.InvalidCandidate):
+            verify.verify_candidate(archive, self.sha, **kwargs)
+
     def test_candidate_mode_unchanged(self):
         result = self.package()
         self.assertEqual(result.returncode, 0, result.stderr)
