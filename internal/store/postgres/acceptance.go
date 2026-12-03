@@ -22,6 +22,10 @@ var ErrAcceptanceIncomplete = errors.New("workload acceptance is missing allocat
 // Provider already marked DRAINING. This guard is not a READY certification.
 var ErrProviderDraining = errors.New("Provider is draining or ineligible for new Workload acceptance")
 
+// ErrProviderNotRegistered rejects a new acceptance whose selected Provider
+// has no authoritative registry record.
+var ErrProviderNotRegistered = errors.New("Provider is not registered for Workload acceptance")
+
 type AcceptWorkloadParams struct {
 	Workload         CreateWorkloadParams
 	AllocationID     string
@@ -172,7 +176,7 @@ func (r *Repository) AcceptWorkload(ctx context.Context, p AcceptWorkloadParams)
 	// shared row lock held until the whole acceptance transaction commits.
 	// A previously committed idempotency replay returns above without
 	// needing a new Provider admission decision.
-	if err := checkRegisteredProviderNotDraining(ctx, tx, p.ProviderID); err != nil {
+	if err := requireRegisteredProvider(ctx, tx, p.ProviderID); err != nil {
 		return WorkloadAcceptance{}, false, err
 	}
 
@@ -275,19 +279,17 @@ func (r *Repository) AcceptWorkload(ctx context.Context, p AcceptWorkloadParams)
 	}, true, nil
 }
 
-// checkRegisteredProviderNotDraining only fences already-registered Provider
-// lifecycle transitions. REGISTERED is not an authenticated READY state;
-// legacy internal Workload acceptance for unregistered test Providers remains
-// possible until a separate, strict selector/READY admission gate is deployed.
+// requireRegisteredProvider fences missing registry records and lifecycle
+// transitions. REGISTERED is necessary but not an authenticated READY state.
 // Never use this function as production capacity or GPU availability evidence.
-func checkRegisteredProviderNotDraining(ctx context.Context, tx *sql.Tx, providerID string) error {
+func requireRegisteredProvider(ctx context.Context, tx *sql.Tx, providerID string) error {
 	var state ProviderState
 	err := tx.QueryRowContext(ctx,
 		"SELECT state FROM public.compute_providers WHERE provider_id=$1 FOR SHARE",
 		providerID,
 	).Scan(&state)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil // Legacy internal/test behavior; not production eligibility.
+		return ErrProviderNotRegistered
 	}
 	if err != nil {
 		return fmt.Errorf("read Provider state for Workload admission: %w", err)

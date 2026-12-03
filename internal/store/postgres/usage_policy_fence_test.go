@@ -205,7 +205,7 @@ func TestPersistUsageEvidenceSetRejectsUnprovisionedRevokedAndStalePolicyRevisio
 	if err != nil {
 		t.Fatal(err)
 	}
-	createParams := acceptanceFixture(t, "tenant-e1-fence-"+randomSuffix(t),
+	createParams := registeredAcceptanceFixture(t, baseRepo, ctx, "tenant-e1-fence-"+randomSuffix(t),
 		"workload-key-"+randomSuffix(t), "operation-key-"+randomSuffix(t), "operation-event-"+randomSuffix(t))
 	a, created, err := baseRepo.AcceptWorkload(ctx, createParams)
 	if err != nil || !created {

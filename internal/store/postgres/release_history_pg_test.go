@@ -20,7 +20,7 @@ func TestReadHistoricalReleaseOperations(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	suffix := randomSuffix(t)
-	params := acceptanceFixture(t, "tenant-joined-"+suffix,
+	params := registeredAcceptanceFixture(t, repo, ctx, "tenant-joined-"+suffix,
 		"workload-joined-"+suffix, "create-joined-"+suffix, "event-joined-"+suffix)
 	accepted, created, err := repo.AcceptWorkload(ctx, params)
 	if err != nil || !created {

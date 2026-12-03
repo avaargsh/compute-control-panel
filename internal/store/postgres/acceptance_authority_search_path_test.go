@@ -25,7 +25,7 @@ func TestAcceptWorkloadDoesNotDivertDispatchEventsToTempOutbox(t *testing.T) {
 		ON COMMIT PRESERVE ROWS`); err != nil {
 		t.Fatal(err)
 	}
-	params := acceptanceFixture(t, "tenant-accept-shadow-"+randomSuffix(t),
+	params := registeredAcceptanceFixture(t, repo, ctx, "tenant-accept-shadow-"+randomSuffix(t),
 		"workload-key-"+randomSuffix(t), "operation-key-"+randomSuffix(t),
 		"event-operation-"+randomSuffix(t))
 	_, created, err := repo.AcceptWorkload(ctx, params)
@@ -74,7 +74,7 @@ func TestAcceptWorkloadReplayIgnoresTempOutbox(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	params := acceptanceFixture(t, "tenant-replay-shadow-"+randomSuffix(t),
+	params := registeredAcceptanceFixture(t, repo, ctx, "tenant-replay-shadow-"+randomSuffix(t),
 		"workload-key-"+randomSuffix(t), "operation-key-"+randomSuffix(t),
 		"event-operation-"+randomSuffix(t))
 	first, created, err := repo.AcceptWorkload(ctx, params)
