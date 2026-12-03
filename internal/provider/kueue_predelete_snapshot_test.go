@@ -61,6 +61,7 @@ func TestKueuePreDeleteDRASnapshotStoreConformance(t *testing.T) {
 			suffix := strings.TrimPrefix(create.OperationID, "op-")
 			jobName, jobUID := "job-"+suffix, "job-uid-"+suffix
 			remove := preDeleteDeleteRequest(create, namespace, jobName, jobUID)
+			remove.DesiredGeneration++
 			if err := store.PutCreatePin(namespace, create, jobName, jobUID); err != nil {
 				t.Fatal(err)
 			}
@@ -82,6 +83,7 @@ func TestKueuePreDeleteDRASnapshotStoreConformance(t *testing.T) {
 			got, ok, err := store.GetPreDeleteDRASnapshot(namespace, remove)
 			if err != nil || !ok || got.Digest != stored.Digest ||
 				got.CreateOperationID != create.OperationID || got.DeleteOperationID != remove.OperationID ||
+				got.CreateGeneration != create.DesiredGeneration || got.DeleteGeneration != remove.DesiredGeneration ||
 				got.Job != want.Job || got.KueueWorkload != want.KueueWorkload ||
 				got.Pod != want.Pod || got.Claim != want.Claim ||
 				got.NodeName != want.NodeName || len(got.Devices) != 1 || got.Devices[0] != want.Devices[0] {
@@ -115,7 +117,7 @@ func TestKueuePreDeleteDRASnapshotStoreConformance(t *testing.T) {
 			if _, err := store.PutPreDeleteDRASnapshot(namespace, remove, want); err != nil {
 				t.Fatalf("identical pre-delete snapshot replay after tombstone: %v", err)
 			}
-			anotherDelete := preDeleteDeleteRequest(create, namespace, jobName, jobUID)
+			anotherDelete := remove
 			anotherDelete.OperationID += "-successor"
 			anotherDelete.IdempotencyKey += "-successor"
 			other := preDeleteSnapshotFixture(create, anotherDelete, namespace, jobName, jobUID)

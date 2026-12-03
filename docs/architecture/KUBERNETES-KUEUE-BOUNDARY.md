@@ -149,6 +149,14 @@ then uses the existing inspect-only recovery worker to persist CREATE
 SUCCEEDED plus one typed RESOURCE_PRESENT observation and a reconciliation
 event. It independently checks the durable Workload is ACCEPTED and Allocation
 is PENDING. UID-fenced DELETE and successor checks remain separate.
+A live DELETE target must resolve to the original CREATE pin for its tenant,
+workload, provider, Job name and UID; its CREATE generation and fingerprint
+must still match the Job. A newer DELETE generation is allowed without
+rewriting the Job's CREATE annotations; older generations and unpinned
+targets are rejected. Same-generation replay remains supported for existing
+fixtures and does not qualify as a newer release intent. The DRA admission smoke uses CREATE generation 7
+and DELETE generation 8, including the pre-delete snapshot. TARGET_ABSENT
+still does not establish physical device release or released Allocation state.
 This is a fixture with a fixed queue, trusted bootstrap and separate restricted
 binding login; it is not a production dispatcher, Guard Permit, application
 execution or physical GPU proof, and no readiness or release state is promoted.

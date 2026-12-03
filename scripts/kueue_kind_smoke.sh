@@ -1380,6 +1380,7 @@ export CCP_KUEUE_RELEASE_SEED="$dir/m2-release-seed.json"
 jq -e --arg sha "$CCP_SMOKE_SOURCE_COMMIT" '
   .ccp_commit == $sha and .ccp_commit_source == "CI_CHECKOUT_UNATTESTED" and
   .pre_delete_queue_history_persisted == true and
+  .create_generation == 7 and .delete_generation == 8 and
   (.pre_delete_snapshot_digest | test("^sha256:[0-9a-f]{64}$"))' \
   "$dir/m1-single-workload-dra.json" >/dev/null
 jq -e '.release_seed' "$dir/m1-single-workload-dra.json" > "$CCP_KUEUE_RELEASE_SEED"
@@ -1433,6 +1434,7 @@ single_workload_release_report() {
     .ccp_commit_source == "CI_CHECKOUT_UNATTESTED" and
     .pre_delete_queue_history_reloaded == true and
     $prior[0].pre_delete_queue_history_persisted == true and
+    .operation_generation == $prior[0].delete_generation and
     .device.driver == $prior[0].device.driver and .device.pool == $prior[0].device.pool and .device.device == $prior[0].device.device and
     .case_id == "M2-SINGLE-WORKLOAD-RELEASE" and .release_status == "UNKNOWN" and
     .job_uid == $job and .pod_owner_job_uid == $job and .pod_uid == $pod and .resourceclaim_uid == $claim and
