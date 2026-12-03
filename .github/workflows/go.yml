@@ -492,7 +492,7 @@ jobs:
           grep -F -- 'host_observer_login=PASS postgres=real login=distinct reconnect=verified replay=verified latest=verified foreign=denied revoked=denied drain=denied raw_access=denied production=false' host-observer-login.log
           grep -F -- 'host_observer_expiry=PASS clock=postgres session=stale successor=unknown grant=denied binding=exact production=false' host-observer-login.log
           if grep -F -- '--- SKIP:' host-observer-login.log; then exit 1; fi
-      - name: Require Provider Drain HTTP admission fence (no skip)
+      - name: Require Workload registration and Provider Drain HTTP admission fence (no skip)
         shell: bash
         env:
           DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
@@ -502,7 +502,7 @@ jobs:
           go test -race -count=1 -v -run '^(TestCreateWorkloadMapsProviderDrainRace|TestProviderDrainWorkloadRestrictedPostgres)$' ./internal/httpapi | tee provider-drain-http-pg.log
           grep -F -- '--- PASS: TestCreateWorkloadMapsProviderDrainRace' provider-drain-http-pg.log
           grep -F -- '--- PASS: TestProviderDrainWorkloadRestrictedPostgres' provider-drain-http-pg.log
-          grep -F -- 'provider_drain_http=PASS mtls=1.3 postgres=real logins=separate stale_selection=503 new_acceptance=denied replay=stable writes=1/1/1/2 audit=2 workload_policy=fixture physical_gpu=false' provider-drain-http-pg.log
+          grep -F -- 'provider_drain_http=PASS mtls=1.3 postgres=real logins=separate unregistered=503 retry_registered=202 stale_selection=503 new_acceptance=denied replay=stable writes=1/1/1/2 audit=2 workload_policy=fixture physical_gpu=false' provider-drain-http-pg.log
           if grep -F -- '--- SKIP:' provider-drain-http-pg.log; then exit 1; fi
           printf 'verified_provider_drain_http_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
       - name: Require real PostgreSQL release Generation/UID fence test (no skip)

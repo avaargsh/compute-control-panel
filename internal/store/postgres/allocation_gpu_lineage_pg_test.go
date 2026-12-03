@@ -23,7 +23,7 @@ func TestReadAllocationGPUCreateLineagePostgres(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	p := acceptanceFixture(t, "tenant-gpu-"+randomSuffix(t), "wk-"+randomSuffix(t), "op-"+randomSuffix(t), "event-"+randomSuffix(t))
+	p := registeredAcceptanceFixture(t, repo, ctx, "tenant-gpu-"+randomSuffix(t), "wk-"+randomSuffix(t), "op-"+randomSuffix(t), "event-"+randomSuffix(t))
 	a, created, err := repo.AcceptWorkload(ctx, p)
 	if err != nil || !created {
 		t.Fatalf("acceptance created=%t err=%v", created, err)

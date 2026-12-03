@@ -31,7 +31,7 @@ type providerDrainRaceSelector struct {
 }
 
 func (s *providerDrainRaceSelector) SelectProvider(ctx context.Context, _ WorkloadPrincipal, _ WorkloadCreateRequest) (WorkloadProviderSelection, error) {
-	if s.calls.Add(1) == 2 {
+	if s.calls.Add(1) == 3 {
 		close(s.selected)
 		select {
 		case <-s.resume:
@@ -197,6 +197,13 @@ func TestProviderDrainWorkloadRestrictedPostgres(t *testing.T) {
 	registration := fmt.Sprintf(`{"provider_id":%q,"cluster_scope":"fixture-cluster","adapter_source":"kubernetes","adapter_version":"v1","capability_digest":"sha256:%s"}`, providerID, strings.Repeat("a", 64))
 	path := providerManagementCollection + "/" + providerID
 	drain := `{"expected_version":1,"reason_code":"MAINTENANCE"}`
+	// The same selection is not eligible before authoritative registration.
+	// Reuse its key after registration to prove the rejected attempt is atomic.
+	unregistered := want(call(createServer.URL, createClient, http.MethodPost, "/api/v1/workloads", validCreateBody(), "first"), 503)
+	var unknown workloadAPIError
+	if err := json.Unmarshal(unregistered, &unknown); err != nil || unknown.Code != "NO_ELIGIBLE_PROVIDER" || strings.Contains(string(unregistered), providerID) {
+		t.Fatalf("unsafe unregistered Provider response: %s", unregistered)
+	}
 	want(call(manageServer.URL, manageClient, http.MethodPost, providerManagementCollection, registration, ""), 201)
 	want(call(deniedServer.URL, deniedClient, http.MethodPost, path+"/drain", drain, ""), 403)
 	first := want(call(createServer.URL, createClient, http.MethodPost, "/api/v1/workloads", validCreateBody(), "first"), 202)
@@ -230,7 +237,7 @@ func TestProviderDrainWorkloadRestrictedPostgres(t *testing.T) {
 	// exact replay bypasses selection and retains the original identities.
 	want(call(createServer.URL, createClient, http.MethodPost, "/api/v1/workloads", validCreateBody(), "later"), 503)
 	replayed := want(call(createServer.URL, createClient, http.MethodPost, "/api/v1/workloads", validCreateBody(), "first"), 202)
-	if string(replayed) != string(first) || selector.calls.Load() != 3 {
+	if string(replayed) != string(first) || selector.calls.Load() != 4 {
 		t.Fatal("exact Workload replay changed its response or invoked selection")
 	}
 	want(call(createServer.URL, createClient, http.MethodPost, "/api/v1/workloads", strings.Replace(validCreateBody(), "run-001", "run-other", 1), "first"), 409)
@@ -252,5 +259,5 @@ func TestProviderDrainWorkloadRestrictedPostgres(t *testing.T) {
 	if err := admin.QueryRowContext(ctx, `SELECT count(*),count(*) FILTER (WHERE actor_db_role=$2 AND ((version=1 AND state='REGISTERED' AND previous_state IS NULL) OR (version=2 AND state='DRAINING' AND previous_state='REGISTERED' AND reason_code='MAINTENANCE'))) FROM public.compute_provider_lifecycle_audit WHERE provider_id=$1`, providerID, managerRole).Scan(&auditCount, &exactEvents); err != nil || auditCount != 2 || exactEvents != 2 {
 		t.Fatalf("unexpected durable Provider audit %d/%d err=%v", auditCount, exactEvents, err)
 	}
-	t.Log("provider_drain_http=PASS mtls=1.3 postgres=real logins=separate stale_selection=503 new_acceptance=denied replay=stable writes=1/1/1/2 audit=2 workload_policy=fixture physical_gpu=false")
+	t.Log("provider_drain_http=PASS mtls=1.3 postgres=real logins=separate unregistered=503 retry_registered=202 stale_selection=503 new_acceptance=denied replay=stable writes=1/1/1/2 audit=2 workload_policy=fixture physical_gpu=false")
 }
