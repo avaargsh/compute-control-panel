@@ -22,6 +22,8 @@ on:
       - 'scripts/test-release-identity.sh'
       - 'scripts/test-release-bundle.py'
       - 'scripts/collect-release-licenses.py'
+      - 'scripts/collect-candidate-sbom.py'
+      - 'scripts/test-collect-candidate-sbom.py'
       - 'scripts/test-release-license.py'
       - 'LICENSE'
       - 'NOTICE'
@@ -56,6 +58,8 @@ on:
       - 'scripts/test-release-identity.sh'
       - 'scripts/test-release-bundle.py'
       - 'scripts/collect-release-licenses.py'
+      - 'scripts/collect-candidate-sbom.py'
+      - 'scripts/test-collect-candidate-sbom.py'
       - 'scripts/test-release-license.py'
       - 'LICENSE'
       - 'NOTICE'
@@ -221,6 +225,7 @@ jobs:
           python3 scripts/test_verify_candidate.py
           python3 scripts/test-release-license.py
           python3 scripts/test-release-bundle.py
+          python3 scripts/test-collect-candidate-sbom.py
           printf 'release_contract_tests=PASS source_sha=%s\n' "$EXPECTED_SOURCE_SHA"
       - name: Rehearse real Go release packaging in isolated local Git fixture (not for distribution)
         shell: bash

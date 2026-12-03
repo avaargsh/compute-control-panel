@@ -206,7 +206,8 @@ def verify_release_signature(sidecar, public_key, signature, fingerprint):
 
 
 def verify_candidate(archive, expected_source, extract_to=None, *, expected_version=None,
-                     public_key=None, signature=None, key_fingerprint=None):
+                     public_key=None, signature=None, key_fingerprint=None,
+                     expected_archive_sha256=None):
     signed = (public_key, signature, key_fingerprint)
     if any(value is not None for value in signed):
         if expected_version is None or any(value is None for value in signed):
@@ -230,6 +231,9 @@ def verify_candidate(archive, expected_source, extract_to=None, *, expected_vers
     expected = re.fullmatch(r"([0-9a-f]{64})  " + re.escape(archive.name) + r"\n", sidecar)
     if not expected:
         reject("invalid_sidecar")
+    if expected_archive_sha256 is not None and (not re.fullmatch(r"[0-9a-f]{64}", expected_archive_sha256)
+            or expected[1] != expected_archive_sha256):
+        reject("archive_trusted_digest_mismatch")
     if public_key is not None:
         verify_release_signature(sidecar, public_key, signature, key_fingerprint)
     with tempfile.TemporaryDirectory(prefix="ccp-verify-") as work:

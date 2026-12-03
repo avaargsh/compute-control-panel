@@ -146,6 +146,15 @@ class CandidateTest(unittest.TestCase):
                              b"fixture, not a secret\n", tarfile.REGTYPE, "")])
         self.denied("unexpected_file")
 
+    def test_independent_archive_digest_must_match_before_extraction(self):
+        self.prepare()
+        digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        with self.assertRaisesRegex(verify.InvalidCandidate, "archive_trusted_digest_mismatch"):
+            verify.verify_candidate(self.archive, REVISION, self.out, expected_archive_sha256="0" * 64)
+        self.assertEqual(list(self.out.iterdir()), [])
+        self.assertEqual(verify.verify_candidate(self.archive, REVISION,
+                         expected_archive_sha256=digest), (REVISION, "amd64", 1))
+
     def test_extra_payload(self):
         self.prepare(extra=[(ROOT + "/secret.txt", b"fake", tarfile.REGTYPE, "")])
         self.denied("unexpected_file")

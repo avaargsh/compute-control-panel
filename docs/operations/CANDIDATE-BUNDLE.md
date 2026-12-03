@@ -87,6 +87,20 @@ The five expected binaries are `ccp-demo`, `ccp-console`,
 reported commit with the source and CI run. Do not extract or run untrusted
 archives based only on a checksum delivered alongside them.
 
+## Candidate linked-Go SBOM evidence
+
+The existing candidate vulnerability gate also generates `candidate.cdx.json`
+(CycloneDX 1.6) from the installation-validated artifact ID and independently
+supplied archive SHA256. The collector re-verifies the archive into a private
+directory, reads actual linked module metadata from each of the five Go
+executables, verifies source/platform identity and module checksums against
+the trusted checkout's go.sum, and records binary hashes. The retained
+security report includes the SBOM, its SHA256 and source/artifact binding.
+The graph lists linked modules per binary, not the direct module dependency
+graph; composition is explicitly incomplete. It does not inventory container
+OS packages, native probe runtime dependencies or prove legal clearance,
+signed release provenance, production readiness or formal schema validation.
+
 ## Verify an independently signed preview release
 
 A maintainer-authorized Ed25519 signature may cover the exact release
