@@ -73,7 +73,9 @@ async function main() {
         return endpoint.protocol === "ws:" && endpoint.hostname === "127.0.0.1" &&
           Number(endpoint.port) === port && endpoint.pathname.startsWith("/devtools/page/");
       } catch { return false; }
-    }, "DevTools endpoint", 25000);
+    // kind shares runner CPU and memory with the control-plane container.
+    // Give startup (not user-flow assertions) a bounded longer budget.
+    }, "DevTools endpoint", realKindMode ? 60000 : 25000);
     ready = true;
     ws = new WebSocket(tab.webSocketDebuggerUrl);
     await Promise.race([once(ws, "open"), sleep(5000).then(() => { throw Error("DevTools connect timeout"); })]);
