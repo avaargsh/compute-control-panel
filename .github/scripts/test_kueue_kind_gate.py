@@ -59,7 +59,10 @@ class WorkflowTriggerTest(unittest.TestCase):
 
     def test_same_head_kind_runs_are_serialized_and_superseded(self):
         source = WORKFLOW.read_text(encoding="utf-8")
-        self.assertIn("group: kueue-kind-", source)
+        group = next(line for line in source.splitlines() if "group: kueue-kind-" in line)
+        self.assertIn("github.event.action", group)
+        self.assertIn("github.event.changes.base.ref", group)
+        self.assertNotIn("head.sha", group)
         self.assertIn("cancel-in-progress: true", source)
 
     def test_metadata_only_edit_does_not_require_kind(self):
@@ -69,7 +72,7 @@ class WorkflowTriggerTest(unittest.TestCase):
 
     def test_base_ref_edit_still_requires_kind(self):
         with patch.object(kueue_kind_gate, "git", side_effect=[
-            HEAD.encode(), BASE.encode(), b"internal/provider/kueue_adapter.go\\0"
+            HEAD.encode(), BASE.encode(), b"internal/provider/kueue_adapter.go\0"
         ]):
             self.assertEqual(kueue_kind_gate.scope("pull_request", BASE, HEAD, "edited", True), "required")
 

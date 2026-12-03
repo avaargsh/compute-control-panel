@@ -39,7 +39,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: kueue-kind-${{ github.event.pull_request.number || 'push' }}-${{ github.event.pull_request.head.sha || github.sha }}
+  group: kueue-kind-${{ github.event.pull_request.number || github.ref }}-${{ github.event.action || github.event_name }}-${{ github.event.changes.base.ref || 'no-base-change' }}
   cancel-in-progress: true
 
 permissions:
