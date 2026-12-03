@@ -120,12 +120,29 @@ func newIngressDualCRLFixture(t *testing.T, ctx context.Context, authority *host
 			"SELECT payload FROM ccp_host_crl.checkpoint",
 			"SET ROLE ccp_host_crl_publisher",
 			"SET ROLE ccp_host_crl_owner",
-			"SELECT ccp_host_crl.compare_and_swap(1::bigint,NULL::bytea,2::bigint,NULL::bytea,NULL::bytea)",
 		} {
 			_, err := readerDB.ExecContext(ctx, stmt)
 			var state interface{ SQLState() string }
 			if !errors.As(err, &state) || state.SQLState() != "42501" {
 				t.Fatalf("CRL reader privilege boundary: %q: %v", stmt, err)
+			}
+		}
+		// Inspect effective EXECUTE privileges without invoking a write function.
+		// Constant NULL arguments to STRICT functions are not an ACL probe.
+		// The separate PostgreSQL authority contract retains its direct denial test.
+		for _, login := range []struct {
+			db        *sql.DB
+			publisher bool
+		}{
+			{readerDB, false},
+			{publisherDB, true},
+		} {
+			var canRead, canPublish bool
+			if err := login.db.QueryRowContext(ctx, `SELECT
+				pg_catalog.has_function_privilege(current_user, 'ccp_host_crl.load_checkpoint()', 'EXECUTE'),
+				pg_catalog.has_function_privilege(current_user, 'ccp_host_crl.compare_and_swap(bigint,bytea,bigint,bytea,bytea)', 'EXECUTE')`).
+				Scan(&canRead, &canPublish); err != nil || !canRead || canPublish != login.publisher {
+				t.Fatalf("unexpected effective CRL function ACL: read=%t publish=%t expectedPublish=%t err=%v", canRead, canPublish, login.publisher, err)
 			}
 		}
 		publisher, err := postgres.NewHostCRLAuthority(publisherDB)
