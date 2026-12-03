@@ -83,6 +83,8 @@ jobs:
           done < <(gofmt -l .)
       - name: Test cross-branch migration compatibility policy
         run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
+      - name: Test offline release-license collector (real Go fixture)
+        run: python3 scripts/test-collect-release-licenses.py
       - name: Verify module checksums
         run: go mod verify
       - name: Provision dedicated database roles in disposable CI database
