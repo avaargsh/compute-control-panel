@@ -35,7 +35,53 @@ The certificate is intended **only for disposable localhost testing**. It does n
 
 ## 2. Supply a least-privilege Kubernetes reader
 
-An administrator should provision a dedicated ServiceAccount and **list-only** Node RBAC on the disposable cluster, then securely provide its CA, API origin, and token. An example RBAC manifest to review and apply in a non-production cluster:
+An administrator should provision a dedicated ServiceAccount and **list-only** Node RBAC on the disposable cluster, then securely provide its CA, API origin, and token.
+
+### Helm-managed reader (verified candidate bundle)
+
+From the candidate source or verified extracted bundle root, use the
+[reader chart](../../charts/ccp-console-reader/README.md). Confirm that the
+selected Kubernetes context is the authorized disposable cluster before
+running the following. The chart installs only the reader identity and
+Node-list RBAC, not the local HTTPS Console.
+
+```bash
+kubectl config current-context
+helm lint charts/ccp-console-reader
+helm upgrade --install ccp-reader charts/ccp-console-reader \
+  --namespace ccp-preview --create-namespace --atomic --wait
+kubectl auth can-i list nodes \
+  --as=system:serviceaccount:ccp-preview:ccp-reader-reader
+kubectl auth can-i list secrets --all-namespaces \
+  --as=system:serviceaccount:ccp-preview:ccp-reader-reader
+```
+
+Proceed only if the first permission check returns `yes` and the
+second returns `no`. Independently check other administrator-created
+bindings. Using the private workspace from section 1, the administrator
+can issue a time-bounded token directly into a file rather than the terminal:
+
+```bash
+umask 077
+kubectl -n ccp-preview create token ccp-reader-reader --duration=1h > "$work/node-reader.token" &&
+chmod 0600 "$work/node-reader.token" &&
+test -s "$work/node-reader.token"
+```
+
+Stop if any command failed. Use this file as `KUBE_TOKEN_FILE` in section 3, with the
+administrator-verified API origin and CA. For rotation, write a new
+token to a private temporary file in the same directory and replace the
+reader file atomically only after successful issuance; the Console rereads
+it without restarting. For upgrade or uninstall, follow the chart guide
+using the same release and namespace. Stop the Console and remove private
+local credentials when done; uninstall removes only chart-owned grants,
+not unrelated administrator grants.
+
+### Alternative: manually managed reader
+
+If not using Helm, review and apply this example RBAC manifest in a
+non-production cluster instead (do not install both readers for the same
+preview):
 
 ```yaml
 apiVersion: v1
