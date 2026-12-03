@@ -77,7 +77,7 @@ jobs:
         run: |
           set -euo pipefail
           go test -race -count=1 -v -run '^TestHostRevocation(Checkpoint|SignedAnchor|AnchorSigner)' ./internal/hostidentity | tee host-revocation-checkpoint.log
-          for test in TestHostRevocationCheckpointRejectsRestartRollback TestHostRevocationCheckpointCASPublication TestHostRevocationCheckpointCASRejectsUnsafeOrUnconfirmed TestHostRevocationCheckpointCASConcurrentPublishersHaveOneWinner TestHostRevocationCheckpointCanonicalIssuerOrder TestHostRevocationCheckpointPinnedLoad TestHostRevocationSignedAnchorChallenge TestHostRevocationAnchorSignerReadsCommittedScope; do
+          for test in TestHostRevocationCheckpointRejectsRestartRollback TestHostRevocationCheckpointCASPublication TestHostRevocationCheckpointCASRejectsUnsafeOrUnconfirmed TestHostRevocationCheckpointCASConcurrentPublishersHaveOneWinner TestHostRevocationCheckpointCanonicalIssuerOrder TestHostRevocationCheckpointPinnedLoad TestHostRevocationSignedAnchorChallenge TestHostRevocationAnchorSignerReadsCommittedScope TestHostRevocationCheckpointReconcile; do
             grep -F -- "--- PASS: $test " host-revocation-checkpoint.log
           done
           if grep -F -- '--- SKIP:' host-revocation-checkpoint.log; then exit 1; fi
@@ -475,6 +475,7 @@ jobs:
           grep -F -- 'host_crl_postgres_cas=PASS postgres=real login=distinct missing=denied raw_access=denied concurrent=single_winner reconnect=verified rollback=verified digest=denied stale=denied production=false' host-crl-postgres.log
           grep -F -- 'host_crl_reader_anchor=PASS postgres=real login=distinct cas=denied raw_access=denied pinned=verified stale_anchor=denied restored_payload=denied production=false' host-crl-postgres.log
           grep -F -- 'host_crl_independent_anchor=PASS postgres=real clusters=2 signer=committed rollback=denied mismatch=denied catchup=verified reconnect=verified production=false' host-crl-postgres.log
+          grep -F -- 'host_crl_reconcile=PASS postgres=real clusters=2 authority_first=verified stale_primary=denied recovery=verified replay=noop production=false' host-crl-postgres.log
           if grep -F -- '--- SKIP:' host-crl-postgres.log; then exit 1; fi
       - name: Require actual HostObserver LOGIN on disposable PostgreSQL (no skip)
         env:
