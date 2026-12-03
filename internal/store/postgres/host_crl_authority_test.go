@@ -50,6 +50,9 @@ func TestHostCRLAuthorityPostgresCAS(t *testing.T) {
 	if _, err := tx.ExecContext(ctx, "ALTER ROLE ccp_host_crl_publisher LOGIN PASSWORD '"+password+"'"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := tx.ExecContext(ctx, "ALTER ROLE ccp_host_crl_reader LOGIN PASSWORD '"+password+"'"); err != nil {
+		t.Fatal(err)
+	}
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
@@ -58,6 +61,7 @@ func TestHostCRLAuthorityPostgresCAS(t *testing.T) {
 		defer stop()
 		for _, stmt := range []string{
 			"DROP SCHEMA ccp_host_crl CASCADE",
+			"DROP ROLE ccp_host_crl_reader",
 			"DROP ROLE ccp_host_crl_publisher",
 			"DROP ROLE ccp_host_crl_owner",
 		} {
@@ -234,5 +238,49 @@ func TestHostCRLAuthorityPostgresCAS(t *testing.T) {
 	if confirmed, err := a2.CompareAndSwap(cancelled, next.Anchor, next); err == nil || confirmed {
 		t.Fatal("cancelled transaction returned success")
 	}
+	// Runtime readers have their own LOGIN, and receive no CAS authority.
+	parsed.User = url.UserPassword("ccp_host_crl_reader", password)
+	readerDB, err := sql.Open("pgx", parsed.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer readerDB.Close()
+	var login, effective string
+	if err := readerDB.QueryRowContext(ctx, "SELECT session_user,current_user").Scan(&login, &effective); err != nil || login != "ccp_host_crl_reader" || effective != login {
+		t.Fatalf("reader login not independent: %v", err)
+	}
+	reader, err := NewHostCRLReader(readerDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		"SELECT payload FROM ccp_host_crl.checkpoint",
+		"UPDATE ccp_host_crl.checkpoint SET revision=99",
+		"SET ROLE ccp_host_crl_publisher",
+		"SET ROLE ccp_host_crl_owner",
+	} {
+		if _, err := readerDB.ExecContext(ctx, stmt); hostSessionSQLState(err) != "42501" {
+			t.Fatalf("reader unexpectedly permitted %q: %v", stmt, err)
+		}
+	}
+	if err := readerDB.QueryRowContext(ctx, "SELECT ccp_host_crl.compare_and_swap($1,$2,$3,$4,$5)", winner.Revision, winner.Digest[:], next.Anchor.Revision, next.Anchor.Digest[:], nextPayload).Scan(&applied); hostSessionSQLState(err) != "42501" {
+		t.Fatalf("reader unexpectedly allowed CAS: %v", err)
+	}
+	store, err := hostidentity.LoadHostRevocationCheckpointStore(ctx, reader, next.Anchor, issuers, now)
+	if err != nil || store == nil || store.ValidateCurrent(now) != nil {
+		t.Fatalf("trusted latest anchor rejected: %v", err)
+	}
+	if store, err := hostidentity.LoadHostRevocationCheckpointStore(ctx, reader, winner, issuers, now); err == nil || store != nil {
+		t.Fatal("stale independently pinned anchor accepted")
+	}
+	// Simulate an administrator restoring the earlier valid, signed payload
+	// while the independently trusted expected anchor remains at revision 3.
+	if _, err := conn.ExecContext(ctx, "UPDATE ccp_host_crl.checkpoint SET revision=$1,digest=$2,payload=$3 WHERE id=1", initial.Anchor.Revision, initial.Anchor.Digest[:], payload); err != nil {
+		t.Fatal(err)
+	}
+	if store, err := hostidentity.LoadHostRevocationCheckpointStore(ctx, reader, next.Anchor, issuers, now); err == nil || store != nil {
+		t.Fatal("restored older signed checkpoint accepted against trusted latest anchor")
+	}
+	t.Log("host_crl_reader_anchor=PASS postgres=real login=distinct cas=denied raw_access=denied pinned=verified stale_anchor=denied restored_payload=denied production=false")
 	t.Log("host_crl_postgres_cas=PASS postgres=real login=distinct missing=denied raw_access=denied concurrent=single_winner reconnect=verified rollback=verified digest=denied stale=denied production=false")
 }

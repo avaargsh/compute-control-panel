@@ -193,3 +193,49 @@ func TestHostRevocationCheckpointCanonicalIssuerOrder(t *testing.T) {
 		t.Fatal("trailing bytes accepted as canonical DER")
 	}
 }
+
+func TestHostRevocationCheckpointPinnedLoad(t *testing.T) {
+	f := newHostCredentialRevocationFixture(t)
+	issuers := []*x509.Certificate{f.issuer}
+	ctx := context.Background()
+	raw := f.crlNumber(t, f.issuer, f.key, 2, f.now.Add(-time.Minute), f.now.Add(time.Hour), 42)
+	first, err := BuildHostRevocationCheckpoint(2, [][]byte{raw}, issuers, f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &checkpointAuthorityFixture{value: first}
+	store, err := LoadHostRevocationCheckpointStore(ctx, a, first.Anchor, issuers, f.now)
+	if err != nil || store == nil {
+		t.Fatalf("valid pinned checkpoint rejected: %v", err)
+	}
+	if _, err := store.VerifyHostCredential([][]byte{f.leafDER}, f.roots, "ccp.example", f.now); err == nil {
+		t.Fatal("pinned load restored a revoked certificate")
+	}
+	wrong := first.Anchor
+	wrong.Digest[0] ^= 1
+	older := first.Anchor
+	older.Revision--
+	for _, tc := range []struct {
+		name   string
+		anchor HostRevocationCheckpointAnchor
+		now    time.Time
+	}{
+		{"missing", HostRevocationCheckpointAnchor{}, f.now},
+		{"wrong-digest", wrong, f.now},
+		{"stale-revision", older, f.now},
+		{"expired", first.Anchor, f.now.Add(time.Hour)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if store, err := LoadHostRevocationCheckpointStore(ctx, a, tc.anchor, issuers, tc.now); err == nil || store != nil {
+				t.Fatal("unsafe pinned load accepted")
+			}
+		})
+	}
+	a.value.DER = [][]byte{f.crlNumber(t, f.issuer, f.key, 3, f.now.Add(-time.Minute), f.now.Add(time.Hour), 42)}
+	if store, err := LoadHostRevocationCheckpointStore(ctx, a, first.Anchor, issuers, f.now); err == nil || store != nil {
+		t.Fatal("changed DER with retained anchor accepted")
+	}
+	if a.writes != 0 {
+		t.Fatal("read-only load mutated authority")
+	}
+}
