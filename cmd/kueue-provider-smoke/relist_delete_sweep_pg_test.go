@@ -328,5 +328,90 @@ func TestAcceptedDeleteSweepPostgres(t *testing.T) {
 	if err := db.QueryRowContext(ctx, "SELECT delivery_state FROM public.compute_outbox_events WHERE event_id=$1", unpublished.eventID).Scan(&delivery); err != nil || delivery != "PENDING" {
 		t.Fatalf("sweep forged publisher ACK: %q %v", delivery, err)
 	}
+	// The periodic runner must survive a real query deadline, advance past
+	// the corrupt event, and revisit a recovered PENDING operation only
+	// after the cursor wraps. Let the previously active lease expire and
+	// provide authoritative no-effect evidence. No broker replay is used.
+	if err := fake.DeclareNotAppliedFinal(active.req); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE public.compute_operations SET lease_expires_at=clock_timestamp()-interval '1 second'
+		WHERE tenant_id=$1 AND compute_operation_id=$2`, tenant, active.o.ID); err != nil {
+		t.Fatal(err)
+	}
+	cfg := recovery.DeleteSweepConfig{
+		TenantID: tenant, Owner: "periodic-sweep", LeaseTTL: time.Minute,
+		PageTimeout: time.Second, Interval: 10 * time.Millisecond, PageSize: 1,
+	}
+	for _, bad := range []recovery.DeleteSweepConfig{
+		{}, {TenantID: tenant, Owner: cfg.Owner, LeaseTTL: cfg.LeaseTTL, PageTimeout: 2 * time.Minute, Interval: cfg.Interval, PageSize: 1},
+		{TenantID: tenant, Owner: cfg.Owner, LeaseTTL: cfg.LeaseTTL, PageTimeout: cfg.PageTimeout, Interval: 0, PageSize: 1},
+		{TenantID: tenant, Owner: cfg.Owner, LeaseTTL: cfg.LeaseTTL, PageTimeout: cfg.PageTimeout, Interval: cfg.Interval, PageSize: 101},
+	} {
+		if err := d.RunSweep(ctx, bad, func([]recovery.DeleteWakeupResult, error) { t.Fatal("invalid runner called report") }); !errors.Is(err, recovery.ErrInvalidConfiguration) {
+			t.Fatalf("invalid sweep config: %v", err)
+		}
+	}
+	if err := d.RunSweep(ctx, cfg, nil); !errors.Is(err, recovery.ErrInvalidConfiguration) {
+		t.Fatalf("missing reporter: %v", err)
+	}
+	lock, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback()
+	if _, err := lock.ExecContext(ctx, "LOCK TABLE public.compute_outbox_events IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	sweepCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	reports := 0
+	var lastReport time.Time
+	err = d.RunSweep(sweepCtx, cfg, func(rows []recovery.DeleteWakeupResult, err error) {
+		if !lastReport.IsZero() && time.Since(lastReport) < cfg.Interval {
+			t.Fatal("periodic scan skipped its post-page delay")
+		}
+		lastReport = time.Now()
+		reports++
+		switch reports {
+		case 1:
+			if !errors.Is(err, context.DeadlineExceeded) || len(rows) != 0 {
+				t.Fatalf("locked database did not produce a bounded query deadline: %v/%d", err, len(rows))
+			}
+			if err := lock.Rollback(); err != nil {
+				t.Fatal(err)
+			}
+		case 2, 5, 8:
+			if err != nil || len(rows) != 1 || rows[0].EventID != corrupt.eventID || !errors.Is(rows[0].Err, postgres.ErrAcceptanceIncomplete) {
+				t.Fatalf("report %d: corrupt candidate was not isolated: %+v/%v", reports, rows, err)
+			}
+		case 3, 6, 9:
+			if err != nil || len(rows) != 1 {
+				t.Fatalf("report %d: active candidate not found: %+v/%v", reports, rows, err)
+			}
+			want := map[int]operation.Status{3: operation.Pending, 6: operation.Unknown, 9: operation.Succeeded}[reports]
+			check(rows[0], active, want)
+			if reports == 3 && (adapter.applies[active.o.ID] != 0 || rows[0].Operation.FenceToken <= activeLease.FenceToken) {
+				t.Fatal("expired LEASED operation dispatched instead of inspecting with a new fence")
+			}
+			if reports == 9 {
+				stop()
+			}
+		case 4, 7:
+			if err != nil || len(rows) != 0 {
+				t.Fatalf("report %d: cursor did not reach the end: %+v/%v", reports, rows, err)
+			}
+		default:
+			t.Fatal("runner ignored cancellation")
+		}
+	})
+	if !errors.Is(err, context.Canceled) || reports != 9 || adapter.applies[active.o.ID] != 1 || adapter.inspections[active.o.ID] != 2 {
+		t.Fatalf("periodic runner did not stop safely: %v reports=%d Apply=%d Inspect=%d", err, reports, adapter.applies[active.o.ID], adapter.inspections[active.o.ID])
+	}
+	details, err := repo.GetWorkloadDetails(ctx, tenant, active.o.WorkloadID)
+	if err != nil || details.Workload.ObservedPhase != "RELEASING" || len(details.Allocations) != 1 || details.Allocations[0].Phase != "RELEASING" {
+		t.Fatalf("periodic sweep falsely committed resource release: %v", err)
+	}
+	t.Log("accepted_delete_runner_pg=PASS postgres=real query_deadline=bounded retry=delayed cursor=rotated corrupt=isolated expired=inspect_first no_effect=retry cancellation=stopped release=RELEASING physical_gpu=false")
 	t.Log("accepted_delete_sweep_pg=PASS postgres=real publication=ACKED fixture_broker=true pending_published=processed unpublished=processed expired=inspect_only active=excluded corrupt=isolated pagination=bounded no_effect=retry tenant=isolated release=RELEASING physical_gpu=false")
 }

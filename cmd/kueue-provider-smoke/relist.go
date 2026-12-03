@@ -110,6 +110,7 @@ type relistReport struct {
 	TombstoneDurable             bool   `json:"tombstone_durable"`
 	Acknowledged                 bool   `json:"acknowledged"`
 	AbsenceObserved              bool   `json:"absence_observed"`
+	SweepRecovered               bool   `json:"sweep_recovered"`
 	Allocated                    bool   `json:"allocated"`
 	Active                       bool   `json:"active"`
 	Ready                        bool   `json:"ready"`
@@ -791,9 +792,33 @@ func relistRecoverDelete(getenv func(string) string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	next, err := dispatcher.ReconcileEvent(ctx, remove.TenantID, "operation-"+remove.OperationID, "relist-delete-recovery", time.Minute)
-	if err != nil {
-		return fmt.Errorf("inspect-only delete recovery: %w", err)
+	// A fresh process has no broker delivery to replay. Recover the committed
+	// acceptance by scanning the journal; the adapter cannot Apply.
+	sweepCtx, stopSweep := context.WithCancel(ctx)
+	defer stopSweep()
+	var next operation.Operation
+	var sweepErr error
+	err = dispatcher.RunSweep(sweepCtx, recovery.DeleteSweepConfig{
+		TenantID: remove.TenantID, Owner: "relist-delete-recovery",
+		LeaseTTL: time.Minute, PageTimeout: 30 * time.Second,
+		Interval: time.Second, PageSize: 100,
+	}, func(results []recovery.DeleteWakeupResult, err error) {
+		defer stopSweep()
+		if err != nil {
+			sweepErr = err
+			return
+		}
+		if len(results) != 1 || results[0].EventID != "operation-"+remove.OperationID {
+			sweepErr = errors.New("disposable DELETE recovery did not find the expected committed event")
+			return
+		}
+		next, sweepErr = results[0].Operation, results[0].Err
+	})
+	if sweepErr != nil {
+		return fmt.Errorf("inspect-only delete sweep: %w", sweepErr)
+	}
+	if !errors.Is(err, context.Canceled) || next.ID != remove.OperationID {
+		return fmt.Errorf("delete sweep did not stop after recovering its operation: %v", err)
 	}
 	tomb, ok, err := store.GetDeleteTombstone(smokeNamespace, remove)
 	if err != nil || !ok || !tomb.Acknowledged || tomb.UID != pin.UID {
@@ -827,7 +852,7 @@ func relistRecoverDelete(getenv func(string) string, out io.Writer) error {
 	return writeDurable(out, relistReport{
 		Phase: "recover-delete", Status: string(next.Status), Projection: "NOT_READY",
 		Result: string(obs.Result), TargetUID: pin.UID, JobName: pin.Name,
-		AbsenceObserved: true, TombstoneDurable: true, Acknowledged: true,
+		AbsenceObserved: true, SweepRecovered: true, TombstoneDurable: true, Acknowledged: true,
 		OperationID: relistDeleteID, PinDurable: true,
 		AllocationID: relistAllocation, AllocationPhase: "RELEASING",
 	})

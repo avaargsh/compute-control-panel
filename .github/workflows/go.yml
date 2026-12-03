@@ -602,6 +602,7 @@ jobs:
           go test -race -count=1 -v -run '^TestAcceptedDeleteSweepPostgres$' ./cmd/kueue-provider-smoke | tee accepted-delete-sweep-pg.log
           grep -F -- '--- PASS: TestAcceptedDeleteSweepPostgres' accepted-delete-sweep-pg.log
           grep -F -- 'accepted_delete_sweep_pg=PASS postgres=real publication=ACKED fixture_broker=true pending_published=processed unpublished=processed expired=inspect_only active=excluded corrupt=isolated pagination=bounded no_effect=retry tenant=isolated release=RELEASING physical_gpu=false' accepted-delete-sweep-pg.log
+          grep -F -- 'accepted_delete_runner_pg=PASS postgres=real query_deadline=bounded retry=delayed cursor=rotated corrupt=isolated expired=inspect_first no_effect=retry cancellation=stopped release=RELEASING physical_gpu=false' accepted-delete-sweep-pg.log
           if grep -F -- '--- SKIP:' accepted-delete-sweep-pg.log; then exit 1; fi
           printf 'verified_accepted_delete_sweep_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
       - name: Require atomic DELETE intent PostgreSQL contract (no skip)
