@@ -42,3 +42,4 @@ jobs:
           trap 'rm -f "$log"' EXIT
           bash scripts/console_reader_helm_kind_smoke.sh | tee "$log"
           grep -Fx "console_reader_helm=PASS source_sha=$EXPECTED_SOURCE_SHA kind=real lifecycle=install,upgrade,uninstall rbac=node_list_only releases=isolated production=false" "$log"
+          grep -Fx "console_reader_token=PASS source_sha=$EXPECTED_SOURCE_SHA kind=real source=console_preflight token=issued,rotated,revoked denied=verified survivor=verified listener=none physical_gpu_verified=false" "$log"

@@ -2,7 +2,8 @@
 # Real Helm lifecycle and least-privilege RBAC in a disposable cluster only.
 set -Eeuo pipefail
 test "${CCP_DISPOSABLE_KIND_SMOKE:-}" = 1
-for tool in kind kubectl helm git; do command -v "$tool" >/dev/null; done
+umask 077
+for tool in kind kubectl helm git go openssl base64; do command -v "$tool" >/dev/null; done
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 revision="$(git rev-parse --verify HEAD)"
 [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
@@ -54,22 +55,83 @@ check_scope() {
 }
 check_scope ccp-reader-a
 check_scope ccp-reader-b
+
+# Exercise the real Console reader, not just an impersonated RBAC decision.
+# All credentials stay in the disposable, private workspace.
+go build -o "$work/ccp-console" ./cmd/ccp-console
+kubectl config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 --decode > "$work/ca.pem"
+api="$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')"
+[[ "$api" == https://* ]]
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=ccp-reader-helm-ci \
+  -addext subjectAltName=IP:127.0.0.1 -keyout "$work/console.key" -out "$work/console.crt" >/dev/null 2>&1
+# Existing public test-only verifier; no browser login or listener is started.
+printf '%s\n' '$2b$10$w64uM29GvAguxtq4nQ0.MuJBL21L7TZtfweGLrB07cEnfC2.y1ag6' > "$work/admin.bcrypt"
+for ns in ccp-reader-a ccp-reader-b; do
+  kubectl -n "$ns" create token "$account" --duration=10m > "$work/$ns.token"
+  test -s "$work/$ns.token"
+done
+kubectl -n ccp-reader-a create serviceaccount denied-reader
+kubectl -n ccp-reader-a create token denied-reader --duration=10m > "$work/denied.token"
+console_source() {
+  "$work/ccp-console" -addr 127.0.0.1:8443 -tls-cert "$work/console.crt" \
+    -tls-key "$work/console.key" -admin-user admin -admin-bcrypt-file "$work/admin.bcrypt" \
+    -tenant tenant-ci -project project-ci -cluster cluster-ci \
+    -kube-api "$api" -kube-ca "$work/ca.pem" -kube-token-file "$1" \
+    -gpu-resources nvidia.com/gpu -check-node-source > "$work/source.log" 2>&1
+}
+require_source() {
+  if ! console_source "$1"; then cat "$work/source.log" >&2; return 1; fi
+  grep -E 'nodes=[1-9][0-9]*([[:space:]]|$)' "$work/source.log"
+  grep -F 'physical_gpu_verified=false' "$work/source.log"
+}
+require_denied_source() {
+  local status=0
+  console_source "$1" || status=$?
+  test "$status" = 1
+  grep -F "reason_code=$2" "$work/source.log"
+  if grep -F 'Node source read verified' "$work/source.log"; then return 1; fi
+}
+require_source "$work/ccp-reader-a.token"
+require_source "$work/ccp-reader-b.token"
+require_denied_source "$work/denied.token" SOURCE_PERMISSION
 # Exercise upgrade on the installed identity without changing privileges.
 uid="$(kubectl -n ccp-reader-a get sa "$account" -o jsonpath='{.metadata.uid}')"
 helm upgrade "$release" "$chart" --namespace ccp-reader-a --atomic --wait
 test "$(kubectl -n ccp-reader-a get sa "$account" -o jsonpath='{.metadata.uid}')" = "$uid"
 check_scope ccp-reader-a
+require_source "$work/ccp-reader-a.token"
+# Issue a second token into the same private file and re-check source.
+kubectl -n ccp-reader-a create token "$account" --duration=15m > "$work/rotated.token"
+test -s "$work/rotated.token"
+mv "$work/rotated.token" "$work/ccp-reader-a.token"
+require_source "$work/ccp-reader-a.token"
 helm uninstall "$release" --namespace ccp-reader-a --wait
 test -z "$(kubectl -n ccp-reader-a get sa "$account" --ignore-not-found -o name)"
 for resource in clusterrole clusterrolebinding; do
   test -z "$(kubectl get "$resource" "ccp-reader-a.$release.ccp-node-reader" --ignore-not-found -o name)"
 done
 deny ccp-reader-a list nodes
+# The authorizer may observe deletion before the authenticator cache expires.
+# Require a real credential rejection, never accept an unrelated source error.
+revoked=false
+for attempt in $(seq 1 30); do
+  status=0
+  console_source "$work/ccp-reader-a.token" || status=$?
+  if [[ "$status" == 1 ]] && grep -Eq 'reason_code=SOURCE_(AUTHENTICATION|PERMISSION)([[:space:]]|$)' "$work/source.log"; then
+    revoked=true
+    break
+  fi
+  if [[ "$status" != 0 ]]; then cat "$work/source.log" >&2; exit 1; fi
+  sleep 2
+done
+test "$revoked" = true
 check_scope ccp-reader-b
+require_source "$work/ccp-reader-b.token"
 helm uninstall "$release" --namespace ccp-reader-b --wait
 test -z "$(kubectl -n ccp-reader-b get sa "$account" --ignore-not-found -o name)"
 for resource in clusterrole clusterrolebinding; do
   test -z "$(kubectl get "$resource" "ccp-reader-b.$release.ccp-node-reader" --ignore-not-found -o name)"
 done
 deny ccp-reader-b list nodes
+printf 'console_reader_token=PASS source_sha=%s kind=real source=console_preflight token=issued,rotated,revoked denied=verified survivor=verified listener=none physical_gpu_verified=false\n' "$revision"
 printf 'console_reader_helm=PASS source_sha=%s kind=real lifecycle=install,upgrade,uninstall rbac=node_list_only releases=isolated production=false\n' "$revision"
