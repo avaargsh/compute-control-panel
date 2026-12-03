@@ -29,24 +29,31 @@ import (
 // execute-only PostgreSQL login. All administrative writes provision disposable
 // fixtures; no production listener, enrollment authority or GPU proof is added.
 func TestHostSessionIngressRestrictedPostgresLifecycle(t *testing.T) {
-	testHostSessionIngressRestrictedPostgresLifecycle(t, false, false)
+	testHostSessionIngressRestrictedPostgresLifecycle(t, false, false, false)
 }
 
 func TestHostSessionIngressDualPostgresRuntimeLifecycle(t *testing.T) {
 	if os.Getenv("CCP_DISPOSABLE_HOST_CRL_TEST") != "1" {
 		t.Skip("explicit disposable dual PostgreSQL acceptance required")
 	}
-	testHostSessionIngressRestrictedPostgresLifecycle(t, true, false)
+	testHostSessionIngressRestrictedPostgresLifecycle(t, true, false, false)
 }
 
 func TestHostSessionListenerDualPostgresLifecycle(t *testing.T) {
 	if os.Getenv("CCP_DISPOSABLE_HOST_CRL_TEST") != "1" {
 		t.Skip("explicit disposable dual PostgreSQL acceptance required")
 	}
-	testHostSessionIngressRestrictedPostgresLifecycle(t, true, true)
+	testHostSessionIngressRestrictedPostgresLifecycle(t, true, true, false)
 }
 
-func testHostSessionIngressRestrictedPostgresLifecycle(t *testing.T, dual, managed bool) {
+func TestHostSessionListenerNetworkAnchorDualPostgres(t *testing.T) {
+	if os.Getenv("CCP_DISPOSABLE_HOST_CRL_TEST") != "1" {
+		t.Skip("explicit disposable dual PostgreSQL acceptance required")
+	}
+	testHostSessionIngressRestrictedPostgresLifecycle(t, true, true, true)
+}
+
+func testHostSessionIngressRestrictedPostgresLifecycle(t *testing.T, dual, managed, network bool) {
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
 		t.Skip("DATABASE_URL not configured; disposable PostgreSQL required")
@@ -335,7 +342,7 @@ func testHostSessionIngressRestrictedPostgresLifecycle(t *testing.T, dual, manag
 	var runtimeReader *ingressRuntimeReader
 	var dualFixture *ingressDualCRLFixture
 	if dual {
-		dualFixture = newIngressDualCRLFixture(t, ctx, authority, admin)
+		dualFixture = newIngressDualCRLFixture(t, ctx, authority, admin, network)
 		runtime = dualFixture.runtime
 	} else {
 		runtime, runtimeReader = newIngressRevocationRuntime(t, authority)
@@ -354,6 +361,25 @@ func testHostSessionIngressRestrictedPostgresLifecycle(t *testing.T, dual, manag
 		post(trusted, l.base, hostHeartbeatPath, "", otherHB, http.StatusOK, "", &receipt)
 		if replay.SessionID != otherSession.SessionID || receipt.Disposition != hostidentity.Replay || !receipt.RecordedAt.Equal(otherAccepted.RecordedAt) {
 			t.Fatal("managed listener changed durable replay")
+		}
+
+		if network {
+			// An actual HTTPS response failure must close admission even
+			// while both durable checkpoints still agree.
+			dualFixture.anchorPaused.Store(true)
+			l.waitReady(t, ctx, false)
+			l.requireLive(t)
+			requireReusedConnection = true
+			post(trusted, l.base, hostSessionStartPath, startKey+"-other", startBody, http.StatusServiceUnavailable, "HOST_SESSION_UNAVAILABLE", nil)
+			post(trusted, l.base, hostHeartbeatPath, "", strings.Replace(otherHB, `"sequence":1`, `"sequence":2`, 1), http.StatusServiceUnavailable, "HOST_SESSION_UNAVAILABLE", nil)
+			requireReusedConnection = false
+			dualFixture.anchorPaused.Store(false)
+			l.waitReady(t, ctx, true)
+			var restored heartbeat
+			post(trusted, l.base, hostHeartbeatPath, "", otherHB, http.StatusOK, "", &restored)
+			if restored.Disposition != hostidentity.Replay || !restored.RecordedAt.Equal(otherAccepted.RecordedAt) {
+				t.Fatal("anchor HTTPS recovery changed durable receipt")
+			}
 		}
 
 		now := time.Now()
@@ -392,6 +418,9 @@ func testHostSessionIngressRestrictedPostgresLifecycle(t *testing.T, dual, manag
 			t.Fatal("closed listener reopened runtime")
 		}
 		t.Log("host_session_managed_dual=PASS tls=1.3 clusters=2 writer=restricted refresh=automatic stale=503 recovered=true revoked=401 connection=reused rows=unchanged shutdown=closed production=false")
+		if network {
+			t.Log("host_session_network_dual=PASS tls=1.3 clusters=2 anchor=https signer=committed reader=restricted writer=restricted unavailable=503 recovered=true stale=503 revoked=401 connection=reused rows=unchanged shutdown=closed production=false")
+		}
 		return
 	}
 	if err := runtime.Refresh(ctx); err != nil {

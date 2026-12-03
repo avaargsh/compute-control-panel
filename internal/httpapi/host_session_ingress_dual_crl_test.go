@@ -4,11 +4,16 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"database/sql"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,9 +29,10 @@ type ingressDualCRLFixture struct {
 	anchorReader    *postgres.HostCRLReader
 	current         hostidentity.HostRevocationCheckpointAnchor
 	issuers         []*x509.Certificate
+	anchorPaused    *atomic.Bool
 }
 
-func newIngressDualCRLFixture(t *testing.T, ctx context.Context, authority *hostCredentialAuthority, admin *sql.DB) *ingressDualCRLFixture {
+func newIngressDualCRLFixture(t *testing.T, ctx context.Context, authority *hostCredentialAuthority, admin *sql.DB, network bool) *ingressDualCRLFixture {
 	t.Helper()
 	if os.Getenv("CCP_DISPOSABLE_HOST_CRL_TEST") != "1" {
 		t.Fatal("explicit disposable authority fixture required")
@@ -166,11 +172,44 @@ func newIngressDualCRLFixture(t *testing.T, ctx context.Context, authority *host
 	if err != nil {
 		t.Fatal(err)
 	}
-	runtime, err := hostidentity.NewHostRevocationRuntime(primaryReader, signer, pub, scope, issuers, time.Minute, time.Now)
+	var source hostidentity.HostRevocationSignedAnchorSource = signer
+	var paused *atomic.Bool
+	if network {
+		transportCA := newHostCredentialAuthority(t)
+		clientCert := transportCA.issue(t, "spiffe://ccp.example/host/anchor-runtime-fixture", 21)
+		handler, err := NewHostRevocationAnchorHandler(signer, scope, sha256.Sum256(clientCert.Certificate[0]), time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		paused = &atomic.Bool{}
+		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if paused.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			handler.ServeHTTP(w, r)
+		}))
+		server.TLS = &tls.Config{
+			MinVersion: tls.VersionTLS13,
+			ClientAuth: tls.RequireAndVerifyClientCert,
+			ClientCAs:  transportCA.roots,
+		}
+		server.StartTLS()
+		t.Cleanup(server.Close)
+		roots := x509.NewCertPool()
+		roots.AddCert(server.Certificate())
+		remote, err := NewHostRevocationAnchorHTTPS(server.URL, scope, roots, clientCert, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(remote.CloseIdleConnections)
+		source = remote
+	}
+	runtime, err := hostidentity.NewHostRevocationRuntime(primaryReader, source, pub, scope, issuers, time.Minute, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &ingressDualCRLFixture{runtime: runtime, primary: primary, anchorPublisher: publisher, anchorReader: anchorReader, current: initial.Anchor, issuers: issuers}
+	return &ingressDualCRLFixture{runtime: runtime, primary: primary, anchorPublisher: publisher, anchorReader: anchorReader, current: initial.Anchor, issuers: issuers, anchorPaused: paused}
 }
 
 func (f *ingressDualCRLFixture) publish(t *testing.T, ctx context.Context, raw []byte) {
