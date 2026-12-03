@@ -87,3 +87,52 @@ func TestHostRevocationSignedAnchorChallenge(t *testing.T) {
 		t.Fatal("older database checkpoint accepted against fresh latest anchor")
 	}
 }
+
+func TestHostRevocationAnchorSignerReadsCommittedScope(t *testing.T) {
+	f := newHostCredentialRevocationFixture(t)
+	issuers := []*x509.Certificate{f.issuer}
+	raw := f.crlNumber(t, f.issuer, f.key, 3, f.now.Add(-time.Minute), f.now.Add(time.Hour), 42)
+	current, err := BuildHostRevocationCheckpoint(3, [][]byte{raw}, issuers, f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority := &checkpointAuthorityFixture{value: current}
+	const scope = "test-host-crl"
+	clock := f.now
+	signer, err := NewHostRevocationAnchorSigner(authority, key, scope, issuers, func() time.Time { return clock })
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Constructor retains its own key bytes.
+	key[0] ^= 1
+	ctx := context.Background()
+	var nonce [32]byte
+	nonce[0] = 1
+	proof, err := signer.ReadAnchor(ctx, scope, nonce)
+	message, msgErr := hostRevocationAnchorMessage(scope, nonce, current.Anchor)
+	if err != nil || msgErr != nil || proof.Anchor != current.Anchor || !ed25519.Verify(pub, message, proof.Signature[:]) {
+		t.Fatalf("signer did not sign committed anchor: %v", err)
+	}
+	if _, err := signer.ReadAnchor(ctx, "other-scope", nonce); err == nil {
+		t.Fatal("signer signed foreign scope")
+	}
+	if _, err := signer.ReadAnchor(ctx, scope, [32]byte{}); err == nil {
+		t.Fatal("signer signed zero challenge")
+	}
+	clock = f.now.Add(time.Hour)
+	if _, err := signer.ReadAnchor(ctx, scope, nonce); err == nil {
+		t.Fatal("signer signed expired checkpoint")
+	}
+	clock = f.now
+	authority.value.DER = nil
+	if _, err := signer.ReadAnchor(ctx, scope, nonce); err == nil {
+		t.Fatal("signer signed malformed persisted checkpoint")
+	}
+	if authority.writes != 0 {
+		t.Fatal("signer mutated checkpoint authority")
+	}
+}
