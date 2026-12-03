@@ -61,11 +61,15 @@ test "$(kubectl -n ccp-reader-a get sa "$account" -o jsonpath='{.metadata.uid}')
 check_scope ccp-reader-a
 helm uninstall "$release" --namespace ccp-reader-a --wait
 test -z "$(kubectl -n ccp-reader-a get sa "$account" --ignore-not-found -o name)"
-test -z "$(kubectl get clusterrole,clusterrolebinding "ccp-reader-a.$release.ccp-node-reader" --ignore-not-found -o name)"
+for resource in clusterrole clusterrolebinding; do
+  test -z "$(kubectl get "$resource" "ccp-reader-a.$release.ccp-node-reader" --ignore-not-found -o name)"
+done
 deny ccp-reader-a list nodes
 check_scope ccp-reader-b
 helm uninstall "$release" --namespace ccp-reader-b --wait
 test -z "$(kubectl -n ccp-reader-b get sa "$account" --ignore-not-found -o name)"
-test -z "$(kubectl get clusterrole,clusterrolebinding "ccp-reader-b.$release.ccp-node-reader" --ignore-not-found -o name)"
+for resource in clusterrole clusterrolebinding; do
+  test -z "$(kubectl get "$resource" "ccp-reader-b.$release.ccp-node-reader" --ignore-not-found -o name)"
+done
 deny ccp-reader-b list nodes
 printf 'console_reader_helm=PASS source_sha=%s kind=real lifecycle=install,upgrade,uninstall rbac=node_list_only releases=isolated production=false\n' "$revision"
