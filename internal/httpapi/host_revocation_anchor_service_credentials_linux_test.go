@@ -22,6 +22,7 @@ func TestHostRevocationAnchorServiceCredentialDirectory(t *testing.T) {
 	hostCA := newHostCredentialAuthority(t)
 	transportCA := newHostCredentialAuthority(t)
 	client := transportCA.issue(t, "spiffe://ccp.example/host/anchor-directory", 51)
+	clientLeaf := sha256.Sum256(client.Certificate[0])
 	fixture := httptest.NewTLSServer(http.NotFoundHandler())
 	defer fixture.Close()
 	serverCert := fixture.TLS.Certificates[0]
@@ -66,7 +67,7 @@ func TestHostRevocationAnchorServiceCredentialDirectory(t *testing.T) {
 			{"tls-cert.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: serverCert.Certificate[0]}), 0o644},
 			{"tls-key.pem", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: serverKeyDER}), 0o600},
 			{"client-ca.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: transportCA.ca.Raw}), 0o644},
-			{"client-leaf.sha256", []byte(hex.EncodeToString(sha256.Sum256(client.Certificate[0])[:]) + "\n"), 0o644},
+			{"client-leaf.sha256", []byte(hex.EncodeToString(clientLeaf[:]) + "\n"), 0o644},
 		}
 		for _, file := range files {
 			if err := os.WriteFile(filepath.Join(dir, file.name), file.data, file.mode); err != nil {
