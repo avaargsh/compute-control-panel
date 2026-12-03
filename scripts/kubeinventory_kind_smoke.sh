@@ -88,6 +88,10 @@ node_name="$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')"
 [[ -n "$node_name" ]] || { echo "kind Node name missing" >&2; exit 1; }
 node_uid="$(kubectl get node "$node_name" -o jsonpath='{.metadata.uid}')"
 [[ -n "$node_uid" ]] || { echo "kind Node UID missing" >&2; exit 1; }
+# Independently capture the kube-system Namespace UID from the freshly created
+# admin context. The runtime Lease SA needs no additional Namespace RBAC.
+cluster_uid="$(kubectl get namespace kube-system -o jsonpath='{.metadata.uid}')"
+[[ -n "$cluster_uid" ]] || { echo "kind cluster UID pin missing" >&2; exit 1; }
 kubectl -n "$namespace" create serviceaccount inventory-lease-allowed
 lease_sa="system:serviceaccount:$namespace:inventory-lease-allowed"
 # Check the actual authorizer before adding the named Lease GET grant.
@@ -224,6 +228,27 @@ if [[ "${CCP_KIND_HOST_LIVENESS_SMOKE:-}" == "1" ]]; then
     exit 1
   fi
   printf 'verified_joint_host_liveness_source_sha=%s\n' "$source_commit"
+  # Exercise the actual mTLS HTTP projection with the same real kind API,
+  # independent service directory login, writer, observer and pool grant login.
+  [[ -n "${CCP_KIND_POOL_IDENTITY_DSN:-}" ]] || { echo "disposable Pool identity DSN required" >&2; exit 2; }
+  [[ "$(kubectl get namespace kube-system -o jsonpath='{.metadata.uid}')" == "$cluster_uid" ]] || { echo "kind cluster pin changed" >&2; exit 1; }
+  CCP_KIND_API_SERVER="$server" \
+  CCP_KIND_CA_FILE="$dir/ca.pem" \
+  CCP_KIND_LEASE_TOKEN_FILE="$dir/lease-allow.token" \
+  CCP_KIND_DENIED_TOKEN_FILE="$dir/deny.token" \
+  CCP_KIND_LEASE_NODE="$node_name" \
+  CCP_KIND_LEASE_NODE_UID="$node_uid" \
+  CCP_KIND_CLUSTER_UID="$cluster_uid" \
+  GOTOOLCHAIN=local \
+    go test -count=1 -timeout=3m -run '^TestKindComputePoolHTTP$' -v ./internal/httpapi | tee "$dir/pool-http.log"
+  grep -F -- '--- PASS: TestKindComputePoolHTTP' "$dir/pool-http.log"
+  grep -F -- 'kind_pool_http=PASS mtls=1.3 postgres=real api=https cluster_uid=pinned signed_file=real unknown_identity=denied no_route=uncovered route=covered rbac=denied token_restore=covered host_revocation=denied route_revocation=uncovered gpu_inventory=fixture physical_capacity=false' "$dir/pool-http.log"
+  if grep -F -- '--- SKIP:' "$dir/pool-http.log"; then
+    echo "joint Pool HTTP acceptance was skipped" >&2
+    exit 1
+  fi
+  [[ "$(kubectl get namespace kube-system -o jsonpath='{.metadata.uid}')" == "$cluster_uid" ]] || { echo "kind cluster pin changed" >&2; exit 1; }
+  printf 'verified_joint_pool_http_source_sha=%s\n' "$source_commit"
 fi
 
 echo "L2 Kubernetes Node list and UID-bound Lease GET, scoped RBAC accepted for $source_commit"

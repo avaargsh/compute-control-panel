@@ -9,6 +9,12 @@ on:
       - 'internal/observation/**'
       - 'internal/hostidentity/**'
       - 'internal/store/postgres/host_*.go'
+      - 'internal/store/postgres/pool_*.go'
+      - 'internal/httpapi/compute_pool*.go'
+      - 'internal/httpapi/spiffe_auth.go'
+      - 'internal/store/postgres/identity.go'
+      - 'internal/capacity/pd/**'
+      - 'internal/pdtest/**'
       - 'migrations/**'
   workflow_dispatch:
 
@@ -85,7 +91,9 @@ jobs:
             --file=migrations/candidates/compute_pool_source_policies.sql \
             --file=migrations/candidates/compute_pool_host_routes.sql \
             --command="CREATE ROLE ccp_pool_kind_reader LOGIN PASSWORD 'pool-kind-ci-only' NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS" \
-            --command="GRANT ccp_pool_grant_reader TO ccp_pool_kind_reader WITH INHERIT TRUE, SET FALSE"
+            --command="GRANT ccp_pool_grant_reader TO ccp_pool_kind_reader WITH INHERIT TRUE, SET FALSE" \
+            --command="CREATE ROLE ccp_pool_kind_identity LOGIN PASSWORD 'pool-identity-kind-ci-only' NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS" \
+            --command="GRANT USAGE ON SCHEMA public TO ccp_pool_kind_identity; GRANT SELECT ON public.compute_service_identities,public.compute_service_project_grants TO ccp_pool_kind_identity"
       - name: Install kind v0.30.0
         run: |
           go install sigs.k8s.io/kind@v0.30.0
@@ -96,6 +104,7 @@ jobs:
         env:
           CCP_DISPOSABLE_KIND_SMOKE: '1'
           CCP_KIND_HOST_LIVENESS_SMOKE: '1'
+          CCP_KIND_POOL_IDENTITY_DSN: postgres://ccp_pool_kind_identity:pool-identity-kind-ci-only@127.0.0.1:5432/postgres?sslmode=disable
           CCP_KIND_POOL_GRANT_DSN: postgres://ccp_pool_kind_reader:pool-kind-ci-only@127.0.0.1:5432/postgres?sslmode=disable
           CCP_KIND_OBSERVER_DSN: postgres://ccp_host_observer:host-observer-ci-only@127.0.0.1:5432/postgres?sslmode=disable
           DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
