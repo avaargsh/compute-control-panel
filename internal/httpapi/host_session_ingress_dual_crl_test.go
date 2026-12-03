@@ -175,25 +175,35 @@ func newIngressDualCRLFixture(t *testing.T, ctx context.Context, authority *host
 
 func (f *ingressDualCRLFixture) publish(t *testing.T, ctx context.Context, raw []byte) {
 	t.Helper()
-	advanced, err := hostidentity.PublishHostRevocationCheckpoint(ctx, f.anchorPublisher, f.current, [][]byte{raw}, f.issuers, time.Now())
-	if err != nil || advanced.Revision != f.current.Revision+1 {
-		t.Fatalf("independent publication: %v", err)
-	}
-	f.current = advanced
+	f.publishOnly(t, ctx, raw)
 	if err := f.runtime.Refresh(ctx); err == nil {
 		t.Fatal("runtime accepted stale primary after independent publication")
 	}
 }
 
+func (f *ingressDualCRLFixture) publishOnly(t *testing.T, ctx context.Context, raw []byte) {
+	t.Helper()
+	advanced, err := hostidentity.PublishHostRevocationCheckpoint(ctx, f.anchorPublisher, f.current, [][]byte{raw}, f.issuers, time.Now())
+	if err != nil || advanced.Revision != f.current.Revision+1 {
+		t.Fatalf("independent publication: %v", err)
+	}
+	f.current = advanced
+}
+
 func (f *ingressDualCRLFixture) recover(t *testing.T, ctx context.Context) {
+	t.Helper()
+	f.reconcileOnly(t, ctx)
+	if err := f.runtime.Refresh(ctx); err != nil {
+		t.Fatalf("runtime refresh after reconciliation: %v", err)
+	}
+}
+
+func (f *ingressDualCRLFixture) reconcileOnly(t *testing.T, ctx context.Context) {
 	t.Helper()
 	// The expected anchor is the confirmed result of the trusted publisher
 	// operation above, never taken from primary or an HTTP request.
 	got, err := hostidentity.ReconcileHostRevocationCheckpoint(ctx, f.primary, f.anchorReader, f.current, f.issuers, time.Now())
 	if err != nil || got != f.current {
 		t.Fatalf("primary reconciliation: %v", err)
-	}
-	if err := f.runtime.Refresh(ctx); err != nil {
-		t.Fatalf("runtime refresh after reconciliation: %v", err)
 	}
 }
