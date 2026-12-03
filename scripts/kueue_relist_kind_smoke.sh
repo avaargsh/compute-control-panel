@@ -346,13 +346,14 @@ fi
 jq -e --arg uid "$job_uid" '
   .phase == "recover-delete" and .status == "SUCCEEDED" and .result == "TARGET_ABSENT" and
   .allocation_id == "allocation-kind-relist" and .allocation_phase == "RELEASING" and
-  .target_uid == $uid and .absence_observed == true and .job_uid == "" and
+  .target_uid == $uid and .absence_observed == true and .sweep_recovered == true and .job_uid == "" and
   .allocated == false and .active == false and .ready == false and
   .costable == false and .released == false and .release_attested == false' \
   "$dir/relist-recover-delete.json" >/dev/null
 
 check_delete_projection SUCCEEDED || { echo "target absence promoted or changed release state" >&2; exit 1; }
 echo "workload_kueue_delete=PASS postgres=real kind=real create_generation=1 delete_generation=2 absence=TARGET_ABSENT allocation=RELEASING released=false physical_gpu=false"
+echo "workload_kueue_delete_runner=PASS postgres=real kind=real recovery=periodic_scan adapter=inspect_only allocation=RELEASING released=false physical_gpu=false"
 
 echo "relist: same-name successor stays in place"
 kubectl apply -f "$dir/relist-successor-template.json" >/dev/null
