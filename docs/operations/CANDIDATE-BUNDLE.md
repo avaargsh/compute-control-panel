@@ -448,6 +448,111 @@ unsigned and not a host attestation or capacity authority. The disposable
 Kind acceptance uses real API and kubelet, simulated DRA and CPU native
 fixtures; only actual hardware testing can establish physical GPU evidence.
 
+### Collect a bounded series on the node (CCP-11)
+
+With the same independently pinned Node, GPU inventory and read-only
+credentials, collect successive private JSON observations from the verified
+installation:
+
+```bash
+# Existing 0700 caller-owned reports directory; 12 samples, 60 s between samples.
+scripts/save-gpu-observation.sh --observe-node-nvidia --series 12 60 "$reports"
+```
+
+The series supports the three existing observation modes (JSON only;
+`--html` and `--host-evidence` are separate one-shot options). COUNT must be
+1–120 and DELAY_SECONDS 1–3600, both decimal integers without leading zeroes.
+A fresh mode-0700 `series.XXXXXXXX` subdirectory is created under the
+private root. It contains `plan.txt`, numbered mode-0600 observations
+`0001.json`, `0002.json`, etc., and `complete.txt` (an atomic completion
+marker containing the original plan) only after every requested sample was
+successfully published. The next invocation always creates a new directory;
+it never resumes, truncates or overwrites an earlier series.
+
+Each sample runs the installed one-shot command afresh, so the API token file
+is reread and the same pinned Node UID and complete per-sample identity
+bracket are required. A Node resourceVersion may differ between successful
+samples, never within a sample. The delay begins after the prior observation
+is published, not at a fixed wall-clock tick; sampling and delays are serial,
+not overlapping within one series. Different independently launched series
+are not coordinated. The first failure exits nonzero and leaves earlier
+successes and the plan, with no completion marker and no later attempts.
+Cancellation (INT/TERM) stops the loop promptly during the delay; during
+a foreground collection, direct shell cancellation may wait for that bounded
+attempt to finish. Process-group termination also stops the active child. An abruptly killed run may leave a private temporary
+file; absence of the completion marker means incomplete, not zero GPUs.
+Check each observation's actual intervals rather than assuming regular
+sampling, and never interpolate missed readings.
+
+The tool prints only a generated run name, requested/saved counts and
+status; it does not expose GPU UUIDs, Node identity, file paths or credentials
+in normal status messages. Every individual report remains unsigned and
+non-authoritative. The plan and completion marker describe local collection
+only: neither grants capacity, proves host identity, signs evidence, measures
+availability, or attributes GPU activity to a Workload. Do not aggregate or
+upload the private inventory without independently authorized review.
+
+#### Optional operator-managed systemd timer
+
+A long-running node process is unnecessary for this preview. On an approved
+Linux host, an administrator can schedule independent one-sample series using
+an ordinary oneshot service. These example units are not installed by CCP;
+replace the reviewed bundle root, provision a dedicated non-root OS account
+and a protected `/etc/ccp/node-observer.env` with the Node/inventory settings
+above. The account needs read access to exactly the approved GPU driver
+interfaces and scoped credential files; do not add broad RBAC or privilege
+to bypass access errors. Keep installed binaries and all ancestors protected.
+The service must not share Console or database credentials.
+
+```ini
+# /etc/systemd/system/ccp-node-observer.service
+[Unit]
+Description=CCP private read-only node GPU observation
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ccp-observer
+Group=ccp-observer
+UMask=0077
+StateDirectory=ccp-gpu-observations
+StateDirectoryMode=0700
+EnvironmentFile=/etc/ccp/node-observer.env
+ExecStart=/opt/ccp/REVIEWED_BUNDLE/scripts/save-gpu-observation.sh --observe-node-nvidia --series 1 60 /var/lib/ccp-gpu-observations
+TimeoutStartSec=60s
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+```
+
+```ini
+# /etc/systemd/system/ccp-node-observer.timer
+[Unit]
+Description=Schedule CCP private node GPU observations
+
+[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=60s
+Unit=ccp-node-observer.service
+
+[Install]
+WantedBy=timers.target
+```
+
+Review the configuration and first run the service manually **on the approved
+test host**; inspect its exit status and journal for the generated run name
+and completion verdict (not raw inventory). Only then enable the timer if
+authorized. One service unit does not run overlapping invocations; monitor
+failed runs and stop the timer on repeated authorization or identity errors.
+Stop the timer and service before changing the bundle, trust, Node, or
+credentials. CCP does not delete historical reports: provision explicit
+operator-controlled retention and disk limits/alerts before unattended use.
+The service has no server, database, scheduler or remote export. These are
+operational examples, not evidence that a host has been deployed or that
+physical GPU collection succeeded.
+
 ### Diagnose a failed GPU observation
 
 All three one-shot GPU commands return exit status 1 on collection failure,

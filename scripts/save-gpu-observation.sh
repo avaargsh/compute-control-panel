@@ -1,22 +1,95 @@
 #!/usr/bin/env bash
-# Save one verified-bundle observation without overwriting prior private reports.
+# Save verified-bundle observations without overwriting prior private reports.
 set -euo pipefail
 umask 077
 unset CDPATH
 
 usage() {
-  printf '%s\n' 'Usage: save-gpu-observation.sh {--observe-nvidia|--observe-node-nvidia|--observe-node-gpu} [--html|--host-evidence] OUTPUT' >&2
+  printf '%s\n' \
+    'Usage: save-gpu-observation.sh {--observe-nvidia|--observe-node-nvidia|--observe-node-gpu} [--html|--host-evidence] OUTPUT' \
+    '       save-gpu-observation.sh MODE --series COUNT DELAY_SECONDS PRIVATE_REPORT_ROOT' >&2
   exit 2
 }
 fail() {
   printf 'GPU report save failed: %s\n' "$1" >&2
   exit 1
 }
-if [[ $# -lt 2 || $# -gt 3 ]]; then usage; fi
+# Resolve once below an independently protected ancestor. Both single and
+# series publication require the same private caller-owned directory boundary.
+private_directory() {
+  local directory permissions
+  directory="$(cd -P -- "$1" 2>/dev/null && pwd -P)" || fail 'output directory unavailable'
+  [[ -O "$directory" ]] || fail 'output directory must be owned by the caller'
+  permissions="$(stat -c '%a' -- "$directory" 2>/dev/null)" || fail 'output directory unavailable'
+  [[ "$permissions" =~ ^[0-7]{3,4}$ ]] && (( (8#$permissions & 077) == 0 )) ||
+    fail 'output directory must not grant group or other access'
+  printf '%s\n' "$directory"
+}
+
+if [[ $# -lt 2 || $# -gt 5 ]]; then usage; fi
 case "$1" in
   --observe-nvidia|--observe-node-nvidia|--observe-node-gpu) mode="$1"; shift ;;
   *) usage ;;
 esac
+# A finite series reuses the installed one-shot saver and its identity
+# bracket, redaction and atomic no-overwrite publication for every sample.
+if [[ "$1" == --series ]]; then
+  [[ $# -eq 4 ]] || usage
+  count="$2"
+  delay="$3"
+  [[ "$count" =~ ^[1-9][0-9]{0,2}$ && "$delay" =~ ^[1-9][0-9]{0,3}$ ]] || usage
+  (( count <= 120 && delay <= 3600 )) || usage
+  root="$(private_directory "$4")" || exit $?
+  bundle="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd -P)" ||
+    fail 'bundle directory unavailable'
+  self="$bundle/scripts/save-gpu-observation.sh"
+  [[ -f "$self" && -x "$self" && -f "$bundle/bin/compute-control-panel" && -x "$bundle/bin/compute-control-panel" ]] ||
+    fail 'verified bundle binary or saver unavailable'
+  run="$(mktemp -d -- "$root/series.XXXXXXXX" 2>/dev/null)" || fail 'cannot create private series directory'
+  run_name="${run##*/}"
+  # The plan is not an observation or a verdict. A new completion name is
+  # linked atomically only after all sample publications succeed.
+  (set -C; printf 'schema=ccp.gpu-observation-series.v1\nmode=%s\ncount=%s\ndelay_seconds=%s\n' \
+    "$mode" "$count" "$delay" > "$run/plan.txt") 2>/dev/null || fail 'cannot record series plan'
+  printf 'gpu_observation_series_start run=%s requested=%s delay_seconds=%s\n' "$run_name" "$count" "$delay"
+  saved=0
+  sleep_pid=
+  interrupted() {
+    # A signal sent only to the series shell must not wait an entire delay.
+    # The current foreground collection, if any, is independently bounded.
+    if [[ -n "$sleep_pid" ]]; then
+      kill "$sleep_pid" 2>/dev/null || true
+      wait "$sleep_pid" 2>/dev/null || true
+    fi
+    printf 'gpu_observation_series=INTERRUPTED run=%s saved=%s requested=%s\n' "$run_name" "$saved" "$count" >&2
+    exit "$1"
+  }
+  trap 'interrupted 130' INT
+  trap 'interrupted 143' TERM
+  for ((sample=1; sample<=count; sample++)); do
+    printf -v filename '%04d.json' "$sample"
+    if "$self" "$mode" "$run/$filename"; then
+      saved="$sample"
+      printf 'gpu_observation_series_sample run=%s sample=%04d status=saved\n' "$run_name" "$sample"
+    else
+      status=$?
+      printf 'gpu_observation_series=FAIL run=%s saved=%s requested=%s failed_sample=%04d\n' \
+        "$run_name" "$saved" "$count" "$sample" >&2
+      exit "$status"
+    fi
+    if (( sample < count )); then
+      sleep "$delay" &
+      sleep_pid=$!
+      wait "$sleep_pid"
+      sleep_pid=
+    fi
+  done
+  ln -T -- "$run/plan.txt" "$run/complete.txt" 2>/dev/null || fail 'cannot mark completed series'
+  printf 'gpu_observation_series=PASS run=%s saved=%s requested=%s physical_gpu=false signed=false capacity_authority=false\n' \
+    "$run_name" "$count" "$count"
+  exit 0
+fi
+[[ $# -le 2 ]] || usage
 args=("$mode")
 host_evidence=false
 if [[ $# -eq 2 ]]; then
@@ -35,11 +108,7 @@ name="${output##*/}"
 
 # The directory must already be private and controlled by this operator.
 # Resolve it once; the operator must also protect its ancestors.
-parent="$(cd -P -- "$(dirname -- "$output")" 2>/dev/null && pwd -P)" || fail 'output directory unavailable'
-[[ -O "$parent" ]] || fail 'output directory must be owned by the caller'
-permissions="$(stat -c '%a' -- "$parent" 2>/dev/null)" || fail 'output directory unavailable'
-[[ "$permissions" =~ ^[0-7]{3,4}$ ]] && (( (8#$permissions & 077) == 0 )) ||
-  fail 'output directory must not grant group or other access'
+parent="$(private_directory "$(dirname -- "$output")")" || exit $?
 destination="$parent/$name"
 [[ ! -e "$destination" && ! -L "$destination" ]] || fail 'output already exists; use a new filename'
 bundle="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd -P)" ||
