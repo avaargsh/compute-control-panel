@@ -56,17 +56,17 @@ func TestHostRevocationAnchorServiceConfig(t *testing.T) {
 	}
 	publisher := &hostAnchorServicePublisher{checkpoint: checkpoint}
 	cfg := HostRevocationAnchorServiceConfig{
-		HostIssuerCAPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: hostCA.ca.Raw}),
-		AnchorPrivateKeyPEM: pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: anchorKeyDER}),
-		AnchorScope: "authority-service-test",
+		HostIssuerCAPEM:     pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: hostCA.ca.Raw}),
+		AnchorPrivateKeyPEM:   pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: anchorKeyDER}),
+		AnchorScope:         "authority-service-test",
 		Listener: HostRevocationAnchorListenerOptions{
-			CertificatePEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: serverCert.Certificate[0]}),
+			CertificatePEM:  pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: serverCert.Certificate[0]}),
 			PrivateKeyPEM: pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: serverKeyDER}),
-			ClientRoots: transportCA.roots,
-			ClientLeaf: sha256.Sum256(client.Certificate[0]),
-			Scope: "authority-service-test",
-			AttemptTimeout: time.Second,
-			ShutdownTimeout: 2*time.Second,
+			ClientRoots:     transportCA.roots,
+			ClientLeaf:      sha256.Sum256(client.Certificate[0]),
+			Scope:           "authority-service-test",
+			AttemptTimeout:  time.Second,
+			ShutdownTimeout: 2 * time.Second,
 		},
 	}
 	deps := HostRevocationAnchorServiceDependencies{CheckpointAuthority: publisher, Now: time.Now}
@@ -83,16 +83,40 @@ func TestHostRevocationAnchorServiceConfig(t *testing.T) {
 		name string
 		edit func(*HostRevocationAnchorServiceConfig, *HostRevocationAnchorServiceDependencies)
 	}{
-		{"missing-issuer", func(c *HostRevocationAnchorServiceConfig, _ *HostRevocationAnchorServiceDependencies) { c.HostIssuerCAPEM = nil }},
-		{"issuer-trailing-data", func(c *HostRevocationAnchorServiceConfig, _ *HostRevocationAnchorServiceDependencies) { c.HostIssuerCAPEM = append(append([]byte(nil), c.HostIssuerCAPEM...), []byte("unexpected")...) }},
-		{"missing-signing-key", func(c *HostRevocationAnchorServiceConfig, _ *HostRevocationAnchorServiceDependencies) { c.AnchorPrivateKeyPEM = nil }},
-		{"public-signing-key", func(c *HostRevocationAnchorServiceConfig, _ *HostRevocationAnchorServiceDependencies) { c.AnchorPrivateKeyPEM = pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: mustMarshalPKIX(t, anchorPublic)}) }},
-		{"host-ca-key-reuse", func(c *HostRevocationAnchorServiceConfig, _ *HostRevocationAnchorServiceDependencies) { caDER, e := x509.MarshalPKCS8PrivateKey(hostCA.key); if e != nil { t.Fatal(e) }; c.AnchorPrivateKeyPEM = pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: caDER}) }},
-		{"missing-scope", func(c *HostRevocationAnchorServiceConfig, _ *HostRevocationAnchorServiceDependencies) { c.AnchorScope = "" }},
-		{"missing-client-roots", func(c *HostRevocationAnchorServiceConfig, _ *HostRevocationAnchorServiceDependencies) { c.Listener.ClientRoots = nil }},
-		{"missing-client-leaf", func(c *HostRevocationAnchorServiceConfig, _ *HostRevocationAnchorServiceDependencies) { c.Listener.ClientLeaf = [32]byte{} }},
-		{"missing-tls-key", func(c *HostRevocationAnchorServiceConfig, _ *HostRevocationAnchorServiceDependencies) { c.Listener.PrivateKeyPEM = nil }},
-		{"nil-publisher", func(_ *HostRevocationAnchorServiceConfig, d *HostRevocationAnchorServiceDependencies) { d.CheckpointAuthority = nil }},
+		{"missing-issuer", func(c *HostRevocationAnchorServiceConfig, _ *HostRevocationAnchorServiceDependencies) {
+			c.HostIssuerCAPEM = nil
+		}},
+		{"issuer-trailing-data", func(c *HostRevocationAnchorServiceConfig, _ *HostRevocationAnchorServiceDependencies) {
+			c.HostIssuerCAPEM = append(append([]byte(nil), c.HostIssuerCAPEM...), []byte("unexpected")...)
+		}},
+		{"missing-signing-key", func(c *HostRevocationAnchorServiceConfig, _ *HostRevocationAnchorServiceDependencies) {
+			c.AnchorPrivateKeyPEM = nil
+		}},
+		{"public-signing-key", func(c *HostRevocationAnchorServiceConfig, _ *HostRevocationAnchorServiceDependencies) {
+			c.AnchorPrivateKeyPEM = pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: mustMarshalPKIX(t, anchorPublic)})
+		}},
+		{"host-ca-key-reuse", func(c *HostRevocationAnchorServiceConfig, _ *HostRevocationAnchorServiceDependencies) {
+			caDER, e := x509.MarshalPKCS8PrivateKey(hostCA.key)
+			if e != nil {
+				t.Fatal(e)
+			}
+			c.AnchorPrivateKeyPEM = pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: caDER})
+		}},
+		{"missing-scope", func(c *HostRevocationAnchorServiceConfig, _ *HostRevocationAnchorServiceDependencies) {
+			c.AnchorScope = ""
+		}},
+		{"missing-client-roots", func(c *HostRevocationAnchorServiceConfig, _ *HostRevocationAnchorServiceDependencies) {
+			c.Listener.ClientRoots = nil
+		}},
+		{"missing-client-leaf", func(c *HostRevocationAnchorServiceConfig, _ *HostRevocationAnchorServiceDependencies) {
+			c.Listener.ClientLeaf = [32]byte{}
+		}},
+		{"missing-tls-key", func(c *HostRevocationAnchorServiceConfig, _ *HostRevocationAnchorServiceDependencies) {
+			c.Listener.PrivateKeyPEM = nil
+		}},
+		{"nil-publisher", func(_ *HostRevocationAnchorServiceConfig, d *HostRevocationAnchorServiceDependencies) {
+			d.CheckpointAuthority = nil
+		}},
 		{"nil-clock", func(_ *HostRevocationAnchorServiceConfig, d *HostRevocationAnchorServiceDependencies) { d.Now = nil }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
