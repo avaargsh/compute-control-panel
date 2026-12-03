@@ -28,6 +28,42 @@ CCP_DISPOSABLE_KIND_SMOKE=1 bash scripts/kubeinventory_kind_smoke.sh
 
 The script does not accept an external kubeconfig or existing cluster for testing. The test itself skips unless `CCP_KIND_INVENTORY_SMOKE=1` and all required API/CA/token-file environment variables are set.
 
+## Joint ComputePool HTTP acceptance (CCP-12)
+
+With `CCP_KIND_HOST_LIVENESS_SMOKE=1`, the existing CI provisions the candidate
+Pool/Observer SQL and independent directory, grant-reader, observer and host
+writer logins in its disposable PostgreSQL database. The script additionally
+pins the cluster using the `kube-system` Namespace UID obtained from its freshly
+created administrative context, and checks that pin before and after the HTTP
+acceptance. The Lease ServiceAccount still has only Node LIST and one named Lease
+GET: no Namespace access is granted. This is an operator pin in the fixture,
+not runtime cluster-attestation logic.
+
+`TestKindComputePoolHTTP` assembles the existing unmounted
+`NewComputePoolReadHandler` using `CheckPoolReadDeployment` (host routes
+required), the SPIFFE workload authenticator, `NewPoolGrantReader`,
+`NewPoolHostAuthorityResolver`, the pinned `kubeinventory.Reader` and
+`NewPoolEvidenceFile`. The test executes actual TLS 1.3 requests and reads a
+private signed synthetic GPU inventory file. It checks that:
+
+- An unknown workload certificate cannot read inventory.
+- Host enrollment and a valid heartbeat without an authorized Pool host route
+  give one declared free device **without** coverage.
+- A persisted route plus fresh real Node/Lease evidence gives one declared free
+  device **on a covered host**, not verified physical capacity.
+- Switching the restricted reader to the denied ServiceAccount returns 502
+  before reading inventory; restoring the token restores coverage.
+- Revoking the HostIdentity grant inside the file read fences the second
+  authority read and subsequent requests; no stale counts are returned.
+- Explicit route revocation removes coverage without converting the signed
+  inventory into a physical availability claim.
+
+CI requires the exact test PASS and `verified_joint_pool_http_source_sha`.
+For local joint execution, provision the same disposable roles and SQL as the
+workflow, including `CCP_KIND_POOL_IDENTITY_DSN`; the non-joint inventory smoke
+is unchanged. No production route, database migrations, authorization bypass,
+physical GPU test or scheduler integration is introduced by this acceptance.
+
 ## Explicit evidence boundaries
 
 | Evidence | Source | This PR proves when CI passes |
