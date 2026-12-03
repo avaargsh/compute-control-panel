@@ -4,6 +4,11 @@ on:
   pull_request:
     paths:
       - 'charts/ccp-console-reader/**'
+      - 'scripts/package-candidate.sh'
+      - 'scripts/verify-candidate.py'
+      - 'scripts/test_verify_candidate.py'
+      - 'scripts/test-release-bundle.py'
+      - 'Makefile'
       - 'scripts/console_reader_helm_kind_smoke.sh'
       - 'cmd/ccp-console/browser_smoke.cjs'
       - '.github/workflows/console-reader-helm.yml'
@@ -42,6 +47,7 @@ jobs:
           log="$(mktemp)"
           trap 'rm -f "$log"' EXIT
           bash scripts/console_reader_helm_kind_smoke.sh | tee "$log"
+          grep -Fx "console_reader_bundle=PASS source_sha=$EXPECTED_SOURCE_SHA binary=verified_archive chart=verified_archive production=false" "$log"
           grep -Fx "console_reader_helm=PASS source_sha=$EXPECTED_SOURCE_SHA kind=real lifecycle=install,upgrade,uninstall rbac=node_list_only releases=isolated production=false" "$log"
           grep -Fx 'console_reader_browser=PASS upstream=real_kind tls=leaf_pin login=verified rbac_denial=verified hot_token_replacement=verified logout=verified physical_gpu=false' "$log"
           grep -Fx "console_reader_token=PASS source_sha=$EXPECTED_SOURCE_SHA kind=real source=console_preflight token=issued,rotated,revoked denied=verified survivor=verified listener=none physical_gpu_verified=false" "$log"

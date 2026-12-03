@@ -129,6 +129,23 @@ class CandidateTest(unittest.TestCase):
         self.prepare(files)
         self.denied("missing_required_files")
 
+    def test_missing_chart_file_even_with_consistent_checksums(self):
+        for name in sorted(verify.CHART_FILES):
+            with self.subTest(name=name):
+                files = self.files()
+                del files[name]
+                files["SHA256SUMS"] = "".join(
+                    f"{hashlib.sha256(data).hexdigest()}  ./{path}\n"
+                    for path, data in sorted(files.items()) if path != "SHA256SUMS"
+                ).encode()
+                self.prepare(files)
+                self.denied("missing_required_files")
+
+    def test_unexpected_chart_secret_rejected(self):
+        self.prepare(extra=[(ROOT + "/charts/ccp-console-reader/templates/secret.yaml",
+                             b"fixture, not a secret\n", tarfile.REGTYPE, "")])
+        self.denied("unexpected_file")
+
     def test_extra_payload(self):
         self.prepare(extra=[(ROOT + "/secret.txt", b"fake", tarfile.REGTYPE, "")])
         self.denied("unexpected_file")

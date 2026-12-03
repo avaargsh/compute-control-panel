@@ -136,6 +136,16 @@ job validates real compilation and packaging mechanics only; its archive is
 discarded, not published, and its SHA differs from the source being tested.
 Do not use rehearsal results as final release or license approval.
 
+## Install the optional Kubernetes Node reader identity
+
+The verified bundle includes the four-file `charts/ccp-console-reader/`
+Helm chart (not a Console deployment). From the extracted bundle root,
+follow [the reader chart guide](charts/ccp-console-reader/README.md) to
+install, upgrade and uninstall the list-only ServiceAccount and RBAC.
+The local Console still requires independently provisioned HTTPS/TLS,
+short-lived credentials and authorized cluster access. No Secret, token,
+workload or remote listener is shipped.
+
 ## Run a local preview
 
 No database or cluster is needed for the synthetic Demo:

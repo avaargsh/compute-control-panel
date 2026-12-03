@@ -33,6 +33,8 @@ class ReleaseBundleTest(unittest.TestCase):
         self.write("scripts/save-gpu-observation.sh", "fixture\n")
         for name in ("docs/operations/CANDIDATE-BUNDLE.md", "docs/product/LIVE-CONSOLE-LOCAL-QUICKSTART.md", "docs/product/DEMO-CONSOLE-QUICKSTART.md", "docs/security/CONSOLE-SESSION-V0.md", "native/nvml_probe/main.c", "native/nvml_probe/README.md", "migrations/0001_core.sql", "LICENSE", "NOTICE"):
             self.write(name, "fixture only\n")
+        for name in verify.CHART_FILES:
+            self.write(name, "fixture chart only\n")
         self.git("init", "-q")
         self.commit()
         self.pin()
@@ -98,6 +100,8 @@ done
         root = out / archive.name.removesuffix(".tar.gz")
         self.assertTrue((root / "LICENSE").is_file())
         self.assertTrue((root / "NOTICE").is_file())
+        for name in verify.CHART_FILES:
+            self.assertEqual((root / name).read_text(), "fixture chart only\n")
         self.assertEqual((root / "THIRD-PARTY-LICENSES.txt").read_text(), "third-party fixture only\n")
         for name in verify.BINARIES:
             self.assertIn("v0.1.0 (commit " + self.sha, subprocess.check_output([root / name, "--version"], text=True))
@@ -137,7 +141,7 @@ done
         archive = self.release()
         with tarfile.open(archive, "r:gz") as tar:
             members = [(m, tar.extractfile(m).read() if m.isfile() else None) for m in tar]
-        for mutation in ("version", "license", "third-party"):
+        for mutation in ("version", "license", "third-party", "chart"):
             with self.subTest(mutation=mutation):
                 import io
                 root = archive.name.removesuffix(".tar.gz")
@@ -147,8 +151,10 @@ done
                     files[key] = files[key].replace(b"version=v0.1.0", b"version=v0.2.0")
                 elif mutation == "license":
                     del files[root + "/LICENSE"]
-                else:
+                elif mutation == "third-party":
                     del files[root + "/THIRD-PARTY-LICENSES.txt"]
+                else:
+                    del files[root + "/charts/ccp-console-reader/Chart.yaml"]
                 manifest = root + "/SHA256SUMS"
                 files[manifest] = "".join(f"{hashlib.sha256(data).hexdigest()}  ./{name[len(root)+1:]}\n" for name, data in sorted(files.items()) if name != manifest).encode()
                 with tarfile.open(archive, "w:gz") as tar:

@@ -3,7 +3,7 @@
 set -Eeuo pipefail
 test "${CCP_DISPOSABLE_KIND_SMOKE:-}" = 1
 umask 077
-for tool in kind kubectl helm git go openssl base64 node curl timeout; do command -v "$tool" >/dev/null; done
+for tool in kind kubectl helm git go make python3 openssl base64 node curl timeout; do command -v "$tool" >/dev/null; done
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 revision="$(git rev-parse --verify HEAD)"
 [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
@@ -30,7 +30,21 @@ fi
 created=true
 kind create cluster --name "$name" --image "$image" --wait 180s
 test "$(kubectl config current-context)" = "kind-$name"
-chart=charts/ccp-console-reader
+# Exercise the same packaged bytes as a new local preview consumer.
+make package
+archive="dist/ccp-candidate-$revision-linux-$(go env GOARCH).tar.gz"
+mkdir -m 0700 "$work/install"
+python3 -B scripts/verify-candidate.py --expect-source "$revision" --extract-to "$work/install" "$archive"
+bundle="$work/install/$(basename "$archive" .tar.gz)"
+console_bin="$bundle/bin/ccp-console"
+build_date="$(date -u -d "@$(git show -s --format=%ct "$revision")" '+%Y-%m-%dT%H:%M:%SZ')"
+test "$("$console_bin" --version)" = "ccp-console candidate-$revision (commit $revision, built $build_date)"
+chart="$bundle/charts/ccp-console-reader"
+for file in charts/ccp-console-reader/Chart.yaml \
+  charts/ccp-console-reader/values.yaml \
+  charts/ccp-console-reader/README.md \
+  charts/ccp-console-reader/templates/reader.yaml; do cmp "$file" "$bundle/$file"; done
+printf 'console_reader_bundle=PASS source_sha=%s binary=verified_archive chart=verified_archive production=false\n' "$revision"
 helm version --short
 helm lint "$chart"
 release=ccp-reader
@@ -60,7 +74,6 @@ check_scope ccp-reader-b
 
 # Exercise the real Console reader, not just an impersonated RBAC decision.
 # All credentials stay in the disposable, private workspace.
-go build -o "$work/ccp-console" ./cmd/ccp-console
 kubectl config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 --decode > "$work/ca.pem"
 api="$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')"
 [[ "$api" == https://* ]]
@@ -75,7 +88,7 @@ done
 kubectl -n ccp-reader-a create serviceaccount denied-reader
 kubectl -n ccp-reader-a create token denied-reader --duration=10m > "$work/denied.token"
 console_source() {
-  "$work/ccp-console" -addr 127.0.0.1:8443 -tls-cert "$work/console.crt" \
+  "$console_bin" -addr 127.0.0.1:8443 -tls-cert "$work/console.crt" \
     -tls-key "$work/console.key" -admin-user admin -admin-bcrypt-file "$work/admin.bcrypt" \
     -tenant tenant-ci -project project-ci -cluster cluster-ci \
     -kube-api "$api" -kube-ca "$work/ca.pem" -kube-token-file "$1" \
@@ -107,7 +120,7 @@ export CCP_KIND_EXPECTED_NODE="$(kubectl get nodes -o jsonpath='{.items[0].metad
 export CCP_KIND_EXPECTED_UID="$(kubectl get nodes -o jsonpath='{.items[0].metadata.uid}')"
 test -n "$CCP_KIND_EXPECTED_NODE" && test -n "$CCP_KIND_EXPECTED_UID"
 pin="$(openssl x509 -in "$work/console.crt" -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | base64 -w0)"
-"$work/ccp-console" -addr 127.0.0.1:18443 -tls-cert "$work/console.crt" \
+"$console_bin" -addr 127.0.0.1:18443 -tls-cert "$work/console.crt" \
   -tls-key "$work/console.key" -admin-user admin -admin-bcrypt-file "$work/admin.bcrypt" \
   -tenant tenant-ci -project project-ci -cluster cluster-ci \
   -kube-api "$api" -kube-ca "$work/ca.pem" -kube-token-file "$work/browser.token" \

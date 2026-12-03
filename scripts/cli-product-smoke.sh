@@ -63,6 +63,14 @@ for guide in docs/product/LIVE-CONSOLE-LOCAL-QUICKSTART.md \
   grep -F "  ./$guide" "$bundle/SHA256SUMS"
 done
 test "$(find "$bundle/docs" -type f | wc -l)" -eq 3
+for file in charts/ccp-console-reader/Chart.yaml \
+  charts/ccp-console-reader/values.yaml \
+  charts/ccp-console-reader/README.md \
+  charts/ccp-console-reader/templates/reader.yaml; do
+  cmp "$file" "$bundle/$file"
+  grep -F "  ./$file" "$bundle/SHA256SUMS"
+done
+test "$(find "$bundle/charts" -type f | wc -l)" -eq 4
 for file in native/nvml_probe/main.c native/nvml_probe/README.md; do
   cmp "$file" "$bundle/$file"
   grep -F "  ./$file" "$bundle/SHA256SUMS"

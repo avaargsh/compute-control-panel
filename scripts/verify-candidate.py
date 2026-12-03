@@ -27,7 +27,13 @@ BINARIES = {
     "bin/migrate", "bin/kueue-observe",
 }
 EXECUTABLES = BINARIES | {"scripts/save-gpu-observation.sh"}
-REQUIRED = EXECUTABLES | {
+CHART_FILES = {
+    "charts/ccp-console-reader/Chart.yaml",
+    "charts/ccp-console-reader/values.yaml",
+    "charts/ccp-console-reader/README.md",
+    "charts/ccp-console-reader/templates/reader.yaml",
+}
+REQUIRED = EXECUTABLES | CHART_FILES | {
     "README.md", "BUILD-INFO.txt", "SHA256SUMS",
     "docs/product/LIVE-CONSOLE-LOCAL-QUICKSTART.md",
     "docs/product/DEMO-CONSOLE-QUICKSTART.md",
