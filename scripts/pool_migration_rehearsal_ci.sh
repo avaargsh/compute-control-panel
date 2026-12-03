@@ -173,6 +173,48 @@ for db in "$upgrade" "$fresh"; do
     -c 'GRANT SELECT ON public.compute_service_identities,public.compute_service_project_grants TO ccp_pool_rehearsal_identity_ci'
 done
 
+# A schema-only restore could pass while losing all business data. Seed
+# an actual identity and both active/revoked grants through the ordinary
+# directory tables so the existing audit triggers generate their history.
+psql_ci -d "$fresh" --single-transaction -f - <<'SQL'
+INSERT INTO public.compute_service_identities(spiffe_id,tenant_id,service_name)
+VALUES ('spiffe://ccp-ci.example/restore/reader','restore-ci','restore-reader');
+INSERT INTO public.compute_service_project_grants(spiffe_id,tenant_id,project_id,granted_by)
+VALUES ('spiffe://ccp-ci.example/restore/reader','restore-ci','active-project','restore-ci'),
+       ('spiffe://ccp-ci.example/restore/reader','restore-ci','revoked-project','restore-ci');
+UPDATE public.compute_service_project_grants SET status='REVOKED', updated_at=clock_timestamp()
+WHERE spiffe_id='spiffe://ccp-ci.example/restore/reader' AND project_id='revoked-project';
+SQL
+
+identity_snapshot() {
+  # Compare every field (including timestamps and audit before/after images),
+  # not just a count. Fixed sorting and UTC give a stable representation.
+  PGOPTIONS='-c timezone=UTC' psql_ci -d "$1" -At <<'SQL'
+SELECT to_jsonb(i) FROM public.compute_service_identities i ORDER BY spiffe_id;
+SELECT to_jsonb(g) FROM public.compute_service_project_grants g ORDER BY spiffe_id,project_id;
+SELECT to_jsonb(a) FROM public.compute_identity_directory_audit a ORDER BY event_id;
+SELECT last_value,is_called FROM public.compute_identity_directory_audit_event_id_seq;
+SQL
+}
+
+require_identity_fixture() {
+  local db="$1" status
+  test "$(psql_ci -d "$db" -Atc "SELECT count(*) FROM public.compute_service_identities WHERE spiffe_id='spiffe://ccp-ci.example/restore/reader' AND status='ACTIVE'")" = 1
+  test "$(psql_ci -d "$db" -Atc "SELECT count(*) FROM public.compute_identity_directory_audit WHERE spiffe_id='spiffe://ccp-ci.example/restore/reader'")" = 4
+  test "$(psql_ci -d "$db" -Atc "SELECT count(*) FROM public.compute_identity_directory_audit WHERE action='UPDATE' AND project_id='revoked-project' AND before_state->>'status'='ACTIVE' AND after_state->>'status'='REVOKED'")" = 1
+  # Real login, not a superuser impersonating it. Verify readable authorization
+  # state and a write denial with SQLSTATE 42501, not a connection failure.
+  status="$(PGPASSWORD=pool-rehearsal-ci-only psql_ci -U ccp_pool_rehearsal_identity_ci -d "$db" -Atc "SELECT g.status FROM public.compute_service_project_grants g JOIN public.compute_service_identities i USING (spiffe_id,tenant_id) WHERE i.service_name='restore-reader' AND i.status='ACTIVE' ORDER BY g.project_id")"
+  test "$status" = "$(printf 'ACTIVE\nREVOKED')"
+  if PGPASSWORD=pool-rehearsal-ci-only psql_ci -U ccp_pool_rehearsal_identity_ci -d "$db" --set=VERBOSITY=verbose \
+    -c "BEGIN; UPDATE public.compute_service_project_grants SET status='ACTIVE' WHERE project_id='revoked-project'; ROLLBACK;" > "$dir/identity-write-denied" 2>&1; then
+    echo 'identity reader unexpectedly permitted a grant write' >&2; exit 1
+  fi
+  grep -q '42501:' "$dir/identity-write-denied"
+}
+require_identity_fixture "$fresh"
+identity_snapshot "$fresh" > "$dir/backup-identity"
+
 # Restore the real migrated database into a third disposable database.
 # Cluster roles are already provisioned in this rehearsal; do not discard
 # ownership or ACLs. This is not a cross-cluster role recovery test.
@@ -218,6 +260,10 @@ cmp "$dir/backup-ledger" "$dir/restored-ledger"
 run_migrate "$restored" "$dir/migrations"
 ledger "$restored" > "$dir/restored-replay"
 cmp "$dir/restored-ledger" "$dir/restored-replay"
+require_identity_fixture "$restored"
+identity_snapshot "$restored" > "$dir/restored-identity"
+cmp "$dir/backup-identity" "$dir/restored-identity"
+echo 'pool_backup_restore_data=PASS identity=preserved grants=active,revoked audit=preserved sequence=preserved restricted_write=denied production=false'
 
 for db in "$upgrade" "$fresh" "$restored"; do
   printf 'postgres://ccp_pool_rehearsal_identity_ci:pool-rehearsal-ci-only@127.0.0.1:5432/%s?sslmode=disable\n' "$db" > "$dir/identity.dsn"
