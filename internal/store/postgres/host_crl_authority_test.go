@@ -381,11 +381,16 @@ func TestHostCRLAuthorityPostgresCAS(t *testing.T) {
 		t.Fatalf("independent publication: %v", err)
 	}
 	loadSigned(false)
-	replicated, err := hostidentity.PublishHostRevocationCheckpoint(ctx, a2, next.Anchor, [][]byte{raw5}, issuers, now)
+	replicated, err := hostidentity.ReconcileHostRevocationCheckpoint(ctx, a2, anchorReader, advanced, issuers, now)
 	if err != nil || replicated != advanced {
 		t.Fatalf("primary checkpoint catch-up: %v", err)
 	}
 	loadSigned(true)
+	replayed, err := hostidentity.ReconcileHostRevocationCheckpoint(ctx, a2, anchorReader, advanced, issuers, now)
+	if err != nil || replayed != advanced {
+		t.Fatalf("reconciliation replay: %v", err)
+	}
+	t.Log("host_crl_reconcile=PASS postgres=real clusters=2 authority_first=verified stale_primary=denied recovery=verified replay=noop production=false")
 	// Reconnect the anchor reader and rebuild the signer from committed
 	// state; the latest revision must survive the adapter lifecycle.
 	if err := anchorDB.Close(); err != nil {
