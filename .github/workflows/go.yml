@@ -464,6 +464,19 @@ jobs:
             echo 'authenticated ingress PostgreSQL acceptance was skipped' >&2
             exit 1
           fi
+      - name: Require dual PostgreSQL CRL authority through HostSession (no skip)
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+          CCP_DISPOSABLE_HOST_CRL_TEST: '1'
+          CCP_HOST_CRL_ANCHOR_DSN: postgres://postgres:anchor-ci@127.0.0.1:5433/postgres?sslmode=disable
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v -run '^TestHostSessionIngressDualPostgresRuntimeLifecycle$' ./internal/httpapi | tee host-session-dual-crl.log
+          grep -F -- '--- PASS: TestHostSessionIngressDualPostgresRuntimeLifecycle' host-session-dual-crl.log
+          grep -F -- 'host_session_dual_crl=PASS tls=1.3 clusters=2 signer=committed reader=restricted writer=restricted stale=denied recovery=verified revoked=denied connection=reused rows=unchanged replay=stable production=false' host-session-dual-crl.log
+          if grep -F -- '--- SKIP:' host-session-dual-crl.log; then exit 1; fi
+          printf 'verified_host_session_dual_crl_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
       - name: Require real CRL checkpoint PostgreSQL CAS (no skip)
         env:
           DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
