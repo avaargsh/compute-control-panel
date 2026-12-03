@@ -24,7 +24,7 @@ func TestHostSessionListenerLifecycle(t *testing.T) {
 	repo := &hostSessionIngressRepositoryStub{
 		fence: hostidentity.SessionFence{
 			Binding: hostidentity.Binding{HostID: "machine-001", ProviderID: "provider-001", ClusterScope: "cluster-001", NodeUID: "node-uid-001", Subject: hostSessionIngressSubject},
-			Epoch: 1, SessionID: "hs_listener_fixture", IssuedAt: now, ExpiresAt: now.Add(time.Minute),
+			Epoch:   1, SessionID: "hs_listener_fixture", IssuedAt: now, ExpiresAt: now.Add(time.Minute),
 		},
 	}
 	// Reuse httptest's loopback server identity only as a disposable TLS
