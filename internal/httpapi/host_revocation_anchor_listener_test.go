@@ -153,5 +153,81 @@ func TestHostRevocationAnchorListenerLifecycle(t *testing.T) {
 	if err := l.Serve(context.Background(), second); err == nil {
 		t.Fatal("closed listener reopened")
 	}
+	t.Run("cancel-in-flight", func(t *testing.T) {
+		blocked := &anchorListenerBlockingReader{
+			entered:  make(chan struct{}),
+			canceled: make(chan struct{}),
+		}
+		blockedSigner, err := hostidentity.NewHostRevocationAnchorSigner(blocked, key, scope, []*x509.Certificate{issuer.ca}, time.Now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		blockedOpts := opts
+		// Distinguish explicit shutdown from the ordinary signing timeout.
+		blockedOpts.AttemptTimeout = 10 * time.Second
+		blockedListener, err := NewHostRevocationAnchorListener(blockedSigner, blockedOpts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		socket, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer socket.Close()
+		life, stop := context.WithCancel(context.Background())
+		defer stop()
+		exited := make(chan error, 1)
+		go func() { exited <- blockedListener.Serve(life, socket) }()
+		remote, err := NewHostRevocationAnchorHTTPS("https://"+socket.Addr().String(), scope, roots, client, 10*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer remote.CloseIdleConnections()
+		result := make(chan error, 1)
+		go func() {
+			_, err := remote.ReadAnchor(context.Background(), scope, nonce)
+			result <- err
+		}()
+		select {
+		case <-blocked.entered:
+		case <-time.After(4 * time.Second):
+			t.Fatal("request did not enter authority reader")
+		}
+		stop()
+		select {
+		case <-blocked.canceled:
+		case <-time.After(3 * time.Second):
+			t.Fatal("shutdown did not cancel active reader")
+		}
+		select {
+		case err := <-result:
+			if err == nil {
+				t.Fatal("canceled signing request returned a proof")
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("canceled request did not return")
+		}
+		select {
+		case err := <-exited:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("authority did not finish bounded drain")
+		}
+		t.Log("host_anchor_inflight_cancel=PASS reader=canceled proof=denied drain=complete production=false")
+	})
 	t.Log("host_anchor_listener=PASS tls=1.3 pinned_leaf=true anonymous=denied health=isolated shutdown=closed production=false")
+}
+
+type anchorListenerBlockingReader struct {
+	entered  chan struct{}
+	canceled chan struct{}
+}
+
+func (r *anchorListenerBlockingReader) Load(ctx context.Context) (hostidentity.HostRevocationCheckpoint, error) {
+	close(r.entered)
+	<-ctx.Done()
+	close(r.canceled)
+	return hostidentity.HostRevocationCheckpoint{}, ctx.Err()
 }

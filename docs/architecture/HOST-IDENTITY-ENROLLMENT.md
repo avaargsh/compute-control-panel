@@ -257,3 +257,5 @@ The checked PostgreSQL constructors validate a live dedicated connection, requir
 ### Dedicated anchor listener lifecycle (unmounted candidate)
 
 The dedicated anchor listener constructs its own TLS 1.3 policy with explicitly provisioned client roots and pinned leaf, exposes only the challenge handler on its signing port, and uses bounded read, write, idle and shutdown budgets. Cancellation closes admission and cancels request contexts before HTTP drain. A separate local liveness handler is not mounted on the authority port and does not assert database readiness. The single-use listener does not bind a production socket, provision keys, start a separate process or demonstrate independent deployment.
+
+The lifecycle test also blocks a checkpoint read with a signing timeout longer than the shutdown budget. It requires explicit shutdown to cancel that read, deny the proof and complete the bounded drain rather than waiting for the ordinary signing timeout.
