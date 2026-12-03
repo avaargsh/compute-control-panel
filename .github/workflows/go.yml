@@ -82,6 +82,13 @@ jobs:
           done
           if grep -F -- '--- SKIP:' host-revocation-checkpoint.log; then exit 1; fi
           echo 'host_crl_checkpoint_contract=PASS cas=test_authority durability=unverified listener=none production=false'
+      - name: Require isolated HostSession listener lifecycle (no skip)
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v -run '^TestHostSessionListenerLifecycle$' ./internal/httpapi | tee host-session-listener.log
+          grep -F -- '--- PASS: TestHostSessionListenerLifecycle' host-session-listener.log
+          if grep -F -- '--- SKIP:' host-session-listener.log; then exit 1; fi
       - name: Show Go formatting diff on failure
         if: failure()
         shell: bash
