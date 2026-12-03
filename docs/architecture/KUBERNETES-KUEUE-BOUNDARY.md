@@ -148,7 +148,13 @@ and the original pinned Job UID. A fresh process validates the relist fence,
 then uses the existing inspect-only recovery worker to persist CREATE
 SUCCEEDED plus one typed RESOURCE_PRESENT observation and a reconciliation
 event. It independently checks the durable Workload is ACCEPTED and Allocation
-is PENDING. UID-fenced DELETE and successor checks remain separate.
+is PENDING. The relist smoke then uses the atomic `AcceptWorkloadDelete`
+repository boundary, advances the Workload to generation 2 and keeps the
+generation-1 Allocation RELEASING. It commits the exact UID DELETE and
+the causal outbox pair before claim/start/Apply. A fresh process recovers
+UNKNOWN by Inspect; independent database checks require the original
+Allocation to remain RELEASING even after TARGET_ABSENT, and retain the
+same-name successor conflict check.
 A live DELETE target must resolve to the original CREATE pin for its tenant,
 workload, provider, Job name and UID; its CREATE generation and fingerprint
 must still match the Job. A newer DELETE generation is allowed without

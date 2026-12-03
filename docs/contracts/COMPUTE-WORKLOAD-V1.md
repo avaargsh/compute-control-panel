@@ -196,12 +196,14 @@ Initial event types:
 | Event | Meaning |
 |---|---|
 | compute.workload.accepted.v1 | Workload, initial PENDING Allocation, bound CREATE ComputeOperation and acceptance intent durably committed |
+| compute.workload.delete_requested.v1 | New DELETE generation and RELEASING projections durably accepted; release not proven |
 | compute.workload.rejected.v1 | Request rejected before any provider dispatch |
 | compute.allocation.bound.v1 | Provider resource binding verified |
 | compute.allocation.observation-updated.v1 | New timestamped provider/Kubernetes/Kueue observation |
 | compute.allocation.releasing.v1 | Desired absence accepted; release not proven |
 | compute.allocation.released.v1 | Exact provider resource absence and applicable queue release verified |
-| compute.operation.pending.v1 | Durable CREATE operation intent is eligible for the dispatch worker |\n| compute.operation.unknown.v1 | Provider outcome ambiguous; reconciliation required |
+| compute.operation.pending.v1 | Durable accepted CREATE or DELETE intent is eligible for the dispatch worker, subject to applicable authorization and adapter fences |
+| compute.operation.unknown.v1 | Provider outcome ambiguous; reconciliation required |
 | compute.operation.reconciled.v1 | Compute UNKNOWN resolved with evidence |
 | compute.operation.manual-review.v1 | Automated provider reconciliation is unsafe |
 

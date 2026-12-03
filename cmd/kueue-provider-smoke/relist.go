@@ -46,6 +46,7 @@ func relistCreateRequest() provider.Request {
 func relistDeleteRequest(resourceID, uid string) provider.Request {
 	req := relistCreateRequest()
 	req.Kind = operation.Delete
+	req.DesiredGeneration++
 	req.OperationID = relistDeleteID
 	req.IdempotencyKey = "ccp-kind-relist-delete-key"
 	req.RequestDigest = "sha256:" + strings.Repeat("32", 32)
@@ -655,15 +656,21 @@ func relistJournalDelete(ctx context.Context, repo *postgres.Repository, store *
 	if remove.TargetResourceUID != pin.UID || remove.TargetResourceID != smokeNamespace+"/"+pin.Name {
 		return provider.KueueCreatePin{}, errors.New("delete request is not the pinned job")
 	}
-	pending, created, err := repo.CreateOperation(ctx, operation.Operation{
-		ID: remove.OperationID, TenantID: remove.TenantID, WorkloadID: remove.WorkloadID,
-		ProviderID: remove.ProviderID, IdempotencyKey: remove.IdempotencyKey,
-		RequestDigest: remove.RequestDigest, Generation: remove.DesiredGeneration, Version: 1,
-		Kind: operation.Delete, Status: operation.Pending,
-		TargetResourceID: remove.TargetResourceID, TargetResourceUID: remove.TargetResourceUID,
-	}, "operation-"+remove.OperationID, "kind-relist-delete")
+	pending, created, err := repo.AcceptWorkloadDelete(ctx, postgres.AcceptWorkloadDeleteParams{
+		Operation: operation.Operation{
+			ID: remove.OperationID, TenantID: remove.TenantID, WorkloadID: remove.WorkloadID,
+			ProviderID: remove.ProviderID, IdempotencyKey: remove.IdempotencyKey,
+			RequestDigest: remove.RequestDigest, Generation: remove.DesiredGeneration, Version: 1,
+			Kind: operation.Delete, Status: operation.Pending,
+			TargetResourceID: remove.TargetResourceID, TargetResourceUID: remove.TargetResourceUID,
+		},
+		CreateOperationID: pin.Request.OperationID,
+		WorkloadEventID:   "workload-" + remove.OperationID,
+		OperationEventID:  "operation-" + remove.OperationID,
+		CorrelationID:     "kind-relist-delete",
+	})
 	if err != nil || !created {
-		return provider.KueueCreatePin{}, fmt.Errorf("record delete operation: created=%t err=%v", created, err)
+		return provider.KueueCreatePin{}, fmt.Errorf("accept delete operation: created=%t err=%v", created, err)
 	}
 	claimed, err := repo.ClaimOperation(ctx, remove.TenantID, remove.OperationID, pending.Version, "relist-delete-writer", time.Minute)
 	if err != nil {
@@ -673,16 +680,30 @@ func relistJournalDelete(ctx context.Context, repo *postgres.Repository, store *
 	if err != nil {
 		return provider.KueueCreatePin{}, err
 	}
-	if _, err := adapter.Apply(ctx, remove); err != nil {
-		return provider.KueueCreatePin{}, fmt.Errorf("uid-fenced delete: %w", err)
+	// Dispatch from the committed intent, not a caller-supplied target.
+	remove = provider.Request{
+		OperationID: started.ID, TenantID: started.TenantID, WorkloadID: started.WorkloadID,
+		ProviderID: started.ProviderID, IdempotencyKey: started.IdempotencyKey,
+		RequestDigest: started.RequestDigest, DesiredGeneration: started.Generation, Kind: started.Kind,
+		TargetResourceID: started.TargetResourceID, TargetResourceUID: started.TargetResourceUID,
+	}
+	ack, applyErr := adapter.Apply(ctx, remove)
+	if applyErr == nil && (ack.OperationID != remove.OperationID || ack.RequestDigest != remove.RequestDigest) {
+		applyErr = errors.New("relist delete acknowledgement identity mismatch")
+	}
+	unknown, unknownErr := repo.MarkOperationUnknown(ctx, remove.TenantID, remove.OperationID, started.Version, "relist-delete-writer", started.FenceToken)
+	if unknownErr != nil {
+		return provider.KueueCreatePin{}, errors.Join(applyErr, unknownErr)
+	}
+	if unknown.Status != operation.Unknown || unknown.ProviderResourceUID != "" || unknown.TargetResourceUID != pin.UID {
+		return provider.KueueCreatePin{}, fmt.Errorf("delete journal was not UNKNOWN: %+v", unknown)
+	}
+	if applyErr != nil {
+		return provider.KueueCreatePin{}, fmt.Errorf("uid-fenced delete: %w", applyErr)
 	}
 	tomb, ok, err := store.GetDeleteTombstone(smokeNamespace, remove)
 	if err != nil || !ok || !tomb.Acknowledged || tomb.UID != pin.UID || tomb.Name != pin.Name {
 		return provider.KueueCreatePin{}, fmt.Errorf("delete tombstone not acknowledged: %+v present=%t err=%v", tomb, ok, err)
-	}
-	unknown, err := repo.MarkOperationUnknown(ctx, remove.TenantID, remove.OperationID, started.Version, "relist-delete-writer", started.FenceToken)
-	if err != nil || unknown.Status != operation.Unknown || unknown.ProviderResourceUID != "" || unknown.TargetResourceUID != pin.UID {
-		return provider.KueueCreatePin{}, fmt.Errorf("delete journal was not UNKNOWN: %+v err=%v", unknown, err)
 	}
 	return pin, nil
 }
@@ -796,11 +817,20 @@ func relistRecoverDelete(getenv func(string) string, out io.Writer) error {
 	if err != nil || obs.Result != operation.TargetAbsent || obs.TargetResourceUID != pin.UID || obs.ResourceUID != "" {
 		return fmt.Errorf("fresh inspect was not TARGET_ABSENT: %+v err=%v", obs, err)
 	}
+	details, err := repo.GetWorkloadDetails(ctx, remove.TenantID, remove.WorkloadID)
+	if err != nil || details.Workload.DesiredGeneration != int64(remove.DesiredGeneration) ||
+		details.Workload.DesiredState != "DELETE_REQUESTED" || details.Workload.ObservedPhase != "RELEASING" ||
+		len(details.Allocations) != 1 || details.Allocations[0].AllocationID != relistAllocation ||
+		details.Allocations[0].DesiredGeneration != int64(pin.Request.DesiredGeneration) ||
+		details.Allocations[0].Phase != "RELEASING" {
+		return fmt.Errorf("unexpected delete recovery projection: %v", err)
+	}
 	return writeDurable(out, relistReport{
 		Phase: "recover-delete", Status: string(next.Status), Projection: "NOT_READY",
 		Result: string(obs.Result), TargetUID: pin.UID, JobName: pin.Name,
 		AbsenceObserved: true, TombstoneDurable: true, Acknowledged: true,
 		OperationID: relistDeleteID, PinDurable: true,
+		AllocationID: relistAllocation, AllocationPhase: "RELEASING",
 	})
 }
 
