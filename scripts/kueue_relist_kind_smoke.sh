@@ -95,6 +95,7 @@ fi
 jq -e '
   .phase == "record" and (.projection == "NOT_READY" or .projection == "UNKNOWN") and
   .result == "RESOURCE_PRESENT" and .status == "UNKNOWN" and .pin_durable == true and
+  .allocation_id == "allocation-kind-relist" and .allocation_phase == "PENDING" and
   (.workload_uid | type == "string" and length > 0) and
   (.workload_resource_version | type == "string" and length > 0) and
   (.job_uid | type == "string" and length > 0) and
@@ -155,6 +156,12 @@ for _ in $(seq 1 90); do
 done
 admitted_for_job || { echo "job was not admitted while CCP was stopped" >&2; exit 1; }
 pod_placed_for_job || { echo "pod was not scheduled while CCP was stopped" >&2; exit 1; }
+# This is the inert CPU pause container, not GPU execution or Allocation READY.
+kubectl -n "$ns" wait --for=condition=Ready pod -l "batch.kubernetes.io/controller-uid=$job_uid" --timeout=120s
+kubectl -n "$ns" get pods -l "batch.kubernetes.io/controller-uid=$job_uid" -o json | jq -e '
+  [.items[] | select(.status.phase == "Running" and
+    (.status.containerStatuses | length) == 1 and
+    all(.status.containerStatuses[]; .state.running != null))] | length == 1' >/dev/null
 kubectl -n "$ns" annotate job "$job_name" ccp.example/relist-watch=dropped --overwrite >/dev/null
 live_job_rv="$(kubectl -n "$ns" get job "$job_name" -o jsonpath='{.metadata.resourceVersion}')"
 [[ -n "$live_job_rv" && "$live_job_rv" != "$recorded_job_rv" ]] || {
@@ -236,6 +243,42 @@ admitted_for_job || { echo "converged job is no longer admitted" >&2; exit 1; }
   echo "fresh relist process replayed the create journal" >&2
   exit 1
 }
+
+echo "relist: recover accepted CREATE by Inspect, without promoting Allocation"
+if ! run_relist "$dir/relist-recover-create.json" relist recover-create; then
+  cat "$dir/relist-recover-create.json.err" >&2 || true
+  exit 1
+fi
+jq -e --arg uid "$job_uid" --arg name "$job_name" '
+  .phase == "recover-create" and .status == "SUCCEEDED" and .result == "RESOURCE_PRESENT" and
+  .projection == "NOT_READY" and .pin_durable == true and .job_uid == $uid and .job_name == $name and
+  .operation_id == "ccp-kind-relist-create" and
+  .allocation_id == "allocation-kind-relist" and .allocation_phase == "PENDING" and
+  .allocated == false and .active == false and .ready == false and
+  .costable == false and .released == false and .release_attested == false' \
+  "$dir/relist-recover-create.json" >/dev/null
+# Independent catalog checks: exactly the accepted Workload/Allocation/Operation,
+# initial dispatch events, and one typed reconciliation for the live Job UID.
+[[ "$(docker exec -e PGPASSWORD=compute-ci "$pg_name" psql -U postgres -d postgres -tA -v ON_ERROR_STOP=1 -c \
+  "SELECT w.observed_phase || '|' || a.phase || '|' || o.status || '|' || o.provider_resource_uid
+   FROM public.compute_workloads w
+   JOIN public.compute_allocations a ON a.tenant_id=w.tenant_id AND a.allocation_id=w.latest_allocation_id AND a.workload_id=w.workload_id
+   JOIN public.compute_operations o ON o.tenant_id=a.tenant_id AND o.allocation_id=a.allocation_id AND o.workload_id=w.workload_id AND o.provider_id=a.provider_id
+   WHERE w.tenant_id='tenant-a' AND w.workload_id='workload-relist' AND a.allocation_id='allocation-kind-relist' AND o.compute_operation_id='ccp-kind-relist-create'")" == "ACCEPTED|PENDING|SUCCEEDED|$job_uid" ]] || {
+  echo "accepted CREATE projection or pinned UID differs from durable rows" >&2; exit 1
+}
+[[ "$(docker exec -e PGPASSWORD=compute-ci "$pg_name" psql -U postgres -d postgres -tA -v ON_ERROR_STOP=1 -c \
+  "SELECT count(*) || '|' || coalesce(min(provider_resource_uid),'') FROM public.compute_resource_observations WHERE tenant_id='tenant-a' AND compute_operation_id='ccp-kind-relist-create' AND operation_result='RESOURCE_PRESENT'")" == "1|$job_uid" ]] || {
+  echo "expected exactly one matching provider observation" >&2; exit 1
+}
+[[ "$(docker exec -e PGPASSWORD=compute-ci "$pg_name" psql -U postgres -d postgres -tA -v ON_ERROR_STOP=1 -c \
+  "SELECT count(*) FILTER (WHERE event_type='compute.workload.accepted.v1') || '|' ||
+          count(*) FILTER (WHERE event_type='compute.operation.pending.v1') || '|' ||
+          count(*) FILTER (WHERE event_type='compute.operation.reconciled.v1')
+   FROM public.compute_outbox_events WHERE tenant_id='tenant-a' AND aggregate_id IN ('workload-relist','ccp-kind-relist-create')")" == "1|1|1" ]] || {
+  echo "expected exactly three acceptance/reconciliation events" >&2; exit 1
+}
+echo "workload_kueue_acceptance=PASS postgres=real kind=real accepted_before_apply=true cpu_pod_running=true create=SUCCEEDED allocation=PENDING ready=false physical_gpu=false"
 
 echo "relist: journaled UID-fenced DELETE, then a fresh Inspect"
 kubectl -n "$ns" get job "$job_name" -o json | jq '

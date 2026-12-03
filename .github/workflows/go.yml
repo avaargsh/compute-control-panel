@@ -521,6 +521,17 @@ jobs:
           grep -F -- 'provider_drain_http=PASS mtls=1.3 postgres=real logins=separate unregistered=503 retry_registered=202 stale_selection=503 new_acceptance=denied replay=stable writes=1/1/1/2 audit=2 workload_policy=fixture physical_gpu=false' provider-drain-http-pg.log
           if grep -F -- '--- SKIP:' provider-drain-http-pg.log; then exit 1; fi
           printf 'verified_provider_drain_http_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
+      - name: Require durable acceptance before Kueue Apply (no skip)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v -run '^TestRelistAcceptedCreatePostgres$' ./cmd/kueue-provider-smoke | tee workload-kueue-pg.log
+          grep -F -- '--- PASS: TestRelistAcceptedCreatePostgres' workload-kueue-pg.log
+          grep -F -- 'relist_acceptance_pg=PASS postgres=real apply_after_commit=true unknown_provider=denied drain=denied replay=no_apply lost_ack=UNKNOWN recovery=SUCCEEDED allocation=PENDING adapter=fixture physical_gpu=false' workload-kueue-pg.log
+          if grep -F -- '--- SKIP:' workload-kueue-pg.log; then exit 1; fi
+          printf 'verified_workload_kueue_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
       - name: Require real PostgreSQL release Generation/UID fence test (no skip)
         shell: bash
         env:

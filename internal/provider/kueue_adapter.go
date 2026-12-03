@@ -296,13 +296,6 @@ func (a *KueueJobAdapter) recordDelete(req Request, name, uid string, acknowledg
 	return a.bindings.PutDeleteTombstone(a.namespace, req, name, uid, acknowledged)
 }
 
-func (a *KueueJobAdapter) pinnedUIDForName(name string) (string, bool, error) {
-	if a == nil || a.bindings == nil {
-		return "", false, ErrInvalidKueueObservation
-	}
-	return a.bindings.CreatePinUID(a.namespace, name)
-}
-
 // jobConflictReason reports why this Job must not be adopted. A pinned UID is
 // never moved onto a successor object that reused the name.
 func (a *KueueJobAdapter) jobConflictReason(req Request, name string, meta kubeMeta) (string, bool, error) {
@@ -719,21 +712,32 @@ func (a *KueueJobAdapter) deleteConflictReason(req Request, name string, meta ku
 	if meta.UID != req.TargetResourceUID {
 		return "JOB_UID_REPLACED", true, nil
 	}
-	got := meta.Annotations
-	if got[kueueAnnotationDesiredGeneration] != strconv.FormatUint(req.DesiredGeneration, 10) {
-		return "RESOURCE_GENERATION_SUPERSEDED", true, nil
+	// DELETE is a new desired generation; the live Job retains its immutable
+	// CREATE generation and operation fingerprint. Resolve the original pin
+	// rather than trusting the DELETE generation or mutable Job annotations.
+	if a.bindings == nil {
+		return "", false, ErrInvalidKueueObservation
 	}
-	if got[kueueAnnotationTenantID] != req.TenantID ||
-		got[kueueAnnotationWorkloadID] != req.WorkloadID ||
-		got[kueueAnnotationProviderID] != req.ProviderID {
-		return "JOB_IDENTITY_MISMATCH", true, nil
-	}
-	pinUID, pinned, err := a.pinnedUIDForName(name)
+	pin, pinned, err := a.bindings.GetCreatePinByJob(a.namespace, req.TenantID, name)
 	if err != nil {
 		return "", false, err
 	}
-	if pinned && pinUID != req.TargetResourceUID {
+	if !pinned {
+		return "MISSING_AUTHORITATIVE_OPERATION", true, nil
+	}
+	if pin.UID != req.TargetResourceUID {
 		return "JOB_UID_REPLACED", true, nil
+	}
+	if pin.Namespace != a.namespace || pin.Name != name || pin.Request.Kind != operation.Create ||
+		pin.Request.Validate() != nil || pin.Request.TenantID != req.TenantID ||
+		pin.Request.WorkloadID != req.WorkloadID || pin.Request.ProviderID != req.ProviderID {
+		return "JOB_IDENTITY_MISMATCH", true, nil
+	}
+	if req.DesiredGeneration < pin.Request.DesiredGeneration {
+		return "RESOURCE_GENERATION_SUPERSEDED", true, nil
+	}
+	if reason, conflict, err := a.jobConflictReason(pin.Request, name, meta); err != nil || conflict {
+		return reason, conflict, err
 	}
 	intent, ok, err := a.lookupDelete(req)
 	if err != nil {
