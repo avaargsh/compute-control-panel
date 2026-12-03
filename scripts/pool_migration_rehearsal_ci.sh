@@ -28,17 +28,20 @@ done
 printf 'pool_migration_main_baseline_sha=%s\n' "$main_sha"
 upgrade=ccp_pool_upgrade_ci
 fresh=ccp_pool_fresh_ci
+restored=ccp_pool_restored_ci
 psql_ci() { psql -X --set=ON_ERROR_STOP=1 "$@"; }
-test "$(psql_ci -d postgres -Atc "SELECT count(*) FROM pg_catalog.pg_database WHERE datname IN ('$upgrade','$fresh')")" = 0
+test "$(psql_ci -d postgres -Atc "SELECT count(*) FROM pg_catalog.pg_database WHERE datname IN ('$upgrade','$fresh','$restored')")" = 0
 test "$(psql_ci -d postgres -Atc "SELECT count(*) FROM pg_catalog.pg_roles WHERE rolname IN ('ccp_pool_grant_owner','ccp_pool_grant_reader','ccp_pool_rehearsal_identity_ci','ccp_pool_rehearsal_reader_ci')")" = 0
 dir="$(mktemp -d)"
 upgrade_created=0
 fresh_created=0
+restored_created=0
 roles_created=0
 logins_created=0
 cleanup() {
   local rc=$?
   trap - EXIT
+  if (( restored_created )); then dropdb --force "$restored" || rc=1; fi
   if (( fresh_created )); then dropdb --force "$fresh" || rc=1; fi
   if (( upgrade_created )); then dropdb --force "$upgrade" || rc=1; fi
   if (( logins_created )); then
@@ -168,6 +171,55 @@ for db in "$upgrade" "$fresh"; do
   psql_ci -d "$db" --single-transaction \
     -c 'GRANT USAGE ON SCHEMA public TO ccp_pool_rehearsal_identity_ci' \
     -c 'GRANT SELECT ON public.compute_service_identities,public.compute_service_project_grants TO ccp_pool_rehearsal_identity_ci'
+done
+
+# Restore the real migrated database into a third disposable database.
+# Cluster roles are already provisioned in this rehearsal; do not discard
+# ownership or ACLs. This is not a cross-cluster role recovery test.
+server_version="$(psql_ci -d postgres -Atc 'SHOW server_version_num')"
+printf 'pool_restore_server_version=%s\n' "$server_version"
+test "$server_version" -ge 160000
+test "$server_version" -lt 170000
+dump_tool=(pg_dump)
+restore_tool=(pg_restore)
+service_container="${CCP_POOL_REHEARSAL_POSTGRES_CONTAINER:-}"
+if [[ -n "$service_container" ]]; then
+  # Use the exact workflow service, not a guessed container or runner PATH.
+  [[ "$service_container" =~ ^[0-9a-f]{64}$ ]]
+  service_exec=(docker exec -i -e PGPASSWORD "$service_container")
+  host_system="$(psql_ci -d postgres -Atc 'SELECT system_identifier FROM pg_control_system()')"
+  service_system="$("${service_exec[@]}" psql -X -h 127.0.0.1 -U postgres -d postgres -Atc 'SELECT system_identifier FROM pg_control_system()')"
+  test -n "$host_system" && test "$host_system" = "$service_system"
+  dump_tool=("${service_exec[@]}" pg_dump)
+  restore_tool=("${service_exec[@]}" pg_restore)
+elif [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+  echo 'pool restore requires exact PostgreSQL service container in hosted CI' >&2
+  exit 1
+elif [[ -x /usr/lib/postgresql/16/bin/pg_dump && -x /usr/lib/postgresql/16/bin/pg_restore ]]; then
+  dump_tool=(/usr/lib/postgresql/16/bin/pg_dump)
+  restore_tool=(/usr/lib/postgresql/16/bin/pg_restore)
+fi
+dump_version="$("${dump_tool[@]}" --version)"
+restore_version="$("${restore_tool[@]}" --version)"
+printf 'pool_restore_dump_client=%s\npool_restore_restore_client=%s\n' "$dump_version" "$restore_version"
+if [[ "$dump_version" != 'pg_dump (PostgreSQL) 16.'* || "$restore_version" != 'pg_restore (PostgreSQL) 16.'* ]]; then
+  echo 'pool restore requires PostgreSQL 16 dump and restore clients' >&2
+  exit 1
+fi
+"${dump_tool[@]}" --host=127.0.0.1 --port=5432 --username=postgres --format=custom "$fresh" > "$dir/fresh.dump"
+test -s "$dir/fresh.dump"
+createdb --template=template0 "$restored"
+restored_created=1
+"${restore_tool[@]}" --host=127.0.0.1 --port=5432 --username=postgres --exit-on-error --single-transaction --dbname="$restored" < "$dir/fresh.dump"
+require_pool_functions "$restored"
+ledger "$fresh" > "$dir/backup-ledger"
+ledger "$restored" > "$dir/restored-ledger"
+cmp "$dir/backup-ledger" "$dir/restored-ledger"
+run_migrate "$restored" "$dir/migrations"
+ledger "$restored" > "$dir/restored-replay"
+cmp "$dir/restored-ledger" "$dir/restored-replay"
+
+for db in "$upgrade" "$fresh" "$restored"; do
   printf 'postgres://ccp_pool_rehearsal_identity_ci:pool-rehearsal-ci-only@127.0.0.1:5432/%s?sslmode=disable\n' "$db" > "$dir/identity.dsn"
   printf 'postgres://ccp_pool_rehearsal_reader_ci:pool-rehearsal-ci-only@127.0.0.1:5432/%s?sslmode=disable\n' "$db" > "$dir/reader.dsn"
   (
@@ -179,6 +231,7 @@ for db in "$upgrade" "$fresh"; do
     grep -Fx 'pool_database_preflight=PASS mode=read-only host_routes=required listener=false' "$db.check"
   )
 done
+echo 'pool_backup_restore=PASS postgres=real format=custom ledger=preserved replay=noop pool_preflight=passed roles=existing candidate_sql=source_only production=false'
 echo 'pool_full_install_cli=PASS postgres=real paths=upgrade,fresh host_routes=required listener=none production=false'
 printf '\n-- intentional rehearsal checksum drift\n' >> "$dir/migrations/$candidate"
 if run_migrate "$upgrade" "$dir/migrations" > "$dir/drift" 2>&1; then

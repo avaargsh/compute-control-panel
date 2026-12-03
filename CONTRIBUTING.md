@@ -1,10 +1,10 @@
 # Contributing
 
-This guide is how to clone the repository, run the local checks, try the synthetic Demo, and open a pull request. It records commands that were run on a checkout of `main` at `f69714346419ba73cd375514876956527bb4d37d`.
+This guide is how to clone the repository, run the local checks, try the synthetic Demo, and open a pull request. The toolchain, `make help`, `make build`, `make lint`, `make test`, `make demo`, `make clean`, and Node static checks below were run on a fresh checkout of `main` at `57a4f77f1cd6f0f93f2259a208b3823563659e30`. PostgreSQL, kind, Docker, and the Python unittest counts later in this guide were not re-run on that checkout. Those paragraphs still describe the earlier checkout `f69714346419ba73cd375514876956527bb4d37d`.
 
 ## License
 
-This repository has no `LICENSE` file. A license has not been chosen yet. Contributions are pending that license choice.
+Compute Control Panel project code is licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for attribution. Third-party components retain their own license terms and notices.
 
 ## Prerequisites
 
@@ -15,9 +15,19 @@ Install these before the local loop:
 - Go **1.27.0 or newer**. [`go.mod`](go.mod) declares `go 1.27.0`. GitHub Actions installs Go **1.27.4** and sets `GOTOOLCHAIN=local` in [`.github/workflows/go.yml`](.github/workflows/go.yml), [`.github/workflows/inventory-kind-smoke.yml`](.github/workflows/inventory-kind-smoke.yml), and [`.github/workflows/kueue-kind-smoke.yml`](.github/workflows/kueue-kind-smoke.yml). The Makefile does not download a toolchain.
 - Python 3, for the workflow unit tests below. Contract validation pins Python 3.12 in [`.github/workflows/contracts.yml`](.github/workflows/contracts.yml). The checks here used Python 3.12.3.
 
-The machine used for the checks below had `/usr/bin/go` report `go version go1.22.2 linux/amd64` when `GOTOOLCHAIN=local`. That toolchain is older than `go.mod`. With the default `GOTOOLCHAIN=auto`, `go version` reported `go version go1.27.0 linux/amd64`, and the Make targets below ran with that toolchain. Install a Go release that is 1.27.0 or newer so a `GOTOOLCHAIN=local` environment matches CI. CI itself pins 1.27.4.
+The check at `57a4f77f1cd6f0f93f2259a208b3823563659e30` put Go 1.27.4 first on `PATH`. `GOTOOLCHAIN=local go version` printed `go version go1.27.4 linux/amd64`. `/usr/bin/go` on that machine is older (`go version go1.22.2 linux/amd64`). `make` sets `GOTOOLCHAIN=local`, so it does not use a toolchain that plain `go version` would download. With `/usr/bin/go` first on `PATH`, `make demo` stops before listening:
 
-Node.js is required only for the Demo Console static checks. [The Demo quickstart](docs/product/DEMO-CONSOLE-QUICKSTART.md) says Node.js 22 or newer. The check here used Node `v22.23.4`. `make demo` itself does not need Node, npm, PostgreSQL, Kubernetes, or a GPU.
+```text
+Starting synthetic Demo Console. Open http://127.0.0.1:8081 in a browser on this machine.
+This process is not production, is not authenticated, and rejects non-loopback binds.
+go run ./cmd/ccp-demo -addr 127.0.0.1:8081
+go: go.mod requires go >= 1.27.0 (running go 1.22.2; GOTOOLCHAIN=local)
+make: *** [Makefile:64: demo] Error 1
+```
+
+Install a Go release that is 1.27.0 or newer and select it on `PATH` before the Make targets. CI itself pins 1.27.4.
+
+Node.js is required only for the Demo Console static checks. [The Demo quickstart](docs/product/DEMO-CONSOLE-QUICKSTART.md) says Node.js 22 or newer. The check at this commit used Node `v22.23.5`. `make demo` itself does not need Node, npm, PostgreSQL, Kubernetes, or a GPU.
 
 ### PostgreSQL (optional)
 
@@ -71,13 +81,16 @@ make test
 make demo
 ```
 
-`git clone https://github.com/avaargsh/compute-control-panel.git` completed with `HEAD` `f69714346419ba73cd375514876956527bb4d37d`. The Make targets were run in that same checkout.
+`git rev-parse HEAD` in the checkout used for these commands printed `57a4f77f1cd6f0f93f2259a208b3823563659e30`. The Make targets were run there with Go 1.27.4.
 
 `make help` prints:
 
 ```text
 Targets:
-  make build  - compile ccp-demo, compute-control-panel, migrate, and kueue-observe into bin/
+  make build  - compile ccp-demo, ccp-console, compute-control-panel, migrate, and kueue-observe into bin/
+               VERSION defaults to git describe --tags --always --dirty, or dev when git is unavailable.
+               Override with: make build VERSION=<version>
+  make package - build an unsigned native Linux candidate bundle in dist/ (clean source, no bin/)
   make lint   - gofmt -l ., go vet ./..., and go mod verify (no database, no cluster)
   make test   - go test -race -count=1 ./... (PostgreSQL tests skip without DATABASE_URL)
   make demo   - synthetic Demo Console on 127.0.0.1:8081 (loopback only, not authenticated)
@@ -86,10 +99,10 @@ Targets:
 
 Observed results on this checkout:
 
-- `make build` wrote `bin/ccp-demo`, `bin/compute-control-panel`, `bin/migrate`, and `bin/kueue-observe`. [`/.gitignore`](.gitignore) ignores `/bin/`.
+- `make build` wrote `bin/ccp-demo`, `bin/ccp-console`, `bin/compute-control-panel`, `bin/migrate`, and `bin/kueue-observe`. [`.gitignore`](.gitignore) ignores `/bin/` and `/dist/`.
 - `make lint` ran `gofmt -l .`, `go vet ./...`, and `go mod verify`, and ended with `all modules verified`.
-- `make test` exited 0. Every package with tests reported `ok`. `cmd/migrate`, `cmd/pd-jobset-provider-smoke`, and `internal/identity` reported `[no test files]`. Database and kind tests skipped, as described above. This is the race command from Go validation, not the full workflow: the workflow also migrates PostgreSQL 16 and repeats the SIGKILL recovery test.
-- `make demo` stays in the foreground. It prints `Starting synthetic Demo Console`, then the process prints `CCP Demo — synthetic observations only: http://127.0.0.1:8081` and `No production credentials, devices or Kubernetes resources are accessed.` The command is `go run ./cmd/ccp-demo -addr 127.0.0.1:8081`. It accepts only a `127.0.0.1` bind. Open `http://127.0.0.1:8081` on the same machine. It is not an authenticated console.
+- `make test` exited 0. Every package with tests reported `ok`. `cmd/migrate` reported `ok`. `cmd/pd-jobset-provider-smoke`, `internal/identity`, and `internal/pdtest` reported `[no test files]`. This non-verbose run does not print skip text. Packages that need PostgreSQL or kind were not exercised. This is the race command from Go validation, not the full workflow: the workflow also migrates PostgreSQL 16 and repeats the SIGKILL recovery test.
+- `make demo` stays in the foreground. Make prints `Starting synthetic Demo Console. Open http://127.0.0.1:8081 in a browser on this machine.` and `This process is not production, is not authenticated, and rejects non-loopback binds.` The process then prints `CCP Demo — synthetic observations only: http://127.0.0.1:8081` and `No production credentials, devices or Kubernetes resources are accessed.` The command is `go run ./cmd/ccp-demo -addr 127.0.0.1:8081`. It accepts only a `127.0.0.1` bind. Open `http://127.0.0.1:8081` on the same machine. A headless load of that URL showed Dashboard, Clusters, and GPUs navigation and the banner `模拟数据 · 非真实 GPU 监控`, with source `synthetic/demo`. It is not an authenticated console.
 
 Check the synthetic API from another terminal:
 
@@ -97,7 +110,7 @@ Check the synthetic API from another terminal:
 curl -fsS http://127.0.0.1:8081/api/v1/observations
 ```
 
-On this run, `GET /api/v1/observations` returned HTTP 200 with `"data_mode":"demo"` and every item `"source":"synthetic/demo"`. `GET /` returned HTTP 200. Stop the process with Ctrl-C. Make then reports `make: *** [Makefile:47: demo] Error 1` because the foreground server was interrupted.
+On this run, `GET /api/v1/observations` returned HTTP 200 with `"data_mode":"demo"` and every item `"source":"synthetic/demo"`. `GET /` returned HTTP 200. Stop the process with Ctrl-C. Make then reports `make: *** [Makefile:64: demo] Error 1` because the foreground server was interrupted.
 
 `make clean` deletes `bin/` and leaves the Go build cache in place. After it ran, `bin/` was gone.
 
@@ -105,13 +118,13 @@ More on what the Demo does and does not show: [docs/product/DEMO-CONSOLE-QUICKST
 
 ## What CI runs on a pull request
 
-These workflows live in [`.github/workflows/`](.github/workflows). The README [current status](README.md#current-status-2026-11-24) says green Go, Migration Lineage, and Main PR Evidence workflows are real results and are not required GitHub merge checks while branch protection and rulesets are absent. Read that section for the live governance note. Do not treat a green check as physical GPU acceptance.
+These workflows live in [`.github/workflows/`](.github/workflows). The README [current status](README.md#current-status-2026-11-24) says green Go, Migration Lineage, and Main PR Evidence workflows are real results and are not required GitHub merge checks while branch protection and rulesets are absent. Read that section for the live governance note. Do not treat a green check as physical GPU acceptance. The Demo Console row below was re-run at the commit in the introduction. The Python rows were not.
 
 | Workflow | When a pull request runs it | Local equivalent that was run |
 |---|---|---|
 | [Go validation](.github/workflows/go.yml) | Every `pull_request` | `make lint`, `make test`, and the script unit tests below. The PostgreSQL 16 migrate, constraint, and non-skip recovery steps were not run locally. |
 | [Contract validation](.github/workflows/contracts.yml) | Changes under `docs/contracts/**` or to the workflow file | The Python 3.12 commands below. 17 tests, `OK`. |
-| [Demo Console static checks](.github/workflows/demo-console.yml) | Changes under `cmd/ccp-demo/**`, `internal/demoinventory/**`, `internal/observation/**`, or to the workflow file | The Node commands below. 3 tests passed. |
+| [Demo Console static checks](.github/workflows/demo-console.yml) | Changes under `cmd/ccp-demo/**`, `cmd/ccp-console/**`, `internal/consoleauth/**`, `internal/kubeinventory/**`, `internal/httpapi/**`, `internal/consoleui/**`, `internal/demoinventory/**`, `internal/observation/**`, or to the workflow file | The Node commands below. 89 tests passed. |
 | [Compute Economics Contract Validation](.github/workflows/compute-economics-contracts.yml) | Changes under the economics schema, registry, docs, or test paths listed in the workflow | The virtualenv commands below. 23 tests, `OK`. |
 | [Kubernetes inventory real-kind L2](.github/workflows/inventory-kind-smoke.yml) | The inventory paths listed above | Not started. The script exits 2 until `CCP_DISPOSABLE_KIND_SMOKE=1`, and kind was not installed. |
 | [Kueue real-controller kind smoke](.github/workflows/kueue-kind-smoke.yml) | Pull requests whose base is `main`. The kind cluster runs only when the scope job prints `kind=required`. | Not started. See the kind section above. |
@@ -138,11 +151,11 @@ The workflow installs [`docs/contracts/requirements-contracts.txt`](docs/contrac
 Demo Console static checks, when those paths change:
 
 ```bash
-node --check cmd/ccp-demo/assets/app.js
+node --check internal/consoleui/assets/app.js
 node --test cmd/ccp-demo/app_test.cjs
 ```
 
-`node --version` printed `v22.23.4`. `node --check` exited 0. `node --test` passed 3 tests. The workflow also checks that these strings are present: `模拟数据 · 非真实 GPU 监控` in `cmd/ccp-demo/assets/index.html`, `payload.data_mode !== "demo"` in `cmd/ccp-demo/assets/app.js`, and both `host != "127.0.0.1"` and `No production credentials` in `cmd/ccp-demo/main.go`. Each of those checks matched.
+`node --version` printed `v22.23.5`. `node --check` exited 0. `node --test` passed 89 tests. The workflow also checks that these strings are present: `模拟数据 · 非真实 GPU 监控` in `internal/consoleui/assets/index.html`, `readObservationSnapshot("demo")` in `internal/consoleui/assets/app.js`, and both `host != "127.0.0.1"` and `No production credentials` in `cmd/ccp-demo/main.go`. Each of those checks matched on this checkout.
 
 Economics contract validation, when those paths change:
 
@@ -152,7 +165,7 @@ python3 -m venv .venv
 .venv/bin/python -m unittest discover -s scripts -p 'test_compute_economics_contracts.py' -v
 ```
 
-That ran 23 tests and printed `OK`. `.venv` is created in the checkout. [`.gitignore`](.gitignore) ignores only `/bin/`, so leave `.venv` uncommitted.
+That ran 23 tests and printed `OK` on the earlier checkout named above; that count was not re-run here. `.venv` is created in the checkout. [`.gitignore`](.gitignore) ignores `/bin/` and `/dist/`, not `.venv`, so leave `.venv` uncommitted.
 
 Main PR evidence unit tests:
 
