@@ -45,37 +45,130 @@ The opt-in `bin/ccp-console` is a separate, loopback-only HTTPS Live Console, no
 ### Candidate binary bundle (native Linux)
 
 The integrated draft checkout can produce a local, checksummed archive with
-the five binaries and matching numbered migrations. Use `make package`
-from clean source with no existing `bin/`. See the
-[Candidate bundle guide](docs/operations/CANDIDATE-BUNDLE.md).
-This is not a production release and excludes experimental Pool SQL.
+the five binaries and matching numbered migrations. This is not a production
+release and excludes experimental Pool SQL. Archive layout and extraction
+checks are in the [Candidate bundle guide](docs/operations/CANDIDATE-BUNDLE.md).
+
+`make package` needs all of the following:
+
+- A clean Git checkout. Any tracked change or untracked file stops it with `candidate packaging requires a clean source checkout`.
+- No `bin/` directory. `make clean` deletes `bin/` only.
+- No existing `dist/ccp-candidate-<full SHA>-linux-<arch>.tar.gz` or adjacent `.sha256` file. `make clean` does not delete `dist/`. An existing pair stops the build with `candidate bundle already exists; refusing to overwrite`. Remove that pair before rebuilding the same revision.
+- A native Linux Go toolchain on `PATH` that satisfies `go.mod` (Go 1.27.0 or newer). The Makefile sets `GOTOOLCHAIN=local` and does not download another toolchain. GitHub Go validation pins Go 1.27.4. Go 1.22.2 stops before any binary is linked:
+
+```text
+go: go.mod requires go >= 1.27.0 (running go 1.22.2; GOTOOLCHAIN=local)
+make: *** [Makefile:47: package] Error 2
+```
+
+That failure still creates an empty `bin/`. The next `make package` then stops with `candidate packaging requires no existing bin/; use make clean first`. Run `make clean` before retrying. The first successful build on an empty module cache downloads modules and prints `all modules verified`.
+
+From the checkout root:
+
+```bash
+make clean
+make package
+```
+
+`make clean` is a no-op when `bin/` is already absent. The build prints an `OK` line for each archived file, then ends with one status line and the two archive paths:
+
+```text
+candidate_bundle=PASS source_sha=<full SHA> os=linux arch=<arch> production=false
+dist/ccp-candidate-<full SHA>-linux-<arch>.tar.gz
+dist/ccp-candidate-<full SHA>-linux-<arch>.tar.gz.sha256
+```
+
+`<full SHA>` is `git rev-parse HEAD`. `production=false` means the archive is not a production release. The same run leaves `bin/ccp-demo`, `bin/ccp-console`, `bin/compute-control-panel`, `bin/migrate`, and `bin/kueue-observe` in place for the migration steps below.
+
+Verify the checksum and the migrate binary. The checksum file names the archive basename, so `sha256sum -c` runs in `dist/`:
+
+```bash
+bin/migrate --version
+archive="ccp-candidate-$(git rev-parse HEAD)-linux-$(go env GOARCH).tar.gz"
+( cd dist && sha256sum -c "$archive.sha256" )
+```
+
+`bin/migrate --version` prints one line and exits 0:
+
+```text
+migrate candidate-<full SHA> (commit <full SHA>, built <UTC timestamp>)
+```
+
+The timestamp is the source commit time in UTC. `ccp-demo`, `ccp-console`, `compute-control-panel`, and `kueue-observe` print the same `candidate-<full SHA>` form. `sha256sum -c` prints `<archive>: OK`.
 
 ### Apply the database migrations
 
-The installed `migrate` binary requires **PostgreSQL 16 or newer** and rejects older servers before applying any migration. It does not include the SQL files. Use the `migrations/` directory from the **same checkout** used to build the binary.
+The installed `migrate` binary requires **PostgreSQL 16 or newer** and rejects older servers before applying any migration. It does not include the SQL files. Use the `migrations/` directory from the **same checkout** used to build the binary. `make package` above leaves that binary at `bin/migrate`. This section installs the numbered schema on a disposable database. It is not the race and SIGKILL reproduction in [Local PostgreSQL validation](docs/operations/LOCAL-POSTGRES-VALIDATION.md).
 
 For a first run on a **fresh, disposable PostgreSQL instance**, provision the six restricted roles separately as a database administrator. PostgreSQL roles are cluster-wide; do not run these statements against a shared instance. These examples set no passwords or memberships and do not configure runtime service authentication. For an existing instance, ask its DBA to check any existing roles against the migration requirements rather than recreating or changing them.
 
-```sql
+On Ubuntu 24.04 the PostgreSQL 16 packages and a second, localhost-only cluster are:
+
+```bash
+sudo apt-get install -y postgresql-16 postgresql-client-16
+sudo pg_createcluster 16 ccpdispose --port=54329 --locale=C.UTF-8 -- --auth-local=trust --auth-host=trust --username=postgres
+sudo pg_ctlcluster 16 ccpdispose start
+pg_lsclusters
+```
+
+Package installation may also create the default `16/main` cluster on port 5432. Do not create roles there. The `ccpdispose` row must show port `54329` and status `online`. Trust authentication is only for this disposable localhost cluster, so the administrator URL below has no password. Do not use that authentication, that port, or these role statements on a shared or remote instance.
+
+`bin/migrate` does not run the role statements. Apply them with `psql`:
+
+```bash
+psql "postgres://postgres@127.0.0.1:54329/postgres?sslmode=disable" --set=ON_ERROR_STOP=1 <<'SQL'
 CREATE ROLE ccp_provider_audit_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE ccp_host_identity_guard_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE ccp_host_session_guard_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE ccp_host_session_writer LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE ccp_kueue_job_binding LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE ccp_dra_receipt_ingest LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+SQL
 ```
 
-Then, from the checkout root, record the absolute paths for the database setup:
+Each statement prints `CREATE ROLE`.
+
+Then, from the checkout root, record the absolute paths and set the administrator URL for this disposable database:
 
 ```bash
 ccp_checkout="$(pwd)"
 export MIGRATIONS_DIR="$ccp_checkout/migrations"
-# Export DATABASE_URL with an administrator connection string for the disposable database.
+export DATABASE_URL="postgres://postgres@127.0.0.1:54329/postgres?sslmode=disable"
 "$ccp_checkout/bin/migrate" --help
+"$ccp_checkout/bin/migrate"
 "$ccp_checkout/bin/migrate"
 ```
 
-With an absolute `MIGRATIONS_DIR` you can invoke the installed binary from any working directory. If unset, it looks for `./migrations` relative to your working directory. A missing directory, or one without SQL migrations, fails before contacting PostgreSQL. A second run with the same database and unmodified files reports no new migrations. There is no dry-run or rollback command; help and version do not validate database connectivity.
+`--help` exits 0, prints `Usage: migrate`, and does not contact PostgreSQL. Without `DATABASE_URL`, the next command exits 2 and prints `DATABASE_URL is required`. The first apply exits 0 and prints `INFO migrations complete` with `applied=` listing every numbered migration version. The second apply exits 0 and prints:
+
+```text
+INFO migrations complete applied=[]
+```
+
+The line starts with a local timestamp `YYYY/MM/DD HH:MM:SS`. `applied=[]` means no new migration was applied.
+
+Confirm the ledger matches the checkout's numbered SQL files:
+
+```bash
+psql "$DATABASE_URL" --set=ON_ERROR_STOP=1 -Atc "SELECT count(*) FROM schema_migrations;"
+set -- migrations/[0-9][0-9][0-9][0-9]_*.sql
+echo "$#"
+```
+
+The two lines are the same integer. A mismatch means the ledger and this checkout differ.
+
+With an absolute `MIGRATIONS_DIR` you can invoke the installed binary from any working directory. If unset, it looks for `./migrations` relative to your working directory. A missing directory, or one without SQL migrations, fails before contacting PostgreSQL. There is no dry-run or rollback command; help and version do not validate database connectivity.
+
+Remove the disposable cluster and the local build outputs when finished. Dropping the cluster removes its databases and the six roles:
+
+```bash
+sudo pg_dropcluster --stop 16 ccpdispose
+make clean
+rm -f "dist/ccp-candidate-$(git rev-parse HEAD)-linux-$(go env GOARCH).tar.gz" \
+  "dist/ccp-candidate-$(git rev-parse HEAD)-linux-$(go env GOARCH).tar.gz.sha256"
+```
+
+`pg_lsclusters` no longer lists `ccpdispose`. `bin/` is gone. The two `dist/` files named above are gone.
 
 ## Interview highlights
 
