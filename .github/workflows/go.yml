@@ -72,6 +72,16 @@ jobs:
             printf 'Unformatted Go files:\n%s\n' "$unformatted"
             exit 1
           fi
+      - name: Require CRL checkpoint authority contract (no skip)
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v -run '^TestHostRevocationCheckpoint' ./internal/hostidentity | tee host-revocation-checkpoint.log
+          for test in TestHostRevocationCheckpointRejectsRestartRollback TestHostRevocationCheckpointCASPublication TestHostRevocationCheckpointCASRejectsUnsafeOrUnconfirmed TestHostRevocationCheckpointCASConcurrentPublishersHaveOneWinner TestHostRevocationCheckpointCanonicalIssuerOrder; do
+            grep -F -- "--- PASS: $test " host-revocation-checkpoint.log
+          done
+          if grep -F -- '--- SKIP:' host-revocation-checkpoint.log; then exit 1; fi
+          echo 'host_crl_checkpoint_contract=PASS cas=test_authority durability=unverified listener=none production=false'
       - name: Show Go formatting diff on failure
         if: failure()
         shell: bash
