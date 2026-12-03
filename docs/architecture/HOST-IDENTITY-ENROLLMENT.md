@@ -263,3 +263,7 @@ The lifecycle test also blocks a checkpoint read with a signing timeout longer t
 ### Independent Authority composition root (unmounted candidate)
 
 The Authority composition root accepts only a checkpoint-authority capability, a dedicated Ed25519 signing key, a distinct host-issuer bundle and the dedicated mTLS listener identity. It rejects read-only adapters at the type boundary, missing publisher dependencies, mismatched scopes, missing client pinning, invalid lifecycle budgets, malformed PKCS#8 keys and reuse of an Ed25519 host-CA key. It does not open PostgreSQL, bind a socket, provision credentials or start a process; the caller remains responsible for checked publisher-login construction and the Serve lifecycle.
+
+### Independent Authority credential directory (unmounted Linux candidate)
+
+The Linux loader reads a fixed six-file layout: host issuer CA, Ed25519 signing key, TLS server certificate/key, client CA bundle and pinned client leaf SHA-256. It rejects inline credential material, relative or symlinked final directories, unsafe directory/file permissions, symlinks, hardlinks, FIFOs, malformed roots and invalid leaf digests. Private key buffers are cleared after composition. Ancestor path and mount namespace integrity remain operator trust boundaries; this loader is not a live secret-rotation mechanism and does not start a process or bind a socket.

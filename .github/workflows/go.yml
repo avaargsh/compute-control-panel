@@ -86,13 +86,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          go test -race -count=1 -v -run '^(TestHostSessionListenerLifecycle|TestHostSessionServiceConfig|TestHostSessionCredentialDirectory|TestHostRevocationAnchorHTTPS|TestHostRevocationAnchorListenerLifecycle|TestHostRevocationAnchorServiceConfig)$' ./internal/httpapi | tee host-session-listener.log
+          go test -race -count=1 -v -run '^(TestHostSessionListenerLifecycle|TestHostSessionServiceConfig|TestHostSessionCredentialDirectory|TestHostRevocationAnchorHTTPS|TestHostRevocationAnchorListenerLifecycle|TestHostRevocationAnchorServiceConfig|TestHostRevocationAnchorServiceCredentialDirectory)$' ./internal/httpapi | tee host-session-listener.log
           grep -F -- '--- PASS: TestHostSessionListenerLifecycle' host-session-listener.log
           grep -F -- '--- PASS: TestHostSessionServiceConfig' host-session-listener.log
           grep -F -- '--- PASS: TestHostSessionCredentialDirectory' host-session-listener.log
           grep -F -- '--- PASS: TestHostRevocationAnchorHTTPS' host-session-listener.log
           grep -F -- '--- PASS: TestHostRevocationAnchorListenerLifecycle' host-session-listener.log
           grep -F -- '--- PASS: TestHostRevocationAnchorServiceConfig' host-session-listener.log
+          grep -F -- '--- PASS: TestHostRevocationAnchorServiceCredentialDirectory' host-session-listener.log
           if grep -F -- '--- SKIP:' host-session-listener.log; then exit 1; fi
       - name: Show Go formatting diff on failure
         if: failure()
