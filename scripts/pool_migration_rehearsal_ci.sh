@@ -176,22 +176,41 @@ done
 # Restore the real migrated database into a third disposable database.
 # Cluster roles are already provisioned in this rehearsal; do not discard
 # ownership or ACLs. This is not a cross-cluster role recovery test.
-test "$(psql_ci -d postgres -Atc 'SHOW server_version_num')" -ge 160000
-test "$(psql_ci -d postgres -Atc 'SHOW server_version_num')" -lt 170000
-# Prefer the matching major client if the runner has several versions.
-dump_tool=pg_dump
-restore_tool=pg_restore
-if [[ -x /usr/lib/postgresql/16/bin/pg_dump && -x /usr/lib/postgresql/16/bin/pg_restore ]]; then
-  dump_tool=/usr/lib/postgresql/16/bin/pg_dump
-  restore_tool=/usr/lib/postgresql/16/bin/pg_restore
+server_version="$(psql_ci -d postgres -Atc 'SHOW server_version_num')"
+printf 'pool_restore_server_version=%s\n' "$server_version"
+test "$server_version" -ge 160000
+test "$server_version" -lt 170000
+dump_tool=(pg_dump)
+restore_tool=(pg_restore)
+service_container="${CCP_POOL_REHEARSAL_POSTGRES_CONTAINER:-}"
+if [[ -n "$service_container" ]]; then
+  # Use the exact workflow service, not a guessed container or runner PATH.
+  [[ "$service_container" =~ ^[0-9a-f]{64}$ ]]
+  service_exec=(docker exec -i -e PGPASSWORD "$service_container")
+  host_system="$(psql_ci -d postgres -Atc 'SELECT system_identifier FROM pg_control_system()')"
+  service_system="$("${service_exec[@]}" psql -X -h 127.0.0.1 -U postgres -d postgres -Atc 'SELECT system_identifier FROM pg_control_system()')"
+  test -n "$host_system" && test "$host_system" = "$service_system"
+  dump_tool=("${service_exec[@]}" pg_dump)
+  restore_tool=("${service_exec[@]}" pg_restore)
+elif [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+  echo 'pool restore requires exact PostgreSQL service container in hosted CI' >&2
+  exit 1
+elif [[ -x /usr/lib/postgresql/16/bin/pg_dump && -x /usr/lib/postgresql/16/bin/pg_restore ]]; then
+  dump_tool=(/usr/lib/postgresql/16/bin/pg_dump)
+  restore_tool=(/usr/lib/postgresql/16/bin/pg_restore)
 fi
-"$dump_tool" --version | grep -E '^pg_dump \(PostgreSQL\) 16\.'
-"$restore_tool" --version | grep -E '^pg_restore \(PostgreSQL\) 16\.'
-"$dump_tool" --format=custom --file="$dir/fresh.dump" "$fresh"
+dump_version="$("${dump_tool[@]}" --version)"
+restore_version="$("${restore_tool[@]}" --version)"
+printf 'pool_restore_dump_client=%s\npool_restore_restore_client=%s\n' "$dump_version" "$restore_version"
+if [[ "$dump_version" != 'pg_dump (PostgreSQL) 16.'* || "$restore_version" != 'pg_restore (PostgreSQL) 16.'* ]]; then
+  echo 'pool restore requires PostgreSQL 16 dump and restore clients' >&2
+  exit 1
+fi
+"${dump_tool[@]}" --host=127.0.0.1 --port=5432 --username=postgres --format=custom "$fresh" > "$dir/fresh.dump"
 test -s "$dir/fresh.dump"
 createdb --template=template0 "$restored"
 restored_created=1
-"$restore_tool" --exit-on-error --single-transaction --dbname="$restored" "$dir/fresh.dump"
+"${restore_tool[@]}" --host=127.0.0.1 --port=5432 --username=postgres --exit-on-error --single-transaction --dbname="$restored" < "$dir/fresh.dump"
 require_pool_functions "$restored"
 ledger "$fresh" > "$dir/backup-ledger"
 ledger "$restored" > "$dir/restored-ledger"
