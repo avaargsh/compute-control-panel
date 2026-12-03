@@ -76,8 +76,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          go test -race -count=1 -v -run '^TestHostRevocation(Checkpoint|SignedAnchor)' ./internal/hostidentity | tee host-revocation-checkpoint.log
-          for test in TestHostRevocationCheckpointRejectsRestartRollback TestHostRevocationCheckpointCASPublication TestHostRevocationCheckpointCASRejectsUnsafeOrUnconfirmed TestHostRevocationCheckpointCASConcurrentPublishersHaveOneWinner TestHostRevocationCheckpointCanonicalIssuerOrder TestHostRevocationCheckpointPinnedLoad TestHostRevocationSignedAnchorChallenge; do
+          go test -race -count=1 -v -run '^TestHostRevocation(Checkpoint|SignedAnchor|AnchorSigner)' ./internal/hostidentity | tee host-revocation-checkpoint.log
+          for test in TestHostRevocationCheckpointRejectsRestartRollback TestHostRevocationCheckpointCASPublication TestHostRevocationCheckpointCASRejectsUnsafeOrUnconfirmed TestHostRevocationCheckpointCASConcurrentPublishersHaveOneWinner TestHostRevocationCheckpointCanonicalIssuerOrder TestHostRevocationCheckpointPinnedLoad TestHostRevocationSignedAnchorChallenge TestHostRevocationAnchorSignerReadsCommittedScope; do
             grep -F -- "--- PASS: $test " host-revocation-checkpoint.log
           done
           if grep -F -- '--- SKIP:' host-revocation-checkpoint.log; then exit 1; fi
@@ -341,6 +341,19 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+      anchor-postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: anchor-ci
+          POSTGRES_USER: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6, immutable commit
         with:
@@ -453,6 +466,7 @@ jobs:
         env:
           DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
           CCP_DISPOSABLE_HOST_CRL_TEST: '1'
+          CCP_HOST_CRL_ANCHOR_DSN: postgres://postgres:anchor-ci@127.0.0.1:5433/postgres?sslmode=disable
         shell: bash
         run: |
           set -euo pipefail
@@ -460,6 +474,7 @@ jobs:
           grep -F -- '--- PASS: TestHostCRLAuthorityPostgresCAS' host-crl-postgres.log
           grep -F -- 'host_crl_postgres_cas=PASS postgres=real login=distinct missing=denied raw_access=denied concurrent=single_winner reconnect=verified rollback=verified digest=denied stale=denied production=false' host-crl-postgres.log
           grep -F -- 'host_crl_reader_anchor=PASS postgres=real login=distinct cas=denied raw_access=denied pinned=verified stale_anchor=denied restored_payload=denied production=false' host-crl-postgres.log
+          grep -F -- 'host_crl_independent_anchor=PASS postgres=real clusters=2 signer=committed rollback=denied mismatch=denied catchup=verified reconnect=verified production=false' host-crl-postgres.log
           if grep -F -- '--- SKIP:' host-crl-postgres.log; then exit 1; fi
       - name: Require actual HostObserver LOGIN on disposable PostgreSQL (no skip)
         env:
