@@ -125,37 +125,69 @@ done
                         "-in", str(sidecar), "-out", str(sig)], check=True)
         kwargs = dict(expected_version="v0.1.0", public_key=pub, signature=sig,
                       key_fingerprint=fingerprint)
-        self.assertEqual(verify.verify_candidate(archive, self.sha, **kwargs), (self.sha, "amd64", 1))
-        # Exercise the consumer CLI, including its mandatory archive argument,
-        # signed extraction and exact success marker, not just the Python API.
-        out = self.root / "signed-out"
+        out = self.root / "signed-install"
         out.mkdir()
+
+        def denied(reason, **changes):
+            with self.assertRaisesRegex(verify.InvalidCandidate, "^" + reason + "$"):
+                verify.verify_candidate(archive, self.sha, out, **(kwargs | changes))
+            self.assertEqual(list(out.iterdir()), [], "failed signature must not publish payload")
+
+        denied("release_key_fingerprint_mismatch", key_fingerprint="0" * 64)
+        denied("release_signature_requires_version_key_signature_fingerprint", signature=None)
+        denied("release_signature_requires_version_key_signature_fingerprint", expected_version=None)
+
+        # A different real Ed25519 signer cannot pass the pinned release key.
+        other_key, other_pub, other_sig = (self.root / name for name in ("other.key", "other.pub", "other.sig"))
+        subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519", "-out", str(other_key)], check=True)
+        subprocess.run(["openssl", "pkey", "-in", str(other_key), "-pubout", "-out", str(other_pub)], check=True)
+        subprocess.run(["openssl", "pkeyutl", "-sign", "-inkey", str(other_key), "-rawin",
+                        "-in", str(sidecar), "-out", str(other_sig)], check=True)
+        denied("release_key_fingerprint_mismatch", public_key=other_pub, signature=other_sig)
+        denied("release_signature_invalid", signature=other_sig)
+
+        # X25519 has the same DER length as Ed25519 but a different OID. Even
+        # pinning that key's real fingerprint must not admit a non-signing key.
+        xkey, xpub = self.root / "x.key", self.root / "x.pub"
+        subprocess.run(["openssl", "genpkey", "-algorithm", "X25519", "-out", str(xkey)], check=True)
+        subprocess.run(["openssl", "pkey", "-in", str(xkey), "-pubout", "-out", str(xpub)], check=True)
+        xder = subprocess.check_output(["openssl", "pkey", "-pubin", "-in", str(xpub), "-outform", "DER"])
+        denied("invalid_release_public_key", public_key=xpub, key_fingerprint=hashlib.sha256(xder).hexdigest())
+
+        old = sig.read_bytes()
+        sig.write_bytes(bytes([old[0] ^ 1]) + old[1:])
+        denied("release_signature_invalid")
+        sig.write_bytes(old)
+
+        # A distributor who replaces both archive and checksum still cannot
+        # replace the independently signed sidecar. Restore fixture bytes and
+        # demonstrate that the authenticated original can actually install.
+        original_archive, original_sidecar = archive.read_bytes(), sidecar.read_bytes()
+        with archive.open("ab") as stream:
+            stream.write(b"tampered")
+        denied("archive_checksum_mismatch")
+        sidecar.write_text(f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n")
+        denied("release_signature_invalid")
+        archive.write_bytes(original_archive)
+        sidecar.write_bytes(original_sidecar)
+        # Use the real consumer CLI for the successful authenticated install.
         command = [sys.executable, str(HERE / "verify-candidate.py"),
                    "--expect-version", "v0.1.0", "--expect-source", self.sha,
                    "--release-public-key", str(pub), "--release-signature", str(sig),
                    "--release-key-fingerprint", fingerprint, "--extract-to", str(out), str(archive)]
-        result = subprocess.run(command, capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("extracted=yes executed=false signature_verified=true production=false", result.stdout)
-        self.assertTrue((out / archive.name.removesuffix(".tar.gz") / "bin/ccp-console").is_file())
         missing_archive = subprocess.run(command[:-1], capture_output=True, text=True)
         self.assertEqual(missing_archive.returncode, 2)
         self.assertNotIn("signature_verified=true", missing_archive.stdout)
-        for changed in (dict(key_fingerprint="0" * 64), dict(signature=None), dict(expected_version=None)):
-            with self.subTest(changed=changed), self.assertRaises(verify.InvalidCandidate):
-                verify.verify_candidate(archive, self.sha, **(kwargs | changed))
-        old = sig.read_bytes()
-        sig.write_bytes(bytes([old[0] ^ 1]) + old[1:])
-        with self.assertRaises(verify.InvalidCandidate):
-            verify.verify_candidate(archive, self.sha, **kwargs)
-        sig.write_bytes(old)
-        # A distributor who replaces both archive and checksum still cannot
-        # replace the independently signed sidecar.
-        with archive.open("ab") as stream:
-            stream.write(b"tampered")
-        sidecar.write_text(f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n")
-        with self.assertRaises(verify.InvalidCandidate):
-            verify.verify_candidate(archive, self.sha, **kwargs)
+        self.assertEqual(list(out.iterdir()), [])
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(),
+                         f"release_verify=PASS version=v0.1.0 source_sha={self.sha} os=linux arch=amd64 "
+                         "binaries=5 numbered_migrations=1 extracted=yes executed=false signature_verified=true production=false")
+        installed = out / archive.name.removesuffix(".tar.gz")
+        self.assertEqual(sorted(p.name for p in out.iterdir()), [installed.name])
+        self.assertTrue((installed / "bin/ccp-console").is_file())
+        self.assertEqual((installed / "THIRD-PARTY-LICENSES.txt").read_text(), "third-party fixture only\n")
 
     def test_candidate_mode_unchanged(self):
         result = self.package()
