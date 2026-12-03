@@ -449,6 +449,17 @@ jobs:
             echo 'authenticated ingress PostgreSQL acceptance was skipped' >&2
             exit 1
           fi
+      - name: Require real CRL checkpoint PostgreSQL CAS (no skip)
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+          CCP_DISPOSABLE_HOST_CRL_TEST: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v -run '^TestHostCRLAuthorityPostgresCAS$' ./internal/store/postgres | tee host-crl-postgres.log
+          grep -F -- '--- PASS: TestHostCRLAuthorityPostgresCAS' host-crl-postgres.log
+          grep -F -- 'host_crl_postgres_cas=PASS postgres=real login=distinct missing=denied raw_access=denied concurrent=single_winner reconnect=verified rollback=verified digest=denied stale=denied production=false' host-crl-postgres.log
+          if grep -F -- '--- SKIP:' host-crl-postgres.log; then exit 1; fi
       - name: Require actual HostObserver LOGIN on disposable PostgreSQL (no skip)
         env:
           DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
