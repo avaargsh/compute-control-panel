@@ -181,6 +181,18 @@ jobs:
           grep -Fx 'pool_full_install_cli=PASS postgres=real paths=upgrade,fresh host_routes=required listener=none production=false' "$log"
           grep -Fx 'pool_backup_restore=PASS postgres=real format=custom ledger=preserved replay=noop pool_preflight=passed roles=existing candidate_sql=source_only production=false' "$log"
           grep -Fx 'pool_backup_restore_data=PASS identity=preserved grants=active,revoked audit=preserved sequence=preserved restricted_write=denied production=false' "$log"
+      - name: Require same-cluster HostObserver migration rehearsal
+        shell: bash
+        env:
+          PGPASSWORD: compute-ci
+          CCP_OBSERVER_REHEARSAL_DISPOSABLE_CI: '1'
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          bash -n scripts/host_observer_migration_rehearsal_ci.sh
+          bash scripts/host_observer_migration_rehearsal_ci.sh | tee "$log"
+          grep -Fx 'host_observer_migration=PASS postgres=real databases=2 roles=shared unsafe=denied rollback=verified fresh=verified upgrade=verified replay=noop checksum_drift=denied candidate_sql=source_only production=false' "$log"
       - name: Require real mTLS Pool HTTP and independent PostgreSQL logins
         shell: bash
         env:
