@@ -437,6 +437,7 @@ jobs:
           go test -race -count=1 -v -run '^TestHostObserverCandidateActualLogin$' ./internal/store/postgres | tee host-observer-login.log
           grep -F -- '--- PASS: TestHostObserverCandidateActualLogin' host-observer-login.log
           grep -F -- 'host_observer_login=PASS postgres=real login=distinct reconnect=verified replay=verified latest=verified foreign=denied revoked=denied drain=denied raw_access=denied production=false' host-observer-login.log
+          grep -F -- 'host_observer_expiry=PASS clock=postgres session=stale successor=unknown grant=denied binding=exact production=false' host-observer-login.log
           if grep -F -- '--- SKIP:' host-observer-login.log; then exit 1; fi
       - name: Require real PostgreSQL release Generation/UID fence test (no skip)
         shell: bash
