@@ -277,6 +277,34 @@ jobs:
           installed="$work/installed/$(basename "$archive" .tar.gz)"
           test -s "$installed/LICENSE" && test -s "$installed/NOTICE"
           test -s "$installed/THIRD-PARTY-LICENSES.txt"
+          python3 -B scripts/collect-candidate-sbom.py --release-tree "$installed" \
+            --expect-source "$fixture_sha" --expect-version v0.0.0 --verify "$installed/SBOM.cdx.json" | tee "$work/sbom-verdict"
+          grep -Ex "release_sbom_verify=PASS source_sha=$fixture_sha binaries=5 modules=[1-9][0-9]* scope=linked_go production=false" "$work/sbom-verdict"
+          # A valid JSON inventory with a missing linked component must fail.
+          python3 - "$installed/SBOM.cdx.json" "$work/tampered.cdx.json" <<'PYCODE'
+          import json, sys
+          from pathlib import Path
+          document = json.loads(Path(sys.argv[1]).read_text())
+          document["components"].pop()
+          Path(sys.argv[2]).write_text(json.dumps(document))
+          PYCODE
+          if python3 -B scripts/collect-candidate-sbom.py --release-tree "$installed" \
+            --expect-source "$fixture_sha" --expect-version v0.0.0 --verify "$work/tampered.cdx.json" > "$work/rejected-sbom" 2>&1; then
+            echo 'incorrect inventory was accepted' >&2
+            exit 1
+          fi
+          grep -F 'release_sbom_verify=FAIL reason=SBOM does not match installed binary evidence' "$work/rejected-sbom"
+          # Re-hashing a byte-modified binary must invalidate its inventory,
+          # even if its embedded Go module metadata remains readable.
+          cp -a "$installed" "$work/modified-install"
+          printf 'modified binary\n' >> "$work/modified-install/bin/ccp-console"
+          if python3 -B scripts/collect-candidate-sbom.py --release-tree "$work/modified-install" \
+            --expect-source "$fixture_sha" --expect-version v0.0.0 --verify "$installed/SBOM.cdx.json" > "$work/rejected-binary" 2>&1; then
+            echo 'changed binary was accepted' >&2
+            exit 1
+          fi
+          grep -F 'release_sbom_verify=FAIL reason=SBOM does not match installed binary evidence' "$work/rejected-binary"
+          printf 'release_sbom_negative=PASS missing_component=denied modified_binary=denied distribution=false production=false\n'
           grep -F "Linked modules:" "$installed/THIRD-PARTY-LICENSES.txt"
           for binary in ccp-demo ccp-console compute-control-panel migrate kueue-observe; do
             output="$(env DATABASE_URL=not-used LISTEN_ADDR=invalid "$installed/bin/$binary" --version)"

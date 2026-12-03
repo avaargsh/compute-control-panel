@@ -123,6 +123,10 @@ done
   printf 'go_version=%s\n' "$(go env GOVERSION)"
   printf 'cgo_enabled=0\nnumbered_migrations=%s\nproduction=false\n' "${#migrations[@]}"
 } > "$payload/BUILD-INFO.txt"
+if [[ "$release" == true ]]; then
+  python3 -B scripts/collect-candidate-sbom.py --release-tree "$payload" \
+    --expect-source "$revision" --expect-version "$version" --output "$payload/SBOM.cdx.json"
+fi
 (
   cd "$payload"
   find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS

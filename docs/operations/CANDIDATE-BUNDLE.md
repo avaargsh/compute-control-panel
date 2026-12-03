@@ -163,7 +163,23 @@ Both modes require the same clean source and native Linux toolchain. Release
 mode checks the local identity again before archiving and includes LICENSE and
 NOTICE in the checksummed manifest. The release archive has a distinct
 filename and all five binary versions carry the explicit SemVer and source
-SHA. Use the same trusted verifier revision and supply both expected version
+SHA. Release mode also includes `SBOM.cdx.json`: the same linked-Go inventory
+used for CI candidates, generated from the actual staged binaries. The release
+inventory does not hash its own containing archive; the checksummed manifest
+and detached signature bind the SBOM bytes. After signed extraction, a
+maintainer with the exact trusted source, its `go.sum` and pinned Go toolchain
+can recompute the inventory without executing the installed binaries:
+
+```bash
+python3 -B scripts/collect-candidate-sbom.py --release-tree "$installed" \
+  --expect-source "$REVIEWED_MAIN_SHA" --expect-version "$RELEASE_VERSION" \
+  --verify "$installed/SBOM.cdx.json"
+```
+
+Require `release_sbom_verify=PASS`. CI verifies this after signed installation
+and rejects a modified inventory. This proves the scoped linked-Go evidence,
+not external schema certification, complete dependency coverage or legal
+approval. Use the same trusted verifier revision and supply both expected version
 and source when verifying/extracting a release archive. The verifier does not
 execute binaries; compare their version and embedded build metadata after
 verification and before installation.

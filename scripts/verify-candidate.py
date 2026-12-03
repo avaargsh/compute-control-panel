@@ -45,7 +45,7 @@ DIRECTORIES = {"", "migrations"} | {
     str(parent) for file in REQUIRED for parent in Path(file).parents
     if str(parent) != "."
 }
-METADATA = {"BUILD-INFO.txt", "SHA256SUMS"}
+METADATA = {"BUILD-INFO.txt", "SHA256SUMS", "SBOM.cdx.json"}
 
 
 class InvalidCandidate(Exception):
@@ -225,7 +225,7 @@ def verify_candidate(archive, expected_source, extract_to=None, *, expected_vers
         if not match or match[1] != expected_version or match[2] != expected_source:
             reject("release_identity_mismatch")
         version, revision, arch = match.groups()
-        required = REQUIRED | {"LICENSE", "NOTICE", "THIRD-PARTY-LICENSES.txt"}
+        required = REQUIRED | {"LICENSE", "NOTICE", "THIRD-PARTY-LICENSES.txt", "SBOM.cdx.json"}
     root = archive.name.removesuffix(".tar.gz")
     sidecar = read_metadata(archive.with_name(archive.name + ".sha256"))
     expected = re.fullmatch(r"([0-9a-f]{64})  " + re.escape(archive.name) + r"\n", sidecar)

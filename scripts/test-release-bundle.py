@@ -30,6 +30,7 @@ class ReleaseBundleTest(unittest.TestCase):
         # Fixture build output is shell scripts, not Go binaries. Actual collector
         # behavior is covered separately and by the real Go release rehearsal.
         self.write("scripts/collect-release-licenses.py", "import pathlib, sys\npathlib.Path(sys.argv[-1]).write_text('third-party fixture only\\n')\n")
+        self.write("scripts/collect-candidate-sbom.py", "import pathlib, sys\npathlib.Path(sys.argv[-1]).write_text('fixture SBOM only\\n')\n")
         self.write(".gitignore", "bin/\ndist/\n")
         self.write("scripts/save-gpu-observation.sh", "fixture\n")
         for name in ("docs/operations/CANDIDATE-BUNDLE.md", "docs/product/LIVE-CONSOLE-LOCAL-QUICKSTART.md", "docs/product/DEMO-CONSOLE-QUICKSTART.md", "docs/security/CONSOLE-SESSION-V0.md", "native/nvml_probe/main.c", "native/nvml_probe/README.md", "migrations/0001_core.sql", "LICENSE", "NOTICE"):
@@ -101,6 +102,7 @@ done
         root = out / archive.name.removesuffix(".tar.gz")
         self.assertTrue((root / "LICENSE").is_file())
         self.assertTrue((root / "NOTICE").is_file())
+        self.assertTrue((root / "SBOM.cdx.json").is_file())
         for name in verify.CHART_FILES:
             self.assertEqual((root / name).read_text(), "fixture chart only\n")
         self.assertEqual((root / "THIRD-PARTY-LICENSES.txt").read_text(), "third-party fixture only\n")
@@ -218,7 +220,7 @@ done
         archive = self.release()
         with tarfile.open(archive, "r:gz") as tar:
             members = [(m, tar.extractfile(m).read() if m.isfile() else None) for m in tar]
-        for mutation in ("version", "license", "third-party", "chart"):
+        for mutation in ("version", "license", "third-party", "sbom", "chart"):
             with self.subTest(mutation=mutation):
                 import io
                 root = archive.name.removesuffix(".tar.gz")
@@ -230,6 +232,8 @@ done
                     del files[root + "/LICENSE"]
                 elif mutation == "third-party":
                     del files[root + "/THIRD-PARTY-LICENSES.txt"]
+                elif mutation == "sbom":
+                    del files[root + "/SBOM.cdx.json"]
                 else:
                     del files[root + "/charts/ccp-console-reader/Chart.yaml"]
                 manifest = root + "/SHA256SUMS"
