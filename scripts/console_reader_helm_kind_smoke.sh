@@ -3,7 +3,7 @@
 set -Eeuo pipefail
 test "${CCP_DISPOSABLE_KIND_SMOKE:-}" = 1
 umask 077
-for tool in kind kubectl helm git go make python3 openssl base64 node curl timeout; do command -v "$tool" >/dev/null; done
+for tool in kind kubectl helm git go make python3 openssl base64 node curl timeout docker; do command -v "$tool" >/dev/null; done
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 revision="$(git rev-parse --verify HEAD)"
 [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
@@ -13,12 +13,15 @@ export KUBECONFIG="$work/kubeconfig"
 name="ccp-reader-helm-smoke"
 image="kindest/node:v1.34.0@sha256:7416a61b42b1662ca6ca89f02028ac133a309a2a30ba309614e8ec94d976dc5a"
 created=false
+console_image="ccp-console:ci-$revision"
+image_created=false
 console_pid=''
 cleanup() {
   rc=$?
   trap - EXIT
   if [[ -n "$console_pid" ]]; then kill "$console_pid" 2>/dev/null || true; wait "$console_pid" 2>/dev/null || true; fi
   if [[ "$created" == true ]]; then kind delete cluster --name "$name" || rc=1; fi
+  if [[ "$image_created" == true ]]; then docker image rm "$console_image" >/dev/null || rc=1; fi
   rm -rf "$work" || rc=1
   exit "$rc"
 }
@@ -27,6 +30,16 @@ if kind get clusters | grep -Fxq "$name"; then
   echo 'refusing existing kind cluster' >&2
   exit 2
 fi
+# Use a clean tracked source archive; no private working files enter the build.
+if docker image inspect "$console_image" >/dev/null 2>&1; then
+  echo 'refusing to overwrite an existing Console image' >&2
+  exit 2
+fi
+git archive "$revision" | docker build -f Dockerfile.console --build-arg "CCP_SOURCE_REVISION=$revision" \
+  --build-arg SOURCE_DATE_EPOCH=0 -t "$console_image" -
+image_created=true
+test "$(docker image inspect --format '{{.Config.User}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$console_image")" = "65532:65532 $revision"
+test "$(docker run --rm --network none "$console_image" --version)" = "ccp-console $revision (commit $revision, built 1970-01-01T00:00:00Z)"
 created=true
 kind create cluster --name "$name" --image "$image" --wait 180s
 test "$(kubectl config current-context)" = "kind-$name"
@@ -141,6 +154,7 @@ timeout 150s node cmd/ccp-console/browser_smoke.cjs "$chrome" https://127.0.0.1:
 kill "$console_pid"
 wait "$console_pid"
 console_pid=''
+bash scripts/console_container_kind_acceptance.sh "$work" "$api" "$revision" "$console_image"
 # Exercise upgrade on the installed identity without changing privileges.
 uid="$(kubectl -n ccp-reader-a get sa "$account" -o jsonpath='{.metadata.uid}')"
 helm upgrade "$release" "$chart" --namespace ccp-reader-a --atomic --wait

@@ -10,6 +10,9 @@ on:
       - 'scripts/test-release-bundle.py'
       - 'Makefile'
       - 'scripts/console_reader_helm_kind_smoke.sh'
+      - 'scripts/console_container_kind_acceptance.sh'
+      - 'scripts/console_container_api_smoke.py'
+      - 'Dockerfile.console'
       - 'cmd/ccp-console/**'
       # Console imports API, provider and storage packages transitively.
       - 'internal/**'
@@ -26,7 +29,7 @@ permissions:
 jobs:
   reader-helm-kind:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     env:
       GOTOOLCHAIN: local
       CCP_DISPOSABLE_KIND_SMOKE: '1'
@@ -53,6 +56,7 @@ jobs:
           log="$(mktemp)"
           trap 'rm -f "$log"' EXIT
           bash scripts/console_reader_helm_kind_smoke.sh | tee "$log"
+          grep -Fx "console_container=PASS source_sha=$EXPECTED_SOURCE_SHA kind=real nonroot=verified readonly=verified wildcard=denied tls=verified session=verified production=false" "$log"
           grep -Fx "console_reader_bundle=PASS source_sha=$EXPECTED_SOURCE_SHA binary=verified_archive chart=verified_archive production=false" "$log"
           grep -Fx "console_reader_helm=PASS source_sha=$EXPECTED_SOURCE_SHA kind=real lifecycle=install,upgrade,uninstall rbac=node_list_only releases=isolated production=false" "$log"
           grep -Fx 'console_reader_browser=PASS upstream=real_kind tls=leaf_pin login=verified rbac_denial=verified hot_token_replacement=verified logout=verified physical_gpu=false' "$log"
