@@ -60,7 +60,7 @@ func newIngressDualCRLFixture(t *testing.T, ctx context.Context, authority *host
 	if err != nil {
 		t.Fatal(err)
 	}
-	ddl, err := os.ReadFile("../../../migrations/candidates/host_crl_authority.sql")
+	ddl, err := os.ReadFile("../../migrations/candidates/host_crl_authority.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
