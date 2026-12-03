@@ -303,6 +303,32 @@ jq -e --arg uid "$job_uid" --arg name "$job_name" '
   .acknowledged == true and .job_uid == $uid and .job_name == $name and
   .target_uid == $uid and .released == false and .ready == false and
   .operation_id == "ccp-kind-relist-delete"' "$dir/relist-delete.json" >/dev/null
+# The DELETE must already be accepted atomically in the new generation;
+# the old Allocation is only RELEASING and remains in generation 1.
+check_delete_projection() {
+  local status="$1"
+  [[ "$(docker exec -e PGPASSWORD=compute-ci "$pg_name" psql -U postgres -d postgres -tA -v ON_ERROR_STOP=1 -c \
+    "SELECT w.desired_generation || '|' || w.desired_state || '|' || w.observed_phase || '|' ||
+            a.desired_generation || '|' || a.phase || '|' || d.desired_generation || '|' ||
+            d.status || '|' || (d.allocation_id IS NULL)::text || '|' || d.target_resource_uid
+     FROM public.compute_workloads w
+     JOIN public.compute_allocations a ON a.tenant_id=w.tenant_id AND a.allocation_id=w.latest_allocation_id AND a.workload_id=w.workload_id
+     JOIN public.compute_operations d ON d.tenant_id=w.tenant_id AND d.workload_id=w.workload_id AND d.provider_id=a.provider_id
+     WHERE w.tenant_id='tenant-a' AND w.workload_id='workload-relist' AND a.allocation_id='allocation-kind-relist'
+       AND d.compute_operation_id='ccp-kind-relist-delete' AND d.operation_kind='DELETE'")" == "2|DELETE_REQUESTED|RELEASING|1|RELEASING|2|$status|true|$job_uid" ]]
+}
+check_delete_projection UNKNOWN || { echo "delete was not accepted in a new generation" >&2; exit 1; }
+[[ "$(docker exec -e PGPASSWORD=compute-ci "$pg_name" psql -U postgres -d postgres -tA -v ON_ERROR_STOP=1 -c \
+  "SELECT count(*) FROM public.compute_outbox_events d
+   JOIN public.compute_outbox_events w ON w.event_id=d.causation_id AND w.tenant_id=d.tenant_id AND w.payload=d.payload
+   WHERE d.tenant_id='tenant-a' AND d.aggregate_id='ccp-kind-relist-delete' AND d.aggregate_version=1
+     AND d.event_type='compute.operation.pending.v1' AND d.payload->>'operation_kind'='DELETE'
+     AND d.payload->>'create_operation_id'='ccp-kind-relist-create'
+     AND d.payload->>'historical_allocation_id'='allocation-kind-relist'
+     AND d.payload->>'desired_generation'='2' AND w.aggregate_id='workload-relist'
+     AND w.aggregate_version=2 AND w.event_type='compute.workload.delete_requested.v1'")" == 1 ]] || {
+  echo "atomic causal DELETE outbox pair missing" >&2; exit 1
+}
 job_uid_absent() {
   kubectl -n "$ns" get jobs -o json | jq -e --arg uid "$job_uid" 'all(.items[]; .metadata.uid != $uid)' >/dev/null
 }
@@ -319,10 +345,14 @@ if ! run_relist "$dir/relist-recover-delete.json" relist recover-delete; then
 fi
 jq -e --arg uid "$job_uid" '
   .phase == "recover-delete" and .status == "SUCCEEDED" and .result == "TARGET_ABSENT" and
+  .allocation_id == "allocation-kind-relist" and .allocation_phase == "RELEASING" and
   .target_uid == $uid and .absence_observed == true and .job_uid == "" and
   .allocated == false and .active == false and .ready == false and
   .costable == false and .released == false and .release_attested == false' \
   "$dir/relist-recover-delete.json" >/dev/null
+
+check_delete_projection SUCCEEDED || { echo "target absence promoted or changed release state" >&2; exit 1; }
+echo "workload_kueue_delete=PASS postgres=real kind=real create_generation=1 delete_generation=2 absence=TARGET_ABSENT allocation=RELEASING released=false physical_gpu=false"
 
 echo "relist: same-name successor stays in place"
 kubectl apply -f "$dir/relist-successor-template.json" >/dev/null

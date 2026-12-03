@@ -94,6 +94,24 @@ If a provider cannot supply an authoritative operation lookup, idempotency guara
 
 On first acceptance, the Workload observed phase is `ACCEPTED` while the initial Allocation phase is `PENDING`. These represent distinct state machines. All mutating requests require Idempotency-Key. The server computes a canonical request digest. Same key + same digest returns the original Workload, Allocation and initial ComputeOperation identities; same key + different digest returns 409 before provider dispatch. The public create path must call `Repository.AcceptWorkload`, which commits the tenant-scoped idempotency claim, Workload, initial PENDING Allocation, `latest_allocation_id` projection, Allocation-bound CREATE ComputeOperation, `compute.workload.accepted.v1` and `compute.operation.pending.v1` Outbox events in one PostgreSQL transaction. The returned operation identity is therefore already durable. No provider call runs inside the HTTP request transaction. Low-level `CreateWorkload` and `CreateOperation` remain storage primitives and emit non-dispatchable `recorded` events; they are not the public acceptance boundary.
 
+The internal `Repository.AcceptWorkloadDelete` boundary accepts an already
+authorized ordinary teardown only after a unique, accepted CREATE has
+reconciled to SUCCEEDED with the exact target ID and UID. It serializes
+the current Workload generation and Allocation, advances the desired
+generation by one, sets `DELETE_REQUESTED` and both projections to
+`RELEASING`, and commits the newer PENDING DELETE, Workload
+`compute.workload.delete_requested.v1` and causally linked
+`compute.operation.pending.v1` events in one transaction.
+The DELETE has NULL allocation_id: the original Allocation keeps its
+CREATE generation and identity, linked by the CREATE and target UID
+in the events. An exact retry requires the durable causal event pair.
+Draining providers may be torn down; unresolved or competing operations,
+PD staging operations and unproven target identities are rejected.
+This repository boundary does not grant HTTP/Guard authorization,
+dispatch Kubernetes changes, or prove physical release. Even subsequent
+verified TARGET_ABSENT recovery leaves both projections RELEASING until
+the existing release evidence authority can commit the final transition.
+
 ## 6. Kueue and Kubernetes boundary
 
 ```text
