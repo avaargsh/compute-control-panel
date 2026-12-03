@@ -267,3 +267,9 @@ The Authority composition root accepts only a checkpoint-authority capability, a
 ### Independent Authority credential directory (unmounted Linux candidate)
 
 The Linux loader reads a fixed six-file layout: host issuer CA, Ed25519 signing key, TLS server certificate/key, client CA bundle and pinned client leaf SHA-256. It rejects inline credential material, relative or symlinked final directories, unsafe directory/file permissions, symlinks, hardlinks, FIFOs, malformed roots and invalid leaf digests. Private key buffers are cleared after composition. Ancestor path and mount namespace integrity remain operator trust boundaries; this loader is not a live secret-rotation mechanism and does not start a process or bind a socket.
+
+### Standalone Authority process (unmounted Linux candidate)
+
+The `cmd/host-anchor` process opens the dedicated PostgreSQL publisher DSN, requires `sslmode=verify-full` with an absolute CA file, verifies the actual `ccp_host_crl_publisher` login and effective ACL through the checked adapter, then loads the six-file protected credential directory before binding sockets. The signing listener requires an explicit IP address; the separate liveness listener is loopback-only and uses a different TCP port. SIGINT/SIGTERM cancels signing requests, drains the Authority listener and closes the health listener within bounded deadlines. No DSN or private key is logged.
+
+Required environment: `CCP_HOST_ANCHOR_DATABASE_URL`, `CCP_HOST_ANCHOR_CREDENTIAL_DIR`, `CCP_HOST_ANCHOR_SCOPE`, `CCP_HOST_ANCHOR_LISTEN_ADDR`, and `CCP_HOST_ANCHOR_HEALTH_ADDR`. This is a standalone executable candidate; independent deployed-process, container, Helm, real network partition and production database acceptance remain outstanding.
