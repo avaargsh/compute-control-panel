@@ -305,6 +305,61 @@ raw host inventory without authorization. This is not a signed Pool evidence
 publisher and cannot grant capacity. The packaged CLI smoke uses CPU-only
 fixtures, not a physical driver.
 
+### Capture a private NVIDIA host acceptance receipt (CCP-09)
+
+After independently verifying and extracting the candidate or signed preview,
+and configuring the trusted native helper, SMI and independent UUID set above,
+record a reviewer-supplied full source SHA (not one discovered from the installed
+binary) and collect on the authorized physical host:
+
+```bash
+: "${CCP_EXPECTED_SOURCE_SHA:?set the reviewed full source SHA}"
+export CCP_EXPECTED_SOURCE_SHA
+scripts/save-gpu-observation.sh --observe-nvidia --host-evidence "$reports/host-evidence.json"
+```
+
+This optional local-only JSON mode requires Python 3 on Linux. It rechecks
+the extracted checksum manifest before collection, requires the observation's
+complete build identity to match the expected source and bundle metadata, and
+records SHA-256 fingerprints of the manifest, build metadata, installed CCP executable, bundled
+native source, locally built probe and SMI executable before and after the
+collection. It includes the original validated UUID/total-memory comparison
+and a separate bounded, read-only SMI sample of driver version and current
+and pending MIG mode for exactly the same UUID set. The two time intervals
+are distinct; the result is not an atomic driver snapshot or proof of probe
+build provenance. Enabled, pending-enabled and unsupported MIG values are
+recorded rather than classified as safe whole-GPU capacity.
+
+The receipt has schema `ccp.nvidia-host-evidence.v1`, remains mode 0600,
+and is published only if the complete operation succeeds. Existing paths
+are never replaced. A manifest mismatch, unexpected build, incomplete or
+malformed driver metadata, failed comparison or changed executable rejects
+the receipt. `HOST_EVIDENCE_CONFIG`, `HOST_EVIDENCE_IDENTITY`,
+`HOST_EVIDENCE_INTEGRITY`, `HOST_EVIDENCE_OBSERVATION`,
+`HOST_EVIDENCE_DRIVER` and `HOST_EVIDENCE_INVALID` identify the failed phase.
+Correct the trusted configuration and use a new filename on retry.
+This mode does not imply signature verification: retain the independent
+archive verification receipt/digest and the operator's inventory, official
+header/library provenance, visibility restrictions and Node identity separately
+for review. Do not run it on a shared/tenant-selected bundle or with
+untrusted executable paths. Do not upload the private output without approval.
+
+An example local inspection (jq optional):
+
+```bash
+jq '{source_sha, sha256, driver_metadata, physical_gpu_verified, operator_review_required}' "$reports/host-evidence.json"
+```
+
+The envelope explicitly keeps `physical_gpu_verified=false`,
+`local_host_attested=false`, `signed=false`, `capacity_authority=false`
+and `operator_review_required=true` even on successful collection. Only an
+independently authorized actual physical-host review can accept CCP-09.
+For the Kubernetes Node identity bracket, run the separate Node-bound
+observation below on the same host; this receipt itself neither contacts
+Kubernetes nor accesses a database, installs a driver, changes MIG mode,
+grants a device, or submits a workload. The installed CPU-fixture smoke
+checks the receipt mechanics only.
+
 ### Bind the observation to a fixed Kubernetes Node
 
 This optional mode requires a locally trusted deployment on the same physical

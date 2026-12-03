@@ -119,8 +119,26 @@ cat > "$run_dir/smi-fixture" <<'EOF'
 #!/bin/sh
 set -eu
 test "$#" -eq 2
-test "$1" = '--query-gpu=uuid,memory.total,memory.used'
 test "$2" = '--format=csv,noheader,nounits'
+if test "$1" = '--query-gpu=uuid,driver_version,mig.mode.current,mig.mode.pending'; then
+  case "${CCP_HOST_FIXTURE_MODE:-normal}" in
+    failure) echo 'private vendor diagnostic' >&2; exit 1 ;;
+    mismatch) printf 'GPU-aaaaaaaa-0000-1111-2222-cccccccccccc, 570.42.01, Disabled, Disabled\n'; exit 0 ;;
+    malformed) printf 'GPU-aaaaaaaa-0000-1111-2222-bbbbbbbbbbbb, invalid, Disabled, Disabled\n'; exit 0 ;;
+    duplicate) printf 'GPU-aaaaaaaa-0000-1111-2222-bbbbbbbbbbbb, 570.42.01, Disabled, Disabled\n'
+      printf 'GPU-aaaaaaaa-0000-1111-2222-bbbbbbbbbbbb, 570.42.01, Disabled, Disabled\n'; exit 0 ;;
+    oversized) exec head -c 4194305 /dev/zero ;;
+    timeout) exec sleep 10 ;;
+    enabled) printf 'GPU-aaaaaaaa-0000-1111-2222-bbbbbbbbbbbb, 570.42.01, Enabled, Disabled\n'; exit 0 ;;
+    mutate) printf '\n# changed after observation\n' >> "$0" ;;
+  esac
+  if test "${CCP_NVML_FIXTURE_MODE:-}" = mixed && test "${CCP_HOST_FIXTURE_MODE:-normal}" != incomplete; then
+    printf 'GPU-aaaaaaaa-0000-1111-2222-cccccccccccc, 570.42.01, Disabled, Enabled\n'
+  fi
+  printf 'GPU-aaaaaaaa-0000-1111-2222-bbbbbbbbbbbb, 570.42.01, [N/A], [N/A]\n'
+  exit 0
+fi
+test "$1" = '--query-gpu=uuid,memory.total,memory.used'
 if test "${CCP_NVML_FIXTURE_MODE:-}" = mixed; then
   printf 'GPU-aaaaaaaa-0000-1111-2222-cccccccccccc, %s, 2\n' "${CCP_SMI_FIXTURE_TOTAL:-8192}"
 fi
@@ -273,6 +291,82 @@ for name in link.json existing pipe; do
   grep -F 'output already exists' "$run_dir/save.stderr" >/dev/null
 done
 cmp "$saved" "$run_dir/saved-original.json"
+
+# The optional private receipt binds the installed comparison to its reviewed
+# source and executable fingerprints, plus a separate read-only driver/MIG
+# sample. CPU fixtures must retain explicit non-authoritative status.
+host_receipt="$private_reports/host-evidence.json"
+export CCP_EXPECTED_SOURCE_SHA="$revision"
+save_observation normal --observe-nvidia --host-evidence "$host_receipt"
+test "$(stat -c %a "$host_receipt")" = 600
+jq -e --arg rev "$revision" --arg uuid "$uuid" \
+  --arg binary "$(sha256sum "$bundle/bin/compute-control-panel" | cut -d' ' -f1)" \
+  --arg manifest "$(sha256sum "$bundle/SHA256SUMS" | cut -d' ' -f1)" \
+  --arg build_info "$(sha256sum "$bundle/BUILD-INFO.txt" | cut -d' ' -f1)" \
+  --arg probe "$(sha256sum "$run_dir/nvml-fixture" | cut -d' ' -f1)" \
+  --arg smi "$(sha256sum "$run_dir/smi-fixture" | cut -d' ' -f1)" \
+  --arg native_source "$(sha256sum "$bundle/native/nvml_probe/main.c" | cut -d' ' -f1)" '
+  .schema == "ccp.nvidia-host-evidence.v1" and .source_sha == $rev and
+  .physical_gpu_verified == false and .local_host_attested == false and
+  .signed == false and .capacity_authority == false and .operator_review_required == true and
+  .sha256 == {ccp_binary:$binary, bundle_manifest:$manifest, native_probe:$probe,
+              nvidia_smi:$smi, native_probe_source:$native_source, build_info:$build_info} and
+  .observation.uuid_memory_matched == true and
+  .observation.comparison.nvml.Devices[0].UUID == $uuid and
+  .driver_metadata.devices == [{uuid:$uuid,driver_version:"570.42.01",mig_current:"[N/A]",mig_pending:"[N/A]"}]
+' "$host_receipt" >/dev/null
+cp "$host_receipt" "$run_dir/host-receipt-original.json"
+deny_save normal --observe-nvidia --host-evidence "$host_receipt"
+cmp "$host_receipt" "$run_dir/host-receipt-original.json"
+CCP_HOST_FIXTURE_MODE=enabled save_observation normal --observe-nvidia --host-evidence "$private_reports/host-mig.json"
+jq -e '.driver_metadata.devices[0].mig_current == "Enabled" and .physical_gpu_verified == false' "$private_reports/host-mig.json" >/dev/null
+
+for fixture in failure mismatch malformed duplicate oversized timeout; do
+  CCP_HOST_FIXTURE_MODE="$fixture" deny_save normal --observe-nvidia --host-evidence "$private_reports/host-denied.json"
+  test ! -e "$private_reports/host-denied.json"
+  grep -F 'HOST_EVIDENCE_DRIVER' "$run_dir/save.stderr" >/dev/null
+  if grep -F -e "private vendor diagnostic" -e "$uuid" -e "$run_dir" "$run_dir/save.stderr"; then exit 1; fi
+done
+# Metadata may be returned in a different order, but cannot omit any device.
+host_multi() {
+  env LISTEN_ADDR=invalid DATABASE_URL=not-used CCP_NVML_PROBE="$run_dir/nvml-fixture" \
+    CCP_NVIDIA_SMI="$run_dir/smi-fixture" CCP_EXPECTED_GPU_UUIDS="$uuid $second_uuid" \
+    CCP_NVML_FIXTURE_MODE=mixed CCP_SMI_FIXTURE_TOTAL=8192 \
+    "$saver" --observe-nvidia --host-evidence "$1"
+}
+host_multi "$private_reports/host-multi.json"
+jq -e --arg a "$uuid" --arg b "$second_uuid" '
+  [.driver_metadata.devices[].uuid] == [$a,$b] and
+  .driver_metadata.devices[1].mig_current == "Disabled" and
+  .driver_metadata.devices[1].mig_pending == "Enabled"
+' "$private_reports/host-multi.json" >/dev/null
+status=0
+CCP_HOST_FIXTURE_MODE=incomplete host_multi "$private_reports/host-denied.json" > "$run_dir/save.stdout" 2> "$run_dir/save.stderr" || status=$?
+test "$status" -eq 1
+test ! -e "$private_reports/host-denied.json"
+grep -F 'HOST_EVIDENCE_DRIVER' "$run_dir/save.stderr" >/dev/null
+CCP_EXPECTED_SOURCE_SHA=wrong deny_save normal --observe-nvidia --host-evidence "$private_reports/host-denied.json"
+grep -F 'HOST_EVIDENCE_CONFIG' "$run_dir/save.stderr" >/dev/null
+CCP_EXPECTED_SOURCE_SHA=0000000000000000000000000000000000000000 deny_save normal --observe-nvidia --host-evidence "$private_reports/host-denied.json"
+grep -F 'HOST_EVIDENCE_IDENTITY' "$run_dir/save.stderr" >/dev/null
+deny_save util-late-fail --observe-nvidia --host-evidence "$private_reports/host-denied.json"
+grep -F 'HOST_EVIDENCE_OBSERVATION' "$run_dir/save.stderr" >/dev/null
+grep -F 'reason_code=GPU_NVML_FAILED' "$run_dir/save.stderr" >/dev/null
+# A changed executable detected after the metadata query rejects the receipt.
+cp "$run_dir/smi-fixture" "$run_dir/smi-original"
+CCP_HOST_FIXTURE_MODE=mutate deny_save normal --observe-nvidia --host-evidence "$private_reports/host-denied.json"
+grep -F 'HOST_EVIDENCE_INTEGRITY' "$run_dir/save.stderr" >/dev/null
+cp "$run_dir/smi-original" "$run_dir/smi-fixture"
+test ! -e "$private_reports/host-denied.json"
+# A damaged extracted payload is rejected before the collector runs.
+printf '\nmodified fixture\n' >> "$bundle/native/nvml_probe/README.md"
+deny_save normal --observe-nvidia --host-evidence "$private_reports/host-denied.json"
+grep -F 'HOST_EVIDENCE_INTEGRITY' "$run_dir/save.stderr" >/dev/null
+cp native/nvml_probe/README.md "$bundle/native/nvml_probe/README.md"
+test ! -e "$private_reports/host-denied.json"
+(cd "$bundle" && sha256sum -c SHA256SUMS >/dev/null)
+printf '%s\n' 'installed_nvidia_host_evidence=PASS source=verified fingerprints=verified driver_mig=verified failures=denied private=true physical_gpu=false signed=false capacity_authority=false'
+
 mkdir -m 0755 "$run_dir/not-private"
 deny_save normal --observe-nvidia "$run_dir/not-private/report.json"
 test ! -e "$run_dir/not-private/report.json"

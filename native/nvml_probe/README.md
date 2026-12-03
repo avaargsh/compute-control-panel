@@ -104,6 +104,14 @@ Inspect the exit status before using the file: shell redirection may create
 an empty file on failure. Keep it private. A report is not an attestation
 that the executables used the real driver.
 
+For easier operator review of an independently verified extracted bundle,
+use the optional private host receipt described in the bundle's root README:
+`scripts/save-gpu-observation.sh --observe-nvidia --host-evidence OUTPUT`.
+It records the comparison, source identity, executable fingerprints and a
+separate SMI driver/MIG sample without a Go SDK. Retain the independent archive
+verification and official header/library provenance; the receipt does not
+attest a physical host or supply a hardware acceptance verdict.
+
 A successful comparison establishes matching observed physical UUIDs and
 total memory under the recorded visibility. It is not a signed inventory,
 a device health or FREE classification, a complete MIG inventory, a

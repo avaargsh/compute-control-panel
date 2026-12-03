@@ -5,7 +5,7 @@ umask 077
 unset CDPATH
 
 usage() {
-  printf '%s\n' 'Usage: save-gpu-observation.sh {--observe-nvidia|--observe-node-nvidia|--observe-node-gpu} [--html] OUTPUT' >&2
+  printf '%s\n' 'Usage: save-gpu-observation.sh {--observe-nvidia|--observe-node-nvidia|--observe-node-gpu} [--html|--host-evidence] OUTPUT' >&2
   exit 2
 }
 fail() {
@@ -18,9 +18,15 @@ case "$1" in
   *) usage ;;
 esac
 args=("$mode")
+host_evidence=false
 if [[ $# -eq 2 ]]; then
-  [[ "$1" == --html ]] || usage
-  args+=(--html)
+  case "$1" in
+    --html) args+=(--html) ;;
+    --host-evidence)
+      [[ "$mode" == --observe-nvidia ]] || usage
+      host_evidence=true ;;
+    *) usage ;;
+  esac
   shift
 fi
 output="$1"
@@ -49,7 +55,155 @@ temporary="$(mktemp -- "$parent/.ccp-observation.XXXXXXXX" 2>/dev/null)" ||
 trap 'rm -f -- "$temporary"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-"$binary" "${args[@]}" > "$temporary" || exit $?
+if [[ "$host_evidence" == true ]]; then
+  # This optional receipt is operator-side evidence, not an inventory publisher.
+  # It is only supported in a previously independently verified bundle.
+  command -v python3 >/dev/null || fail 'host evidence requires Python 3'
+  python3 -B - "$bundle" > "$temporary" <<'PYTHON' || exit $?
+import csv
+import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import resource
+import stat
+import subprocess
+import sys
+import tempfile
+
+bundle = Path(sys.argv[1])
+binary = bundle / "bin/compute-control-panel"
+limit = 4 * 1024 * 1024
+
+
+def reject(reason):
+    # Never echo private inventory, paths or raw vendor errors.
+    sys.exit("GPU host evidence failed: " + reason)
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        content = hashlib.sha256()
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            content.update(block)
+    return content.hexdigest()
+
+
+def executable(value):
+    path = Path(value)
+    if (not path.is_absolute() or os.path.normpath(value) != value or
+            not stat.S_ISREG(path.stat().st_mode) or not path.stat().st_mode & 0o111):
+        reject("HOST_EVIDENCE_CONFIG")
+    return path
+
+
+def limit_output():
+    resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+
+
+def run(args, seconds, diagnostic, safe_stderr=False):
+    # Bound capture, including a faulty vendor executable; keep stderr private.
+    with tempfile.TemporaryFile() as output:
+        try:
+            result = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=output,
+                                    stderr=None if safe_stderr else subprocess.DEVNULL, timeout=seconds,
+                                    preexec_fn=limit_output)
+        except (OSError, subprocess.SubprocessError):
+            reject(diagnostic)
+        if result.returncode != 0 or not 0 < output.tell() < limit:
+            reject(diagnostic)
+        output.seek(0)
+        return output.read().decode("utf-8")
+
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+
+def collect():
+    revision = os.environ.get("CCP_EXPECTED_SOURCE_SHA", "")
+    if not re.fullmatch(r"[0-9a-f]{40}", revision):
+        reject("HOST_EVIDENCE_CONFIG")
+    # Require an independently verified extraction; this checksum recheck
+    # detects local damage, not a substituted manifest or signature forgery.
+    if subprocess.run(["sha256sum", "--strict", "-c", "SHA256SUMS"], cwd=bundle,
+                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30).returncode:
+        reject("HOST_EVIDENCE_INTEGRITY")
+    info = dict(line.split("=", 1) for line in
+                (bundle / "BUILD-INFO.txt").read_text().splitlines())
+    if info.get("source_sha") != revision or info.get("production") != "false":
+        reject("HOST_EVIDENCE_IDENTITY")
+    build = f"compute-control-panel {info['version']} (commit {revision}, built {info['build_date']})"
+    probe = executable(os.environ.get("CCP_NVML_PROBE", ""))
+    smi = executable(os.environ.get("CCP_NVIDIA_SMI", ""))
+    if probe.samefile(smi):
+        reject("HOST_EVIDENCE_CONFIG")
+    files = {
+        "bundle_manifest": bundle / "SHA256SUMS",
+        "build_info": bundle / "BUILD-INFO.txt",
+        "ccp_binary": binary,
+        "native_probe_source": bundle / "native/nvml_probe/main.c",
+        "native_probe": probe,
+        "nvidia_smi": smi,
+    }
+    before = {name: digest(path) for name, path in files.items()}
+    # Reuse the existing validated UUID/total-memory comparison; no new
+    # interpretation of activity, health, availability, or assignment.
+    report = json.loads(run([binary, "--observe-nvidia"], 20, "HOST_EVIDENCE_OBSERVATION", safe_stderr=True))
+    if (report.get("schema") != "ccp.nvidia-observation.v1" or report.get("build") != build or
+            report.get("uuid_memory_matched") is not True or report.get("signed") is not False or
+            report.get("capacity_authority") is not False):
+        reject("HOST_EVIDENCE_IDENTITY")
+    expected = {d["UUID"] for d in report["comparison"]["nvml"]["Devices"]}
+
+    started = now()
+    raw = run([smi, "--query-gpu=uuid,driver_version,mig.mode.current,mig.mode.pending",
+               "--format=csv,noheader,nounits"], 5, "HOST_EVIDENCE_DRIVER")
+    finished = now()
+    devices = {}
+    for row in csv.reader(raw.splitlines(), strict=True):
+        if len(row) != 4:
+            reject("HOST_EVIDENCE_DRIVER")
+        uuid, driver, current, pending = (field.strip() for field in row)
+        uuid = uuid[:4] + uuid[4:].lower()
+        if (uuid not in expected or uuid in devices or
+                not re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", driver) or
+                current not in ("Enabled", "Disabled", "[N/A]", "N/A", "NA", "[Not Supported]", "Not Supported") or
+                pending not in ("Enabled", "Disabled", "[N/A]", "N/A", "NA", "[Not Supported]", "Not Supported")):
+            reject("HOST_EVIDENCE_DRIVER")
+        devices[uuid] = {"uuid": uuid, "driver_version": driver,
+                         "mig_current": current, "mig_pending": pending}
+    if not expected or set(devices) != expected or finished < started:
+        reject("HOST_EVIDENCE_DRIVER")
+    if before != {name: digest(path) for name, path in files.items()}:
+        reject("HOST_EVIDENCE_INTEGRITY")
+    return {
+        "schema": "ccp.nvidia-host-evidence.v1",
+        "source_sha": revision,
+        "sha256": before,
+        "observation": report,
+        "driver_metadata": {"started_at": started, "finished_at": finished,
+                            "devices": [devices[uuid] for uuid in sorted(devices)]},
+        "physical_gpu_verified": False,
+        "local_host_attested": False,
+        "signed": False,
+        "capacity_authority": False,
+        "operator_review_required": True,
+    }
+
+
+try:
+    receipt = collect()
+except (OSError, ValueError, KeyError, TypeError, AttributeError, csv.Error, subprocess.SubprocessError):
+    reject("HOST_EVIDENCE_INVALID")
+json.dump(receipt, sys.stdout, indent=2)
+print()
+PYTHON
+else
+  "$binary" "${args[@]}" > "$temporary" || exit $?
+fi
 [[ -s "$temporary" ]] || fail 'collector returned an empty report'
 ln -T -- "$temporary" "$destination" 2>/dev/null ||
   fail 'cannot publish report without overwriting an existing path'
