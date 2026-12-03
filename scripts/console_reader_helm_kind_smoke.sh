@@ -3,7 +3,7 @@
 set -Eeuo pipefail
 test "${CCP_DISPOSABLE_KIND_SMOKE:-}" = 1
 umask 077
-for tool in kind kubectl helm git go openssl base64; do command -v "$tool" >/dev/null; done
+for tool in kind kubectl helm git go openssl base64 node curl timeout; do command -v "$tool" >/dev/null; done
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 revision="$(git rev-parse --verify HEAD)"
 [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
@@ -13,9 +13,11 @@ export KUBECONFIG="$work/kubeconfig"
 name="ccp-reader-helm-smoke"
 image="kindest/node:v1.34.0@sha256:7416a61b42b1662ca6ca89f02028ac133a309a2a30ba309614e8ec94d976dc5a"
 created=false
+console_pid=''
 cleanup() {
   rc=$?
   trap - EXIT
+  if [[ -n "$console_pid" ]]; then kill "$console_pid" 2>/dev/null || true; wait "$console_pid" 2>/dev/null || true; fi
   if [[ "$created" == true ]]; then kind delete cluster --name "$name" || rc=1; fi
   rm -rf "$work" || rc=1
   exit "$rc"
@@ -94,6 +96,38 @@ require_denied_source() {
 require_source "$work/ccp-reader-a.token"
 require_source "$work/ccp-reader-b.token"
 require_denied_source "$work/denied.token" SOURCE_PERMISSION
+# Start the existing local-only Console; reuse the browser CDP harness.
+chrome="$(command -v google-chrome || command -v chromium)"
+test -n "$chrome"
+node -e 'if (typeof WebSocket !== "function") process.exit(1)'
+node --check cmd/ccp-console/browser_smoke.cjs
+cp "$work/ccp-reader-a.token" "$work/browser.token"
+export CCP_KIND_BROWSER_WORK="$work"
+export CCP_KIND_EXPECTED_NODE="$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')"
+export CCP_KIND_EXPECTED_UID="$(kubectl get nodes -o jsonpath='{.items[0].metadata.uid}')"
+test -n "$CCP_KIND_EXPECTED_NODE" && test -n "$CCP_KIND_EXPECTED_UID"
+pin="$(openssl x509 -in "$work/console.crt" -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | base64 -w0)"
+"$work/ccp-console" -addr 127.0.0.1:18443 -tls-cert "$work/console.crt" \
+  -tls-key "$work/console.key" -admin-user admin -admin-bcrypt-file "$work/admin.bcrypt" \
+  -tenant tenant-ci -project project-ci -cluster cluster-ci \
+  -kube-api "$api" -kube-ca "$work/ca.pem" -kube-token-file "$work/browser.token" \
+  -gpu-resources nvidia.com/gpu -ui-enable > "$work/console.log" 2>&1 &
+console_pid=$!
+ready=false
+for attempt in $(seq 1 60); do
+  kill -0 "$console_pid"
+  if grep -F 'console HTTPS listener bound' "$work/console.log" >/dev/null && \
+    curl --silent --fail --max-time 2 --cacert "$work/console.crt" https://127.0.0.1:18443/ >/dev/null; then
+    ready=true
+    break
+  fi
+  sleep 1
+done
+test "$ready" = true
+timeout 90s node cmd/ccp-console/browser_smoke.cjs "$chrome" https://127.0.0.1:18443 "$pin" --real-kind-reader
+kill "$console_pid"
+wait "$console_pid"
+console_pid=''
 # Exercise upgrade on the installed identity without changing privileges.
 uid="$(kubectl -n ccp-reader-a get sa "$account" -o jsonpath='{.metadata.uid}')"
 helm upgrade "$release" "$chart" --namespace ccp-reader-a --atomic --wait
