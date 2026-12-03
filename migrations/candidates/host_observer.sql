@@ -1,7 +1,47 @@
 -- Candidate ONLY: not installed by the numbered migration runner.
 -- Requires the existing 0023/0024 HostSession schema. Review and promote
 -- after #244's migrations are integrated. No deployment login is provisioned.
-CREATE ROLE ccp_host_observer NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+-- Roles are cluster-wide. A second database may reuse only a clean
+-- NOLOGIN role; do not silently repair an unsafe pre-existing role.
+DO $observer_preflight$
+DECLARE
+    observer_oid oid;
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='ccp_host_observer') THEN
+        CREATE ROLE ccp_host_observer NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+    END IF;
+    SELECT oid INTO observer_oid FROM pg_catalog.pg_roles
+    WHERE rolname='ccp_host_observer' AND NOT rolcanlogin AND NOT rolsuper
+      AND NOT rolinherit AND NOT rolcreatedb AND NOT rolcreaterole
+      AND NOT rolreplication AND NOT rolbypassrls;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'unsafe HostObserver role attributes';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members WHERE member=observer_oid OR roleid=observer_oid)
+       OR EXISTS (SELECT 1 FROM pg_catalog.pg_database WHERE datdba=observer_oid)
+       OR EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspowner=observer_oid)
+       OR EXISTS (SELECT 1 FROM pg_catalog.pg_class WHERE relowner=observer_oid)
+       OR EXISTS (SELECT 1 FROM pg_catalog.pg_proc WHERE proowner=observer_oid)
+       OR EXISTS (SELECT 1 FROM pg_catalog.pg_default_acl WHERE defaclrole=observer_oid)
+       OR pg_catalog.has_database_privilege(observer_oid,pg_catalog.current_database(),'CREATE')
+       OR pg_catalog.has_schema_privilege(observer_oid,'public','CREATE')
+       OR pg_catalog.has_parameter_privilege(observer_oid,'session_replication_role','SET')
+       OR pg_catalog.has_parameter_privilege(observer_oid,'session_replication_role','ALTER SYSTEM')
+       OR EXISTS (
+           SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+           WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','f')
+             AND (pg_catalog.has_table_privilege(observer_oid,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+               OR pg_catalog.has_any_column_privilege(observer_oid,c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))
+       )
+       OR EXISTS (
+           SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+           WHERE n.nspname='public' AND c.relkind='S'
+             AND pg_catalog.has_sequence_privilege(observer_oid,c.oid,'USAGE,SELECT,UPDATE')
+       ) THEN
+        RAISE EXCEPTION 'unsafe HostObserver existing authority';
+    END IF;
+END;
+$observer_preflight$;
 GRANT USAGE ON SCHEMA public TO ccp_host_observer;
 GRANT SELECT (registered_at) ON public.compute_host_identity_subject_grants TO ccp_host_session_guard_owner;
 

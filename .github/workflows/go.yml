@@ -434,6 +434,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          go test -race -count=1 -v -run '^TestHostObserverCandidateRolePreflight$' ./internal/store/postgres | tee host-observer-role.log
+          grep -F -- '--- PASS: TestHostObserverCandidateRolePreflight' host-observer-role.log
+          grep -F -- 'host_observer_role_preflight=PASS clean_reuse=verified unsafe_roles=denied production=false' host-observer-role.log
+          if grep -F -- '--- SKIP:' host-observer-role.log; then exit 1; fi
           go test -race -count=1 -v -run '^TestHostObserverCandidateActualLogin$' ./internal/store/postgres | tee host-observer-login.log
           grep -F -- '--- PASS: TestHostObserverCandidateActualLogin' host-observer-login.log
           grep -F -- 'host_observer_login=PASS postgres=real login=distinct reconnect=verified replay=verified latest=verified foreign=denied revoked=denied drain=denied raw_access=denied production=false' host-observer-login.log
