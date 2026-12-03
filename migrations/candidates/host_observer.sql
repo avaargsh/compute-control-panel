@@ -17,6 +17,8 @@ BEGIN
     IF NOT FOUND THEN
         RAISE EXCEPTION 'unsafe HostObserver role attributes';
     END IF;
+    -- CASE guards object-specific privilege functions against planner
+    -- reordering of WHERE predicates on the mixed pg_class catalog.
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members WHERE member=observer_oid OR roleid=observer_oid)
        OR EXISTS (SELECT 1 FROM pg_catalog.pg_database WHERE datdba=observer_oid)
        OR EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspowner=observer_oid)
@@ -29,14 +31,18 @@ BEGIN
        OR pg_catalog.has_parameter_privilege(observer_oid,'session_replication_role','ALTER SYSTEM')
        OR EXISTS (
            SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-           WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','f')
-             AND (pg_catalog.has_table_privilege(observer_oid,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
-               OR pg_catalog.has_any_column_privilege(observer_oid,c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))
+           WHERE n.nspname='public'
+             AND CASE WHEN c.relkind IN ('r','p','v','m','f') THEN
+               (pg_catalog.has_table_privilege(observer_oid,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                OR pg_catalog.has_any_column_privilege(observer_oid,c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))
+               ELSE false END
        )
        OR EXISTS (
            SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-           WHERE n.nspname='public' AND c.relkind='S'
-             AND pg_catalog.has_sequence_privilege(observer_oid,c.oid,'USAGE,SELECT,UPDATE')
+           WHERE n.nspname='public'
+             AND CASE WHEN c.relkind='S' THEN
+               pg_catalog.has_sequence_privilege(observer_oid,c.oid,'USAGE,SELECT,UPDATE')
+               ELSE false END
        ) THEN
         RAISE EXCEPTION 'unsafe HostObserver existing authority';
     END IF;
@@ -133,9 +139,11 @@ BEGIN
        OR EXISTS (
            SELECT 1 FROM pg_catalog.pg_class AS c
            JOIN pg_catalog.pg_namespace AS n ON n.oid=c.relnamespace
-           WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','f')
-             AND (pg_catalog.has_table_privilege(observer_oid,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
-               OR pg_catalog.has_any_column_privilege(observer_oid,c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))
+           WHERE n.nspname='public'
+             AND CASE WHEN c.relkind IN ('r','p','v','m','f') THEN
+               (pg_catalog.has_table_privilege(observer_oid,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                OR pg_catalog.has_any_column_privilege(observer_oid,c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))
+               ELSE false END
        ) THEN
         RAISE EXCEPTION 'unsafe HostObserver candidate role or ACL';
     END IF;
