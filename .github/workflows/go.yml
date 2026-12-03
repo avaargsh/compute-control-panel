@@ -76,8 +76,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          go test -race -count=1 -v -run '^TestHostRevocationCheckpoint' ./internal/hostidentity | tee host-revocation-checkpoint.log
-          for test in TestHostRevocationCheckpointRejectsRestartRollback TestHostRevocationCheckpointCASPublication TestHostRevocationCheckpointCASRejectsUnsafeOrUnconfirmed TestHostRevocationCheckpointCASConcurrentPublishersHaveOneWinner TestHostRevocationCheckpointCanonicalIssuerOrder TestHostRevocationCheckpointPinnedLoad; do
+          go test -race -count=1 -v -run '^TestHostRevocation(Checkpoint|SignedAnchor)' ./internal/hostidentity | tee host-revocation-checkpoint.log
+          for test in TestHostRevocationCheckpointRejectsRestartRollback TestHostRevocationCheckpointCASPublication TestHostRevocationCheckpointCASRejectsUnsafeOrUnconfirmed TestHostRevocationCheckpointCASConcurrentPublishersHaveOneWinner TestHostRevocationCheckpointCanonicalIssuerOrder TestHostRevocationCheckpointPinnedLoad TestHostRevocationSignedAnchorChallenge; do
             grep -F -- "--- PASS: $test " host-revocation-checkpoint.log
           done
           if grep -F -- '--- SKIP:' host-revocation-checkpoint.log; then exit 1; fi
