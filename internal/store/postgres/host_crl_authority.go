@@ -8,6 +8,28 @@ import (
 	"github.com/avaargsh/compute-control-panel/internal/hostidentity"
 )
 
+// HostCRLReader exposes only committed reads and must use a dedicated
+// execute-only runtime reader connection, not the publisher credential.
+type HostCRLReader struct {
+	db *sql.DB
+}
+
+var _ hostidentity.HostRevocationCheckpointReader = (*HostCRLReader)(nil)
+
+func NewHostCRLReader(db *sql.DB) (*HostCRLReader, error) {
+	if db == nil {
+		return nil, hostidentity.ErrHostRevocationCheckpointAuthority
+	}
+	return &HostCRLReader{db: db}, nil
+}
+
+func (r *HostCRLReader) Load(ctx context.Context) (hostidentity.HostRevocationCheckpoint, error) {
+	if r == nil {
+		return hostidentity.HostRevocationCheckpoint{}, hostidentity.ErrHostRevocationCheckpointAuthority
+	}
+	return loadHostCRLCheckpoint(ctx, r.db)
+}
+
 // HostCRLAuthority is an unmounted candidate adapter for a dedicated,
 // trusted publisher connection. PostgreSQL protects the transaction and
 // payload digest, not the signature/monotonic CRL policy or whole-store rollback.
@@ -25,13 +47,20 @@ func NewHostCRLAuthority(db *sql.DB) (*HostCRLAuthority, error) {
 }
 
 func (a *HostCRLAuthority) Load(ctx context.Context) (hostidentity.HostRevocationCheckpoint, error) {
+	if a == nil {
+		return hostidentity.HostRevocationCheckpoint{}, hostidentity.ErrHostRevocationCheckpointAuthority
+	}
+	return loadHostCRLCheckpoint(ctx, a.db)
+}
+
+func loadHostCRLCheckpoint(ctx context.Context, db *sql.DB) (hostidentity.HostRevocationCheckpoint, error) {
 	var zero hostidentity.HostRevocationCheckpoint
-	if a == nil || a.db == nil || ctx == nil || ctx.Err() != nil {
+	if db == nil || ctx == nil || ctx.Err() != nil {
 		return zero, hostidentity.ErrHostRevocationCheckpointAuthority
 	}
 	var anchor hostidentity.HostRevocationCheckpointAnchor
 	var digest, payload []byte
-	err := a.db.QueryRowContext(ctx, "SELECT revision,digest,payload FROM ccp_host_crl.load_checkpoint()").Scan(&anchor.Revision, &digest, &payload)
+	err := db.QueryRowContext(ctx, "SELECT revision,digest,payload FROM ccp_host_crl.load_checkpoint()").Scan(&anchor.Revision, &digest, &payload)
 	if err != nil || len(digest) != len(anchor.Digest) || ctx.Err() != nil {
 		return zero, hostidentity.ErrHostRevocationCheckpointAuthority
 	}

@@ -5,9 +5,10 @@
 -- Whole-database restore/DBA rollback remains outside this trust boundary.
 CREATE ROLE ccp_host_crl_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE ccp_host_crl_publisher NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE ccp_host_crl_reader NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE SCHEMA ccp_host_crl AUTHORIZATION ccp_host_crl_owner;
 REVOKE ALL ON SCHEMA ccp_host_crl FROM PUBLIC;
-GRANT USAGE ON SCHEMA ccp_host_crl TO ccp_host_crl_publisher;
+GRANT USAGE ON SCHEMA ccp_host_crl TO ccp_host_crl_publisher, ccp_host_crl_reader;
 
 CREATE TABLE ccp_host_crl.checkpoint (
     id smallint PRIMARY KEY CHECK (id=1),
@@ -17,7 +18,7 @@ CREATE TABLE ccp_host_crl.checkpoint (
     CHECK (digest=pg_catalog.sha256(payload))
 );
 ALTER TABLE ccp_host_crl.checkpoint OWNER TO ccp_host_crl_owner;
-REVOKE ALL ON TABLE ccp_host_crl.checkpoint FROM PUBLIC, ccp_host_crl_publisher;
+REVOKE ALL ON TABLE ccp_host_crl.checkpoint FROM PUBLIC, ccp_host_crl_publisher, ccp_host_crl_reader;
 
 -- No automatic INSERT or initial anchor: a DBA must explicitly provision a
 -- separately authenticated checkpoint before any publisher can operate.
@@ -59,7 +60,8 @@ ALTER FUNCTION ccp_host_crl.load_checkpoint() OWNER TO ccp_host_crl_owner;
 ALTER FUNCTION ccp_host_crl.compare_and_swap(bigint,bytea,bigint,bytea,bytea) OWNER TO ccp_host_crl_owner;
 REVOKE ALL ON FUNCTION ccp_host_crl.load_checkpoint() FROM PUBLIC;
 REVOKE ALL ON FUNCTION ccp_host_crl.compare_and_swap(bigint,bytea,bigint,bytea,bytea) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION ccp_host_crl.load_checkpoint() TO ccp_host_crl_publisher;
+GRANT EXECUTE ON FUNCTION ccp_host_crl.load_checkpoint() TO ccp_host_crl_publisher, ccp_host_crl_reader;
+REVOKE ALL ON FUNCTION ccp_host_crl.compare_and_swap(bigint,bytea,bigint,bytea,bytea) FROM ccp_host_crl_reader;
 GRANT EXECUTE ON FUNCTION ccp_host_crl.compare_and_swap(bigint,bytea,bigint,bytea,bytea) TO ccp_host_crl_publisher;
 
 COMMENT ON SCHEMA ccp_host_crl IS 'Candidate trusted CRL publication store; no runtime installation, credentials or independent rollback-resistant anchor.';

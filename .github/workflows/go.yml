@@ -77,7 +77,7 @@ jobs:
         run: |
           set -euo pipefail
           go test -race -count=1 -v -run '^TestHostRevocationCheckpoint' ./internal/hostidentity | tee host-revocation-checkpoint.log
-          for test in TestHostRevocationCheckpointRejectsRestartRollback TestHostRevocationCheckpointCASPublication TestHostRevocationCheckpointCASRejectsUnsafeOrUnconfirmed TestHostRevocationCheckpointCASConcurrentPublishersHaveOneWinner TestHostRevocationCheckpointCanonicalIssuerOrder; do
+          for test in TestHostRevocationCheckpointRejectsRestartRollback TestHostRevocationCheckpointCASPublication TestHostRevocationCheckpointCASRejectsUnsafeOrUnconfirmed TestHostRevocationCheckpointCASConcurrentPublishersHaveOneWinner TestHostRevocationCheckpointCanonicalIssuerOrder TestHostRevocationCheckpointPinnedLoad; do
             grep -F -- "--- PASS: $test " host-revocation-checkpoint.log
           done
           if grep -F -- '--- SKIP:' host-revocation-checkpoint.log; then exit 1; fi
@@ -459,6 +459,7 @@ jobs:
           go test -race -count=1 -v -run '^TestHostCRLAuthorityPostgresCAS$' ./internal/store/postgres | tee host-crl-postgres.log
           grep -F -- '--- PASS: TestHostCRLAuthorityPostgresCAS' host-crl-postgres.log
           grep -F -- 'host_crl_postgres_cas=PASS postgres=real login=distinct missing=denied raw_access=denied concurrent=single_winner reconnect=verified rollback=verified digest=denied stale=denied production=false' host-crl-postgres.log
+          grep -F -- 'host_crl_reader_anchor=PASS postgres=real login=distinct cas=denied raw_access=denied pinned=verified stale_anchor=denied restored_payload=denied production=false' host-crl-postgres.log
           if grep -F -- '--- SKIP:' host-crl-postgres.log; then exit 1; fi
       - name: Require actual HostObserver LOGIN on disposable PostgreSQL (no skip)
         env:

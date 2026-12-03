@@ -30,6 +30,11 @@ type HostRevocationCheckpoint struct {
 	DER    [][]byte
 }
 
+// HostRevocationCheckpointReader exposes only committed checkpoint reads.
+type HostRevocationCheckpointReader interface {
+	Load(context.Context) (HostRevocationCheckpoint, error)
+}
+
 // HostRevocationCheckpointAuthority is the trusted persistence boundary.
 // Load must read the committed anchor and exact bundle together. CompareAndSwap
 // must atomically match both revision and digest, and may return true only
@@ -38,8 +43,38 @@ type HostRevocationCheckpoint struct {
 // Implementations must isolate storage, enforce the CAS transaction, and
 // protect against authority rollback. No implementation is supplied here.
 type HostRevocationCheckpointAuthority interface {
-	Load(context.Context) (HostRevocationCheckpoint, error)
+	HostRevocationCheckpointReader
 	CompareAndSwap(context.Context, HostRevocationCheckpointAnchor, HostRevocationCheckpoint) (bool, error)
+}
+
+// LoadHostRevocationCheckpointStore constructs a live verifier only from the
+// exact committed checkpoint independently pinned by the caller. A signed but
+// older database snapshot is insufficient. The expected anchor MUST NOT be
+// derived from this reader. This is a point-in-time check, not a refresh fence.
+func LoadHostRevocationCheckpointStore(ctx context.Context, reader HostRevocationCheckpointReader, expected HostRevocationCheckpointAnchor, issuers []*x509.Certificate, now time.Time) (*HostCredentialRevocationListStore, error) {
+	var zero HostRevocationCheckpointAnchor
+	if ctx == nil || ctx.Err() != nil || reader == nil || expected.Revision <= 0 || expected.Digest == zero.Digest || now.IsZero() {
+		return nil, ErrHostCredential
+	}
+	committed, err := reader.Load(ctx)
+	if err != nil {
+		return nil, ErrHostRevocationCheckpointAuthority
+	}
+	if committed.Anchor != expected {
+		return nil, ErrHostRevocationCheckpointConflict
+	}
+	der, digest, err := canonicalHostRevocationBundle(committed.DER)
+	if err != nil || digest != expected.Digest {
+		return nil, ErrHostCredential
+	}
+	store, err := NewHostCredentialRevocationListStore(der, issuers, now)
+	if err != nil {
+		return nil, ErrHostCredential
+	}
+	if ctx.Err() != nil {
+		return nil, ErrHostRevocationCheckpointAuthority
+	}
+	return store, nil
 }
 
 // BuildHostRevocationCheckpoint prepares a current signed bundle for explicit
