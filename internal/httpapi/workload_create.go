@@ -237,6 +237,10 @@ func (h *WorkloadCreateHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 		switch {
 		case errors.Is(err, postgres.ErrIdempotencyConflict):
 			writeWorkloadAPIError(w, http.StatusConflict, "IDEMPOTENCY_KEY_REUSED", "The Idempotency-Key is already bound to a different Workload request")
+		case errors.Is(err, postgres.ErrProviderDraining):
+			// Selection is advisory until acceptance locks the Provider row.
+			// A concurrent Drain is ordinary unavailability, not a server fault.
+			writeWorkloadAPIError(w, http.StatusServiceUnavailable, "NO_ELIGIBLE_PROVIDER", "No eligible Provider and Pool are currently available")
 		case errors.Is(err, postgres.ErrInvalidRequest), errors.Is(err, operation.ErrInvalid):
 			writeWorkloadAPIError(w, http.StatusUnprocessableEntity, "INVALID_WORKLOAD_REQUEST", "The Workload request failed domain validation")
 		default:
