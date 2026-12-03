@@ -55,6 +55,12 @@ The provider-operation digest separately binds this request digest, DELETE gener
 
 A successful new acceptance or exact authorized replay returns 202, `Location`, `workload_id`, `desired_generation`, `desired_state=DELETE_REQUESTED`, `compute_operation_id` and `status_url`. The receipt does not claim release; GET exposes persisted progress. A separate authoritative absence and applicable reservation/device release fence must establish final release. This route remains unmounted by default.
 
+### DELETE execution boundary
+
+The staged `DeleteDispatcher.Dispatch` takes only a trusted tenant scope and the committed operation-pending event ID as its wake-up reference. It resolves the event, its exact causal Workload delete event, historical successful CREATE, and UID-bound operation from PostgreSQL; a broker payload is never mutation authority. Low-level operation-recorded events and reserved PD operations are not eligible. Both lease Claim and Start recheck the committed acceptance and current RELEASING Workload/historical Allocation under the operation CAS and generation fence. The configured adapter must match the durable Provider registry fingerprint; a DRAINING Provider is eligible for teardown.
+
+Only a committed IN_FLIGHT lease allows Apply. A successful, lost, or mismatched provider ACK leaves UNKNOWN (or an expiring lease if persistence fails). Redelivery of a non-PENDING operation does not Apply again. The existing recovery worker performs Inspect with a new fence; authoritative TARGET_ABSENT may complete the DELETE Operation but cannot commit resource RELEASED. Any subsequent PENDING retry requires the repository's existing inspect-confirmed no-effect transition. The disposable real-kind relist smoke invokes this same dispatcher. A production authenticated broker subscription, recovery scheduler, policy and worker database role remain deployment gates; the default service is unchanged.
+
 ## SPIFFE/mTLS service identity adapter
 
 `SPIFFEWorkloadAuthenticator` accepts requests only when `request.TLS` contains a peer certificate and a verified chain whose leaf matches the peer leaf. It requires exactly one SPIFFE URI SAN under the configured trust domain, then resolves that identity through `WorkloadIdentityResolver` to Tenant, Service and Project grants. The resolver's returned Subject must exactly equal the certificate SPIFFE ID.

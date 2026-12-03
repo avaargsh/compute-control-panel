@@ -463,6 +463,17 @@ jobs:
           grep -F -- 'relist_acceptance_pg=PASS postgres=real apply_after_commit=true unknown_provider=denied drain=denied replay=no_apply lost_ack=UNKNOWN recovery=SUCCEEDED allocation=PENDING adapter=fixture physical_gpu=false' workload-kueue-pg.log
           if grep -F -- '--- SKIP:' workload-kueue-pg.log; then exit 1; fi
           printf 'verified_workload_kueue_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
+      - name: Require committed DELETE event dispatch and inspect-first recovery (no skip)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v -run '^TestAcceptedDeleteDispatchPostgres$' ./cmd/kueue-provider-smoke | tee accepted-delete-dispatch-pg.log
+          grep -F -- '--- PASS: TestAcceptedDeleteDispatchPostgres' accepted-delete-dispatch-pg.log
+          grep -F -- 'accepted_delete_dispatch_pg=PASS postgres=real event=durable causal=verified claim_start=fenced fingerprint=verified drain=teardown duplicate=one_apply lost_wrong_ack=UNKNOWN stale=denied inspect=SUCCEEDED allocation=RELEASING adapter=fixture physical_gpu=false' accepted-delete-dispatch-pg.log
+          if grep -F -- '--- SKIP:' accepted-delete-dispatch-pg.log; then exit 1; fi
+          printf 'verified_accepted_delete_dispatch_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
       - name: Require atomic DELETE intent PostgreSQL contract (no skip)
         shell: bash
         env:
