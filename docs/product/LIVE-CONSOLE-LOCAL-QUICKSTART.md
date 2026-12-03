@@ -117,26 +117,24 @@ Obtain a short-lived token using the cluster administrator's approved procedure 
 
 ## 3. Install and start the opt-in HTTPS Console
 
-From the integrated candidate checkout, build the user-facing binaries with the existing Make target and copy only the Live Console binary into the private directory from step 1. This does not enable the Console in the default CCP service. Record the embedded version before starting it.
+From the integrated candidate checkout, build the user-facing binaries with the existing Make target. Keep the binary in its distinct build directory; the private credential directory from step 1 is separate. This does not enable the Console in the default CCP service. Record the embedded version before starting it.
 
 ```bash
 make build
-mkdir -p "$work/bin"
-install -m 0700 bin/ccp-console "$work/bin/ccp-console"
-"$work/bin/ccp-console" --version
+CONSOLE_BIN="$(pwd -P)/bin/ccp-console"
+"$CONSOLE_BIN" --version
 ```
 
 For an extracted candidate bundle, first verify `SHA256SUMS` as described
 in the bundle README, then run only the following from the bundle root
-instead of `make build`. This uses the packaged binary:
+instead of `make build`. Run the packaged binary directly from its verified,
+version-specific extraction directory; do not overwrite the binary in an
+older extracted bundle:
 
 ```bash
-mkdir -p "$work/bin"
-install -m 0700 bin/ccp-console "$work/bin/ccp-console"
-"$work/bin/ccp-console" --version
+CONSOLE_BIN="$(pwd -P)/bin/ccp-console"
+"$CONSOLE_BIN" --version
 ```
-
-When building from a source checkout, you can alternatively install directly with `GOBIN="$work/bin" GOTOOLCHAIN=local go install ./cmd/ccp-console`; that uses Go build metadata without the Make linker overrides.
 
 Replace only the example cluster endpoint and scoped identifiers with actual administrator-approved values:
 
@@ -144,7 +142,7 @@ Replace only the example cluster endpoint and scoped identifiers with actual adm
 KUBE_API="https://127.0.0.1:6443"           # actual verified Kubernetes API origin
 KUBE_CA="/secure/path/kubernetes-ca.pem"     # PEM, not a client key
 KUBE_TOKEN_FILE="/secure/path/node-reader.token"
-"$work/bin/ccp-console" \
+"$CONSOLE_BIN" \
   -addr "127.0.0.1:8443" \
   -tls-cert "$work/console.crt" \
   -tls-key "$work/console.key" \
@@ -336,7 +334,52 @@ the old cookie must return 401 while the route is enabled. This is a read-only
 reference view: it cannot grant capacity, schedule workloads or prove physical
 GPU readiness.
 
-## 7. Repeatable test checks and cleanup
+## 7. Upgrade and rollback a local Console preview
+
+This is a stop/start upgrade of the read-only local Console, not a database
+migration, Kubernetes workload rollout or zero-downtime upgrade. Keep the
+existing credential workspace, approved reader token file, TLS certificate/key,
+and launch arguments outside both verified bundle directories.
+
+1. Keep the old extracted bundle unchanged. Verify and extract the new archive
+   into a separate version-specific directory using the trusted bundle
+   verifier from its reviewed revision. For a signed preview use the pinned
+   key and exact version/source verification in the bundle README.
+2. Record the two absolute binary paths and compare both `--version` outputs
+   with the independently reviewed identities. Do not copy the new executable
+   over the old one. In a new terminal, use the exact approved launch options
+   from section 3 with the **new binary** and append `-check-config` and then
+   (as a separate invocation) `-check-node-source`. These checks do not bind the
+   listener, so the old Console can remain running. If either fails, leave the
+   old process, files and reader permissions unchanged; diagnose before retry.
+3. Log out and stop the old process normally (Ctrl-C in its foreground
+   terminal). Confirm it has exited before starting the new binary at the
+   same loopback address with the same options and credential paths. Repeat
+   the authenticated read and logout in section 4. A new process never
+   inherits browser sessions; sign in again and discard any prior cookie jar.
+4. If the new process fails startup or the authenticated read, stop it and
+   repeat both preflight checks using the old binary and **current** approved
+   credentials. Restart the old version only after these pass. Repeat section
+   4. The rollback also requires a fresh login and must not restore an old
+   token from a backup or grant broader access. Do not retry indefinitely or
+   fall back to Demo data.
+5. Retain the old verified version while evaluating the new one. When
+   uninstalling a stopped version, remove only its exact extracted directory
+   after confirming the path and any retention requirements. Do not remove
+   the shared credential workspace or Helm reader while another installed
+   version still uses them. On full retirement, follow the reader chart
+   uninstall/credential revocation instructions and the cleanup below.
+
+The Hosted signed-release contract rehearses this lifecycle using two
+disposable distinct release identities derived from the same reviewed code,
+an ephemeral signing key, actual installed binaries and a local HTTPS
+Node-list fixture. It exercises failed preflight with the old process still
+healthy, successful switch, stale-session rejection, token rotation,
+rollback and isolated removal. It does not prove upgrade compatibility across
+different historical versions, database rollback, production or physical GPU
+readiness.
+
+## 8. Repeatable test checks and cleanup
 
 For source checkouts only (not needed to use the extracted bundle):
 

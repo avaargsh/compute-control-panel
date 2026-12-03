@@ -323,6 +323,34 @@ jobs:
             grep -F "vcs.modified=false" <<<"$build_info"
           done
           printf 'release_rehearsal=PASS source_sha=%s fixture_sha=%s binaries=5 distribution=false production=false\n' "$EXPECTED_SOURCE_SHA" "$fixture_sha"
+          # Build a second independently signed local preview from the same
+          # reviewed code. Distinct versions/revisions test binary lifecycle,
+          # not compatibility between historical runtime/schema versions.
+          make clean
+          git -c user.name=CI-fixture -c user.email=ci@example.invalid commit --allow-empty -qm 'Disposable upgrade rehearsal; not authorized for distribution'
+          upgrade_sha="$(git rev-parse HEAD)"
+          test "$(git rev-parse HEAD^)" = "$fixture_sha"
+          git update-ref refs/remotes/origin/main "$upgrade_sha"
+          git tag v0.0.1 "$upgrade_sha"
+          bash scripts/package-candidate.sh --release v0.0.1 "$upgrade_sha"
+          next_archive="dist/ccp-release-v0.0.1-$upgrade_sha-linux-$arch.tar.gz"
+          openssl pkeyutl -sign -inkey "$work/rehearsal.key" -rawin -in "$next_archive.sha256" -out "$work/upgrade.sig"
+          python3 scripts/verify-candidate.py --expect-version v0.0.1 --expect-source "$upgrade_sha" \
+            --release-public-key "$work/rehearsal.pub" --release-signature "$work/upgrade.sig" \
+            --release-key-fingerprint "$fingerprint" --extract-to "$work/installed" "$next_archive" | tee "$work/upgrade-verdict"
+          grep -Fx "release_verify=PASS version=v0.0.1 source_sha=$upgrade_sha os=linux arch=$arch binaries=5 numbered_migrations=$(find migrations -maxdepth 1 -type f -name '[0-9][0-9][0-9][0-9]_*.sql' | wc -l) extracted=yes executed=false signature_verified=true production=false" "$work/upgrade-verdict"
+          next_installed="$work/installed/$(basename "$next_archive" .tar.gz)"
+          [[ "$("$next_installed/bin/ccp-console" --version)" == "ccp-console v0.0.1 (commit $upgrade_sha, built "* ]]
+          python3 -I scripts/installed-console-smoke.py "$next_installed/bin/ccp-console" "$installed/bin/ccp-console" | tee "$work/lifecycle-verdict"
+          grep -Fx 'installed_live_console_lifecycle=PASS upstream=fixture versions=2 failed_preflight=kept_old upgraded=verified rollback=verified stale_sessions=denied credentials=preserved rotated_token=preserved binaries=unchanged graceful_shutdown=verified physical_gpu=false' "$work/lifecycle-verdict"
+          # Uninstall only the newly extracted disposable fixture. The
+          # original version remains verified and executable after rollback.
+          rm -rf -- "$next_installed"
+          test ! -e "$next_installed"
+          (cd "$installed" && sha256sum -c SHA256SUMS)
+          [[ "$("$installed/bin/ccp-console" --version)" == "ccp-console v0.0.0 (commit $fixture_sha, built "* ]]
+          printf 'release_console_lifecycle=PASS source_sha=%s previous=%s next=%s uninstall=isolated distribution=false production=false\n' "$EXPECTED_SOURCE_SHA" "$fixture_sha" "$upgrade_sha"
+
 
   reject-postgres-15:
     runs-on: ubuntu-latest
