@@ -17,6 +17,7 @@ api_host="${CCP_RELIST_API_HOST:?}"
 api_port="${CCP_RELIST_API_PORT:?}"
 binding_role_dsn="postgres://ccp_kueue_job_binding:kueue-binding-ci-only@127.0.0.1:${pg_port}/postgres?sslmode=disable"
 journal_dsn="postgres://postgres:compute-ci@127.0.0.1:${pg_port}/postgres?sslmode=disable"
+worker_dsn="postgres://ccp_delete_worker_smoke:delete-worker-ci-only@127.0.0.1:${pg_port}/postgres?sslmode=disable"
 [[ "$binding_role_dsn" != "$journal_dsn" ]] || { echo "relist journal login must not be the binding login" >&2; exit 1; }
 smoke="$dir/kueue-provider-smoke"
 [[ -x "$smoke" ]] || { echo "missing kueue-provider-smoke" >&2; exit 1; }
@@ -24,6 +25,11 @@ smoke="$dir/kueue-provider-smoke"
 run_relist() {
   local outfile="$1"
   shift
+  local acceptance_dsn="$journal_dsn" delete_dsn=""
+  if [[ "${2:-}" == delete || "${2:-}" == recover-delete ]]; then
+    acceptance_dsn=""
+    delete_dsn="$worker_dsn"
+  fi
   set +e
   CCP_DISPOSABLE_KIND_SMOKE=1 \
     POD_NAMESPACE="$ns" \
@@ -32,7 +38,8 @@ run_relist() {
     CCP_KUEUE_SA_CA="$dir/kube-ca.crt" \
     CCP_KUEUE_SA_TOKEN="$dir/sa.token" \
     CCP_KUEUE_BINDING_DSN="$binding_role_dsn" \
-    CCP_KUEUE_JOURNAL_DSN="$journal_dsn" \
+    CCP_KUEUE_JOURNAL_DSN="$acceptance_dsn" \
+    CCP_KUEUE_DELETE_WORKER_DSN="$delete_dsn" \
     CCP_KUEUE_RELIST_PRIOR="${CCP_KUEUE_RELIST_PRIOR:-}" \
     CCP_KUEUE_RELIST_RESTART="${CCP_KUEUE_RELIST_RESTART:-}" \
     "$smoke" "$@" >"$outfile" 2>"$outfile.err"
@@ -44,6 +51,11 @@ run_relist() {
 sigkill_relist() {
   local outfile="$1"
   shift
+  local acceptance_dsn="$journal_dsn" delete_dsn=""
+  if [[ "${2:-}" == delete || "${2:-}" == recover-delete ]]; then
+    acceptance_dsn=""
+    delete_dsn="$worker_dsn"
+  fi
   CCP_DISPOSABLE_KIND_SMOKE=1 \
     POD_NAMESPACE="$ns" \
     KUBERNETES_SERVICE_HOST="$api_host" \
@@ -51,7 +63,8 @@ sigkill_relist() {
     CCP_KUEUE_SA_CA="$dir/kube-ca.crt" \
     CCP_KUEUE_SA_TOKEN="$dir/sa.token" \
     CCP_KUEUE_BINDING_DSN="$binding_role_dsn" \
-    CCP_KUEUE_JOURNAL_DSN="$journal_dsn" \
+    CCP_KUEUE_JOURNAL_DSN="$acceptance_dsn" \
+    CCP_KUEUE_DELETE_WORKER_DSN="$delete_dsn" \
     "$smoke" "$@" >"$outfile" 2>"$outfile.err" &
   local pid=$!
   local ready=false
@@ -297,12 +310,23 @@ kubectl -n "$ns" get job "$job_name" -o json | jq '
     metadata: {name: .metadata.name, namespace: .metadata.namespace, annotations: .metadata.annotations, labels: .metadata.labels},
     spec: .spec
   }' > "$dir/relist-successor-template.json"
-sigkill_relist "$dir/relist-delete.json" relist delete --hold
+# Independently provision the worker in the disposable PostgreSQL database.
+# Never install the candidate through the default migration runner.
+docker exec -e PGPASSWORD=compute-ci "$pg_name" psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+  -c "CREATE ROLE ccp_delete_worker NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS" \
+  -c "CREATE ROLE ccp_delete_worker_smoke LOGIN PASSWORD 'delete-worker-ci-only' NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS" \
+  -c "GRANT ccp_delete_worker TO ccp_delete_worker_smoke WITH INHERIT TRUE, SET FALSE, ADMIN FALSE" >/dev/null
+docker exec -i -e PGPASSWORD=compute-ci "$pg_name" psql -U postgres -d postgres -v ON_ERROR_STOP=1 --single-transaction -f - \
+  < migrations/candidates/delete_worker_role.sql >/dev/null
+if ! run_relist "$dir/relist-accept-delete.json" relist accept-delete; then
+  cat "$dir/relist-accept-delete.json.err" >&2 || true
+  exit 1
+fi
 jq -e --arg uid "$job_uid" --arg name "$job_name" '
-  .phase == "delete" and .status == "UNKNOWN" and .tombstone_durable == true and
-  .acknowledged == true and .job_uid == $uid and .job_name == $name and
-  .target_uid == $uid and .released == false and .ready == false and
-  .operation_id == "ccp-kind-relist-delete"' "$dir/relist-delete.json" >/dev/null
+  .phase == "accept-delete" and .status == "PENDING" and .pin_durable == true and
+  .job_uid == $uid and .job_name == $name and .target_uid == $uid and
+  .operation_id == "ccp-kind-relist-delete" and .acknowledged == false and .released == false' \
+  "$dir/relist-accept-delete.json" >/dev/null
 # The DELETE must already be accepted atomically in the new generation;
 # the old Allocation is only RELEASING and remains in generation 1.
 check_delete_projection() {
@@ -310,14 +334,15 @@ check_delete_projection() {
   [[ "$(docker exec -e PGPASSWORD=compute-ci "$pg_name" psql -U postgres -d postgres -tA -v ON_ERROR_STOP=1 -c \
     "SELECT w.desired_generation || '|' || w.desired_state || '|' || w.observed_phase || '|' ||
             a.desired_generation || '|' || a.phase || '|' || d.desired_generation || '|' ||
-            d.status || '|' || (d.allocation_id IS NULL)::text || '|' || d.target_resource_uid
+            d.status || '|' || (d.allocation_id IS NULL)::text || '|' || d.target_resource_uid || '|' ||
+            (SELECT count(*) FROM public.compute_allocations x WHERE x.tenant_id=w.tenant_id AND x.workload_id=w.workload_id)
      FROM public.compute_workloads w
      JOIN public.compute_allocations a ON a.tenant_id=w.tenant_id AND a.allocation_id=w.latest_allocation_id AND a.workload_id=w.workload_id
      JOIN public.compute_operations d ON d.tenant_id=w.tenant_id AND d.workload_id=w.workload_id AND d.provider_id=a.provider_id
      WHERE w.tenant_id='tenant-a' AND w.workload_id='workload-relist' AND a.allocation_id='allocation-kind-relist'
-       AND d.compute_operation_id='ccp-kind-relist-delete' AND d.operation_kind='DELETE'")" == "2|DELETE_REQUESTED|RELEASING|1|RELEASING|2|$status|true|$job_uid" ]]
+       AND d.compute_operation_id='ccp-kind-relist-delete' AND d.operation_kind='DELETE'")" == "2|DELETE_REQUESTED|RELEASING|1|RELEASING|2|$status|true|$job_uid|1" ]]
 }
-check_delete_projection UNKNOWN || { echo "delete was not accepted in a new generation" >&2; exit 1; }
+check_delete_projection PENDING || { echo "delete was not accepted in a new generation before Apply" >&2; exit 1; }
 [[ "$(docker exec -e PGPASSWORD=compute-ci "$pg_name" psql -U postgres -d postgres -tA -v ON_ERROR_STOP=1 -c \
   "SELECT count(*) FROM public.compute_outbox_events d
    JOIN public.compute_outbox_events w ON w.event_id=d.causation_id AND w.tenant_id=d.tenant_id AND w.payload=d.payload
@@ -329,6 +354,28 @@ check_delete_projection UNKNOWN || { echo "delete was not accepted in a new gene
      AND w.aggregate_version=2 AND w.event_type='compute.workload.delete_requested.v1'")" == 1 ]] || {
   echo "atomic causal DELETE outbox pair missing" >&2; exit 1
 }
+# Negative startup checks must run before an executor can dispatch the Job.
+for invalid_dsn in "" "$binding_role_dsn" "$journal_dsn" "$worker_dsn"; do
+  if worker_dsn="$invalid_dsn" run_relist "$dir/relist-worker-rejected.json" relist recover-delete; then
+    echo "DELETE executor accepted missing, unrelated, elevated or unmapped worker credentials" >&2
+    exit 1
+  fi
+  grep -q 'DELETE worker' "$dir/relist-worker-rejected.json.err"
+  check_delete_projection PENDING || { echo "rejected executor changed the journal" >&2; exit 1; }
+done
+docker exec -e PGPASSWORD=compute-ci "$pg_name" psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c \
+  "INSERT INTO public.compute_delete_worker_tenants(login_role,login_name,tenant_id)
+   SELECT oid,rolname,'tenant-a' FROM pg_catalog.pg_roles WHERE rolname='ccp_delete_worker_smoke'" >/dev/null
+[[ "$(kubectl -n "$ns" get job "$job_name" -o jsonpath='{.metadata.uid}')" == "$job_uid" ]] || {
+  echo "Job changed before restricted dispatch" >&2; exit 1
+}
+sigkill_relist "$dir/relist-delete.json" relist delete --hold
+jq -e --arg uid "$job_uid" --arg name "$job_name" '
+  .phase == "delete" and .status == "UNKNOWN" and .tombstone_durable == true and
+  .acknowledged == true and .job_uid == $uid and .job_name == $name and
+  .target_uid == $uid and .released == false and .ready == false and
+  .operation_id == "ccp-kind-relist-delete"' "$dir/relist-delete.json" >/dev/null
+check_delete_projection UNKNOWN || { echo "scoped DELETE did not enter UNKNOWN" >&2; exit 1; }
 job_uid_absent() {
   kubectl -n "$ns" get jobs -o json | jq -e --arg uid "$job_uid" 'all(.items[]; .metadata.uid != $uid)' >/dev/null
 }
@@ -352,6 +399,25 @@ jq -e --arg uid "$job_uid" '
   "$dir/relist-recover-delete.json" >/dev/null
 
 check_delete_projection SUCCEEDED || { echo "target absence promoted or changed release state" >&2; exit 1; }
+# The acceptance/audit login, not the executor, checks the complete evidence.
+[[ "$(docker exec -e PGPASSWORD=compute-ci "$pg_name" psql -U postgres -d postgres -tA -v ON_ERROR_STOP=1 -c \
+  "SELECT count(*) || '|' || count(*) FILTER (WHERE operation_result='TARGET_ABSENT'
+       AND source='kubernetes-https-readonly-unattested' AND adapter_version='kueue-v1beta1-single-pod-v1'
+       AND coalesce(provider_resource_uid,'')='' AND coalesce(details->>'ReasonCode','')=''
+       AND coalesce(details->>'TargetResourceUID','')=(
+         SELECT target_resource_uid FROM public.compute_operations
+         WHERE tenant_id='tenant-a' AND compute_operation_id='ccp-kind-relist-delete'))
+   FROM public.compute_resource_observations
+   WHERE tenant_id='tenant-a' AND compute_operation_id='ccp-kind-relist-delete'")" == "1|1" ]] || {
+  echo "TARGET_ABSENT evidence mismatch" >&2; exit 1
+}
+[[ "$(docker exec -e PGPASSWORD=compute-ci "$pg_name" psql -U postgres -d postgres -tA -v ON_ERROR_STOP=1 -c \
+  "SELECT count(*) || '|' || count(*) FILTER (WHERE event_type='compute.operation.reconciled.v1')
+   FROM public.compute_outbox_events WHERE tenant_id='tenant-a'
+     AND aggregate_type='compute_operation' AND aggregate_id='ccp-kind-relist-delete'")" == "2|1" ]] || {
+  echo "DELETE reconciliation event mismatch" >&2; exit 1
+}
+echo "workload_kueue_delete_worker=PASS postgres=real kind=real login=tenant_scoped acceptance=separate restart=inspect_only elevated_login=rejected unmapped_login=rejected physical_gpu=false"
 echo "workload_kueue_delete=PASS postgres=real kind=real create_generation=1 delete_generation=2 absence=TARGET_ABSENT allocation=RELEASING released=false physical_gpu=false"
 echo "workload_kueue_delete_runner=PASS postgres=real kind=real recovery=periodic_scan adapter=inspect_only allocation=RELEASING released=false physical_gpu=false"
 

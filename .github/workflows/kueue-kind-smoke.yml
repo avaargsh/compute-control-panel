@@ -11,6 +11,7 @@ on:
       - '.github/workflows/kueue-kind-smoke.yml'
       - 'scripts/kueue_kind_smoke.sh'
       - 'scripts/kueue_relist_kind_smoke.sh'
+      - 'migrations/candidates/delete_worker_role.sql'
       - 'scripts/dra_example_kind_smoke.sh'
       - 'scripts/kueue_dra_quota_kind_smoke.sh'
       - 'scripts/pd_jobset_dra_kind_smoke.sh'
