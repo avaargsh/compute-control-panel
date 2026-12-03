@@ -90,6 +90,9 @@ jobs:
             --artifact-id "$EXPECTED_ARTIFACT_ID" --output "$REPORT_DIR/candidate.cdx.json" | tee "$REPORT_DIR/sbom-verdict.txt"
           grep -E "^candidate_sbom=PASS source_sha=$EXPECTED_SOURCE_SHA archive_sha256=$EXPECTED_ARCHIVE_SHA256 artifact_id=$EXPECTED_ARTIFACT_ID binaries=5 modules=[1-9][0-9]* scope=linked_go production=false$" "$REPORT_DIR/sbom-verdict.txt"
           sha256sum "$REPORT_DIR/candidate.cdx.json" > "$REPORT_DIR/sbom.sha256"
+          bash scripts/release-sbom-schema-ci.sh "$REPORT_DIR/candidate.cdx.json" | tee "$REPORT_DIR/sbom-schema-verdict.txt"
+          sbom_digest="$(sha256sum "$REPORT_DIR/candidate.cdx.json" | cut -d ' ' -f1)"
+          grep -Ex "sbom_schema_verify=PASS schema_commit=e833d732337dd33aceb45ff1991f896796f1e5e7 sbom_sha256=$sbom_digest components=[1-9][0-9]* production=false" "$REPORT_DIR/sbom-schema-verdict.txt"
       - name: Scan Go source and all five installed binaries; fail closed
         shell: bash
         run: |

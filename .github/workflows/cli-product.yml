@@ -24,6 +24,9 @@ on:
       - 'scripts/collect-release-licenses.py'
       - 'scripts/collect-candidate-sbom.py'
       - 'scripts/test-collect-candidate-sbom.py'
+      - 'scripts/release-sbom-schema-ci.sh'
+      - 'scripts/validate-sbom-schema.py'
+      - 'scripts/test-validate-sbom-schema.py'
       - 'scripts/test-release-license.py'
       - 'LICENSE'
       - 'NOTICE'
@@ -60,6 +63,9 @@ on:
       - 'scripts/collect-release-licenses.py'
       - 'scripts/collect-candidate-sbom.py'
       - 'scripts/test-collect-candidate-sbom.py'
+      - 'scripts/release-sbom-schema-ci.sh'
+      - 'scripts/validate-sbom-schema.py'
+      - 'scripts/test-validate-sbom-schema.py'
       - 'scripts/test-release-license.py'
       - 'LICENSE'
       - 'NOTICE'
@@ -280,6 +286,9 @@ jobs:
           python3 -B scripts/collect-candidate-sbom.py --release-tree "$installed" \
             --expect-source "$fixture_sha" --expect-version v0.0.0 --verify "$installed/SBOM.cdx.json" | tee "$work/sbom-verdict"
           grep -Ex "release_sbom_verify=PASS source_sha=$fixture_sha binaries=5 modules=[1-9][0-9]* scope=linked_go production=false" "$work/sbom-verdict"
+          bash scripts/release-sbom-schema-ci.sh "$installed/SBOM.cdx.json" | tee "$work/sbom-schema-verdict"
+          sbom_digest="$(sha256sum "$installed/SBOM.cdx.json" | cut -d ' ' -f1)"
+          grep -Ex "sbom_schema_verify=PASS schema_commit=e833d732337dd33aceb45ff1991f896796f1e5e7 sbom_sha256=$sbom_digest components=[1-9][0-9]* production=false" "$work/sbom-schema-verdict"
           # A valid JSON inventory with a missing linked component must fail.
           python3 - "$installed/SBOM.cdx.json" "$work/tampered.cdx.json" <<'PYCODE'
           import json, sys
