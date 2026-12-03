@@ -12,9 +12,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -126,6 +128,7 @@ func TestHostSessionIngressRestrictedPostgresLifecycle(t *testing.T) {
 		}
 		return handler
 	}
+	requireReusedConnection := false
 	post := func(client *http.Client, serverURL, path, key, body string, wantStatus int, wantCode string, dst any) {
 		t.Helper()
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, serverURL+path, strings.NewReader(body))
@@ -138,11 +141,18 @@ func TestHostSessionIngressRestrictedPostgresLifecycle(t *testing.T) {
 		}
 		// Caller-supplied forwarding identity must never select a DB subject.
 		req.Header.Set("X-Forwarded-Client-Cert", other.Subject)
+		var reused atomic.Bool
+		req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+			GotConn: func(info httptrace.GotConnInfo) { reused.Store(info.Reused) },
+		}))
 		resp, err := client.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer resp.Body.Close()
+		if requireReusedConnection && !reused.Load() {
+			t.Fatal("expected existing TLS connection after CRL refresh")
+		}
 		if resp.StatusCode != wantStatus || resp.TLS == nil || resp.TLS.Version != tls.VersionTLS13 ||
 			resp.Header.Get("Cache-Control") != "no-store" {
 			t.Fatalf("%s: HTTP %d, want %d (verified TLS 1.3 and no-store required)", path, resp.StatusCode, wantStatus)
@@ -301,5 +311,43 @@ func TestHostSessionIngressRestrictedPostgresLifecycle(t *testing.T) {
 		FROM public.compute_host_identity_subject_grant_audit WHERE subject=$1`, first.Subject).Scan(&actions); err != nil || actions != "GRANTED,REVOKED" {
 		t.Fatalf("expected immutable grant/revoke audit: %q err=%v", actions, err)
 	}
+	// The opted-in runtime mode must also reach the actual restricted writer
+	// and deny subsequent requests on the same TLS connection after CRL refresh.
+	runtime, runtimeReader := newIngressRevocationRuntime(t, authority)
+	if err := runtime.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	runtimeHandler, err := NewHostSessionIngressHandler(HostSessionIngressDependencies{
+		HostTrustRoots: authority.roots, HostTrustDomain: "ccp.example",
+		HostRevocationRuntime: runtime, Now: time.Now, Repository: repo,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtimeServer, runtimeClient := startHostSessionIngressTLSServer(t, runtimeHandler, authority.roots, &otherCert)
+	var runtimeReplay session
+	post(runtimeClient, runtimeServer.URL, hostSessionStartPath, startKey+"-other", startBody, http.StatusCreated, "", &runtimeReplay)
+	if runtimeReplay.SessionID != otherSession.SessionID {
+		t.Fatal("runtime mode did not preserve durable start replay")
+	}
+	otherHB := fmt.Sprintf("{\"epoch\":1,\"session_id\":%q,\"sequence\":1,\"agent_version\":\"fixture-v1\"}", otherSession.SessionID)
+	var runtimeHeartbeat heartbeat
+	post(runtimeClient, runtimeServer.URL, hostHeartbeatPath, "", otherHB, http.StatusOK, "", &runtimeHeartbeat)
+	if runtimeHeartbeat.Disposition != hostidentity.Replay || !runtimeHeartbeat.RecordedAt.Equal(otherAccepted.RecordedAt) {
+		t.Fatal("runtime mode changed durable heartbeat replay")
+	}
+	advanceIngressRevocationRuntime(t, authority, runtime, runtimeReader, 3)
+	requireReusedConnection = true
+	post(runtimeClient, runtimeServer.URL, hostSessionStartPath, startKey+"-other", startBody, http.StatusUnauthorized, "HOST_UNAUTHENTICATED", nil)
+	post(runtimeClient, runtimeServer.URL, hostHeartbeatPath, "", strings.Replace(otherHB, `"sequence":1`, `"sequence":2`, 1), http.StatusUnauthorized, "HOST_UNAUTHENTICATED", nil)
+	requireReusedConnection = false
+	var runtimeSessions, runtimeReceipts int
+	if err := admin.QueryRowContext(ctx, `SELECT
+		(SELECT count(*) FROM public.compute_host_sessions WHERE host_id=$1),
+		(SELECT count(*) FROM public.compute_host_session_heartbeats WHERE host_id=$1)`, other.HostID).
+		Scan(&runtimeSessions, &runtimeReceipts); err != nil || runtimeSessions != 1 || runtimeReceipts != 1 {
+		t.Fatalf("revoked runtime request changed rows: %d/%d err=%v", runtimeSessions, runtimeReceipts, err)
+	}
+	t.Log("host_session_runtime_fence=PASS tls=1.3 connection=reused postgres=real writer=restricted replay=stable revoked=denied rows=unchanged anchor=fixture production=false")
 	t.Log("host_session_ingress=PASS tls=1.3 postgres=real writer=restricted identity=bound restart=replayed foreign=denied revoked=denied audit=verified physical_gpu=false")
 }
