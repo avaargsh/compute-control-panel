@@ -337,8 +337,8 @@ func verifyDeleteAcceptanceReplay(ctx context.Context, tx *sql.Tx, o operation.O
 		JOIN public.compute_outbox_events w ON w.event_id=d.causation_id
 			AND w.tenant_id=d.tenant_id AND w.producer=d.producer AND w.correlation_id=d.correlation_id
 		WHERE d.producer=$1 AND d.tenant_id=$2 AND d.aggregate_type='compute_operation'
-			AND d.aggregate_id=$3 AND d.aggregate_version=1 AND d.event_type=$4
-			AND w.aggregate_type='compute_workload' AND w.aggregate_id=$5 AND w.event_type=$6`,
+			AND d.aggregate_id=$3 AND d.aggregate_version=1 AND d.event_type=$4 AND d.schema_version=1
+			AND w.aggregate_type='compute_workload' AND w.aggregate_id=$5 AND w.event_type=$6 AND w.schema_version=1 AND w.causation_id IS NULL`,
 		producerName, o.TenantID, o.ID, operationPendingV1, o.WorkloadID, workloadDeleteRequestedV1).
 		Scan(&storedCreateID, &allocationID, &operationPayload, &matchingPayloads)
 	if errors.Is(err, sql.ErrNoRows) {

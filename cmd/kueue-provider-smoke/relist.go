@@ -678,35 +678,23 @@ func relistJournalDelete(ctx context.Context, repo *postgres.Repository, store *
 	if err != nil || !created {
 		return provider.KueueCreatePin{}, fmt.Errorf("accept delete operation: created=%t err=%v", created, err)
 	}
-	claimed, err := repo.ClaimOperation(ctx, remove.TenantID, remove.OperationID, pending.Version, "relist-delete-writer", time.Minute)
+	dispatcher, err := recovery.NewDeleteDispatcher(repo, map[string]recovery.RegisteredProvider{
+		relistProvider: {
+			Adapter: adapter, ClusterScope: smokeNamespace, Source: relistSource,
+			AdapterVersion: relistVersion, CapabilityDigest: relistCapability,
+		},
+	})
 	if err != nil {
 		return provider.KueueCreatePin{}, err
 	}
-	started, err := repo.StartOperation(ctx, remove.TenantID, remove.OperationID, claimed.Version, "relist-delete-writer", claimed.FenceToken)
+	unknown, err := dispatcher.Dispatch(ctx, pending.TenantID, "operation-"+pending.ID, "relist-delete-writer", time.Minute)
 	if err != nil {
-		return provider.KueueCreatePin{}, err
-	}
-	// Dispatch from the committed intent, not a caller-supplied target.
-	remove = provider.Request{
-		OperationID: started.ID, TenantID: started.TenantID, WorkloadID: started.WorkloadID,
-		ProviderID: started.ProviderID, IdempotencyKey: started.IdempotencyKey,
-		RequestDigest: started.RequestDigest, DesiredGeneration: started.Generation, Kind: started.Kind,
-		TargetResourceID: started.TargetResourceID, TargetResourceUID: started.TargetResourceUID,
-	}
-	ack, applyErr := adapter.Apply(ctx, remove)
-	if applyErr == nil && (ack.OperationID != remove.OperationID || ack.RequestDigest != remove.RequestDigest) {
-		applyErr = errors.New("relist delete acknowledgement identity mismatch")
-	}
-	unknown, unknownErr := repo.MarkOperationUnknown(ctx, remove.TenantID, remove.OperationID, started.Version, "relist-delete-writer", started.FenceToken)
-	if unknownErr != nil {
-		return provider.KueueCreatePin{}, errors.Join(applyErr, unknownErr)
+		return provider.KueueCreatePin{}, fmt.Errorf("uid-fenced accepted DELETE dispatch: %w", err)
 	}
 	if unknown.Status != operation.Unknown || unknown.ProviderResourceUID != "" || unknown.TargetResourceUID != pin.UID {
 		return provider.KueueCreatePin{}, fmt.Errorf("delete journal was not UNKNOWN: %+v", unknown)
 	}
-	if applyErr != nil {
-		return provider.KueueCreatePin{}, fmt.Errorf("uid-fenced delete: %w", applyErr)
-	}
+
 	tomb, ok, err := store.GetDeleteTombstone(smokeNamespace, remove)
 	if err != nil || !ok || !tomb.Acknowledged || tomb.UID != pin.UID || tomb.Name != pin.Name {
 		return provider.KueueCreatePin{}, fmt.Errorf("delete tombstone not acknowledged: %+v present=%t err=%v", tomb, ok, err)
