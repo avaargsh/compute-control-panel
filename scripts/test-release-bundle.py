@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -125,6 +126,21 @@ done
         kwargs = dict(expected_version="v0.1.0", public_key=pub, signature=sig,
                       key_fingerprint=fingerprint)
         self.assertEqual(verify.verify_candidate(archive, self.sha, **kwargs), (self.sha, "amd64", 1))
+        # Exercise the consumer CLI, including its mandatory archive argument,
+        # signed extraction and exact success marker, not just the Python API.
+        out = self.root / "signed-out"
+        out.mkdir()
+        command = [sys.executable, str(HERE / "verify-candidate.py"),
+                   "--expect-version", "v0.1.0", "--expect-source", self.sha,
+                   "--release-public-key", str(pub), "--release-signature", str(sig),
+                   "--release-key-fingerprint", fingerprint, "--extract-to", str(out), str(archive)]
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("extracted=yes executed=false signature_verified=true production=false", result.stdout)
+        self.assertTrue((out / archive.name.removesuffix(".tar.gz") / "bin/ccp-console").is_file())
+        missing_archive = subprocess.run(command[:-1], capture_output=True, text=True)
+        self.assertEqual(missing_archive.returncode, 2)
+        self.assertNotIn("signature_verified=true", missing_archive.stdout)
         for changed in (dict(key_fingerprint="0" * 64), dict(signature=None), dict(expected_version=None)):
             with self.subTest(changed=changed), self.assertRaises(verify.InvalidCandidate):
                 verify.verify_candidate(archive, self.sha, **(kwargs | changed))
