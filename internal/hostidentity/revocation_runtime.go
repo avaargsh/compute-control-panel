@@ -5,7 +5,6 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
-	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -22,16 +21,20 @@ type hostRevocationRuntimeState struct {
 // The clock and external trust sources must be independently configured and
 // safe for concurrent use. The sources must honor context cancellation.
 type HostRevocationRuntime struct {
-	mu      sync.Mutex
-	reader  HostRevocationCheckpointReader
-	source  HostRevocationSignedAnchorSource
-	key     ed25519.PublicKey
-	scope   string
-	issuers []*x509.Certificate
-	maxAge  time.Duration
-	clock   func() time.Time
-	last    *hostRevocationRuntimeState
-	current atomic.Pointer[hostRevocationRuntimeState]
+	gate       chan struct{}
+	life       context.Context
+	stop       context.CancelFunc
+	refreshing atomic.Bool
+	running    atomic.Bool
+	reader     HostRevocationCheckpointReader
+	source     HostRevocationSignedAnchorSource
+	key        ed25519.PublicKey
+	scope      string
+	issuers    []*x509.Certificate
+	maxAge     time.Duration
+	clock      func() time.Time
+	last       *hostRevocationRuntimeState
+	current    atomic.Pointer[hostRevocationRuntimeState]
 }
 
 // NewHostRevocationRuntime constructs an initially unavailable verifier.
@@ -45,7 +48,9 @@ func NewHostRevocationRuntime(reader HostRevocationCheckpointReader, source Host
 	if err != nil {
 		return nil, err
 	}
+	life, stop := context.WithCancel(context.Background())
 	return &HostRevocationRuntime{
+		gate: make(chan struct{}, 1), life: life, stop: stop,
 		reader: reader, source: source, key: append(ed25519.PublicKey(nil), key...),
 		scope: scope, issuers: copied, maxAge: maxAge, clock: clock,
 	}, nil
@@ -57,17 +62,28 @@ func NewHostRevocationRuntime(reader HostRevocationCheckpointReader, source Host
 // keeps the last validated checkpoint as a rollback constraint, not as
 // an authorization fallback.
 func (r *HostRevocationRuntime) Refresh(ctx context.Context) error {
-	if r == nil {
+	if r == nil || r.life == nil || r.life.Err() != nil || r.clock == nil {
 		return ErrHostCredential
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	if !r.refreshing.CompareAndSwap(false, true) {
+		return ErrHostRevocationCheckpointAuthority
+	}
+	defer r.refreshing.Store(false)
 	r.current.Store(nil)
-	if ctx == nil || ctx.Err() != nil || r.clock == nil {
+	if ctx == nil || ctx.Err() != nil {
 		return ErrHostCredential
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	stop := context.AfterFunc(r.life, cancel)
+	defer stop()
+	if r.life.Err() != nil || !r.acquire(ctx) {
+		return ErrHostRevocationCheckpointAuthority
+	}
+	defer r.release()
+	if ctx.Err() != nil || r.life.Err() != nil {
+		return ErrHostRevocationCheckpointAuthority
+	}
 	start := r.clock()
 	if start.IsZero() || (r.last != nil && start.Before(r.last.checkedAt)) {
 		return ErrHostCredential
@@ -116,7 +132,7 @@ func (r *HostRevocationRuntime) Refresh(ctx context.Context) error {
 		return err
 	}
 	end := r.clock()
-	if end.Before(now) || end.Sub(start) >= r.maxAge || ctx.Err() != nil || store.ValidateCurrent(end) != nil {
+	if end.Before(now) || end.Sub(start) >= r.maxAge || ctx.Err() != nil || r.life.Err() != nil || store.ValidateCurrent(end) != nil {
 		return ErrHostCredential
 	}
 	state := &hostRevocationRuntimeState{
@@ -126,6 +142,10 @@ func (r *HostRevocationRuntime) Refresh(ctx context.Context) error {
 	}
 	r.last = state
 	r.current.Store(state)
+	if r.life.Err() != nil {
+		r.current.Store(nil)
+		return ErrHostCredential
+	}
 	return nil
 }
 
@@ -151,7 +171,7 @@ func (r *HostRevocationRuntime) readAnchor(ctx context.Context) (HostRevocationC
 // during verification; a caller must not treat the result as an effect lease.
 func (r *HostRevocationRuntime) VerifyHostCredential(chain [][]byte, roots *x509.CertPool, trustDomain string) (string, HostRevocationCheckpointAnchor, error) {
 	var zero HostRevocationCheckpointAnchor
-	if r == nil || r.clock == nil {
+	if r == nil || r.clock == nil || r.life == nil || r.life.Err() != nil || r.refreshing.Load() {
 		return "", zero, ErrHostCredential
 	}
 	state := r.current.Load()
@@ -165,7 +185,7 @@ func (r *HostRevocationRuntime) VerifyHostCredential(chain [][]byte, roots *x509
 	}
 	end := r.clock()
 	if end.Before(now) || end.Sub(state.checkedAt) >= r.maxAge ||
-		state.store.ValidateCurrent(end) != nil || r.current.Load() != state {
+		state.store.ValidateCurrent(end) != nil || r.current.Load() != state || r.life.Err() != nil || r.refreshing.Load() {
 		return "", zero, ErrHostCredential
 	}
 	return subject, state.checkpoint.Anchor, nil

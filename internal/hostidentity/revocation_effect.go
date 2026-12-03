@@ -25,10 +25,15 @@ func (r *HostRevocationRuntime) ExecuteHostCredentialEffect(
 		expected.Revision <= 0 || expected.Digest == ([32]byte{}) || r.clock == nil {
 		return ErrHostCredential
 	}
-	if !r.mu.TryLock() {
+	if r.life == nil || r.life.Err() != nil || r.refreshing.Load() {
+		return ErrHostCredential
+	}
+	select {
+	case r.gate <- struct{}{}:
+		defer r.release()
+	default:
 		return ErrHostRevocationCheckpointAuthority
 	}
-	defer r.mu.Unlock()
 
 	state := r.current.Load()
 	if state == nil || state.checkpoint.Anchor != expected {
@@ -63,7 +68,9 @@ func (r *HostRevocationRuntime) ExecuteHostCredentialEffect(
 	}
 	effectCtx, cancel := context.WithTimeout(ctx, remaining)
 	defer cancel()
-	if effectCtx.Err() != nil {
+	stop := context.AfterFunc(r.life, cancel)
+	defer stop()
+	if effectCtx.Err() != nil || r.life.Err() != nil || r.refreshing.Load() || r.current.Load() != state {
 		return ErrHostCredential
 	}
 	return effect(effectCtx, subject, observed)
