@@ -152,6 +152,7 @@ jobs:
           GOTOOLCHAIN: local
           PGPASSWORD: compute-ci
           CCP_POOL_REHEARSAL_DISPOSABLE_CI: '1'
+          CCP_POOL_REHEARSAL_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           set -euo pipefail
           test "$(git rev-parse --verify HEAD)" = "$EXPECTED_SOURCE_SHA"
@@ -162,6 +163,7 @@ jobs:
           bash -n scripts/pool_migration_rehearsal_ci.sh
           bash scripts/pool_migration_rehearsal_ci.sh .pool-main-baseline "$archive" | tee "$log"
           grep -Fx "pool_bundle_install=PASS source_sha=$EXPECTED_SOURCE_SHA postgres=real paths=upgrade,fresh migrations=archive candidate_sql=source_only listener=none production=false" "$log"
+          grep -Fx 'pool_backup_restore=PASS postgres=real format=custom ledger=preserved replay=noop pool_preflight=passed roles=existing candidate_sql=source_only production=false' "$log"
       - name: Bind validated candidate archive to downstream security scan
         id: candidate-digest
         shell: bash
