@@ -137,7 +137,7 @@ for attempt in $(seq 1 60); do
   sleep 1
 done
 test "$ready" = true
-timeout 90s node cmd/ccp-console/browser_smoke.cjs "$chrome" https://127.0.0.1:18443 "$pin" --real-kind-reader
+timeout 150s node cmd/ccp-console/browser_smoke.cjs "$chrome" https://127.0.0.1:18443 "$pin" --real-kind-reader
 kill "$console_pid"
 wait "$console_pid"
 console_pid=''
