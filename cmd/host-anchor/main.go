@@ -23,7 +23,7 @@ import (
 )
 
 type config struct {
-	databaseURL  string
+	databaseURL   string
 	credentialDir string
 	scope         string
 	listenAddr    string
