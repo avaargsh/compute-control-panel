@@ -29,6 +29,8 @@ func acceptDeleteFixture(t *testing.T, repo *Repository, ctx context.Context, co
 		obs.ResourceID, obs.ResourceUID = o.ProviderResourceID, o.ProviderResourceUID
 	}
 	return a, AcceptWorkloadDeleteParams{
+		Scope: WorkloadDeleteScope{ProjectID: p.Workload.ProjectID, OwnerService: p.Workload.OwnerService,
+			OwnerResourceType: p.Workload.OwnerResourceType, OwnerResourceID: p.Workload.OwnerResourceID},
 		CreateOperationID: a.Operation.ID, WorkloadEventID: "event-workload-delete-" + suffix,
 		OperationEventID: "event-operation-delete-" + suffix, CorrelationID: "corr-" + suffix,
 		Operation: operation.Operation{
@@ -191,6 +193,8 @@ func TestAcceptWorkloadDeleteRejectsUnprovenOrConflictingTarget(t *testing.T) {
 		{"unknown CREATE", func(p *AcceptWorkloadDeleteParams) { p.CreateOperationID += "other" }, operation.ErrObservation},
 		{"cross tenant", func(p *AcceptWorkloadDeleteParams) { p.Operation.TenantID += "other" }, sql.ErrNoRows},
 		{"stale future generation", func(p *AcceptWorkloadDeleteParams) { p.Operation.Generation++ }, operation.ErrStale},
+		{"stale authorization project", func(p *AcceptWorkloadDeleteParams) { p.Scope.ProjectID += "other" }, ErrDeleteScopeChanged},
+		{"stale authorization owner", func(p *AcceptWorkloadDeleteParams) { p.Scope.OwnerResourceID += "other" }, ErrDeleteScopeChanged},
 		{"wrong historical FK", func(p *AcceptWorkloadDeleteParams) { p.Operation.AllocationID = a.Allocation.AllocationID }, operation.ErrInvalid},
 		{"PD source", func(p *AcceptWorkloadDeleteParams) { p.CreateOperationID = "pd-operation-x" }, operation.ErrInvalid},
 	} {

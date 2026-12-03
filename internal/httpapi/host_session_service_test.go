@@ -73,9 +73,15 @@ func TestHostSessionServiceConfig(t *testing.T) {
 			c.HostIssuerCAPEM = append(append([]byte(nil), c.HostIssuerCAPEM...), []byte("unexpected")...)
 		}},
 		{"missing-anchor", func(c *HostSessionServiceConfig, _ *HostSessionServiceDependencies) { c.AnchorPublicKeyPEM = nil }},
-		{"private-anchor", func(c *HostSessionServiceConfig, _ *HostSessionServiceDependencies) { c.AnchorPublicKeyPEM = c.Listener.PrivateKeyPEM }},
-		{"unsafe-budget", func(c *HostSessionServiceConfig, _ *HostSessionServiceDependencies) { c.Listener.RefreshInterval = c.MaxObservationAge }},
-		{"nil-reader", func(_ *HostSessionServiceConfig, d *HostSessionServiceDependencies) { d.CheckpointReader = (*ingressRuntimeReader)(nil) }},
+		{"private-anchor", func(c *HostSessionServiceConfig, _ *HostSessionServiceDependencies) {
+			c.AnchorPublicKeyPEM = c.Listener.PrivateKeyPEM
+		}},
+		{"unsafe-budget", func(c *HostSessionServiceConfig, _ *HostSessionServiceDependencies) {
+			c.Listener.RefreshInterval = c.MaxObservationAge
+		}},
+		{"nil-reader", func(_ *HostSessionServiceConfig, d *HostSessionServiceDependencies) {
+			d.CheckpointReader = (*ingressRuntimeReader)(nil)
+		}},
 		{"missing-source", func(_ *HostSessionServiceConfig, d *HostSessionServiceDependencies) { d.AnchorSource = nil }},
 		{"missing-repository", func(_ *HostSessionServiceConfig, d *HostSessionServiceDependencies) { d.Repository = nil }},
 		{"missing-clock", func(_ *HostSessionServiceConfig, d *HostSessionServiceDependencies) { d.Now = nil }},

@@ -339,12 +339,12 @@ class ContractSchemasTest(unittest.TestCase):
         for route, method in (
             ("/api/v1/workloads", "post"),
             ("/api/v1/workloads/{workload_id}", "get"),
+            ("/api/v1/workloads/{workload_id}", "delete"),
         ):
             self.assertEqual(paths[route][method]["security"], [{"ServiceMTLS": []}])
             self.assertEqual(paths[route][method]["x-implementation-status"], "handler-unmounted")
         for route, method in (
             ("/api/v1/workloads", "get"),
-            ("/api/v1/workloads/{workload_id}", "delete"),
             ("/api/v1/workloads/{workload_id}/allocations", "get"),
             ("/api/v1/compute-operations/{compute_operation_id}", "get"),
         ):
@@ -374,6 +374,47 @@ class ContractSchemasTest(unittest.TestCase):
                     f"cross-plane fixture disagrees with JSON Schema: {case['name']}: "
                     + "; ".join(str(err) for err in violations[:3]),
                 )
+
+    def test_delete_contract_durable_receipt_and_authorization_only(self) -> None:
+        document = json.loads((CONTRACT_ROOT / "openapi.json").read_text(encoding="utf-8"))
+        delete = document["paths"]["/api/v1/workloads/{workload_id}"]["delete"]
+        body = delete["requestBody"]["content"]["application/json"]["schema"]
+        self.assertFalse(delete["requestBody"]["required"])
+        self.assertEqual(
+            body["properties"]["authorization"]["$ref"],
+            "./schemas/compute-workload-create-v1.schema.json#/properties/authorization",
+        )
+        body["properties"]["authorization"] = self.schemas["compute-workload-create-v1.schema.json"]["properties"]["authorization"]
+        validate_body = Draft202012Validator(body)
+        validate_body.validate({})
+        validate_body.validate({
+            "authorization": {
+                "guard_operation_id": "guard-001",
+                "permit_ref": "permit-001",
+                "action_hash": SHA256,
+                "audience": "compute-control-panel",
+            },
+        })
+        for invalid in ({"target_resource_uid": "other"}, {"tenant_id": "other"}, {"authorization": None}):
+            with self.assertRaises(ValidationError):
+                validate_body.validate(invalid)
+        receipt = delete["responses"]["202"]["content"]["application/json"]["schema"]
+        validate_receipt = Draft202012Validator(receipt)
+        accepted = {
+            "workload_id": "workload-001",
+            "desired_generation": 2,
+            "desired_state": "DELETE_REQUESTED",
+            "compute_operation_id": "operation-delete",
+            "status_url": "/api/v1/workloads/workload-001",
+        }
+        validate_receipt.validate(accepted)
+        for invalid in (
+            {**accepted, "desired_state": "RELEASED"},
+            {**accepted, "desired_generation": 1},
+            {**accepted, "target_resource_uid": "private"},
+        ):
+            with self.assertRaises(ValidationError):
+                validate_receipt.validate(invalid)
 
     def test_openapi_declares_write_and_read_contract_paths_and_local_schema_refs(self) -> None:
         openapi_path = CONTRACT_ROOT / "openapi.json"
@@ -417,7 +458,7 @@ class ContractSchemasTest(unittest.TestCase):
             if isinstance(value, dict):
                 ref = value.get("$ref")
                 if isinstance(ref, str) and ref.startswith("./"):
-                    target = (CONTRACT_ROOT / ref).resolve()
+                    target = (CONTRACT_ROOT / ref.split("#", 1)[0]).resolve()
                     self.assertTrue(target.is_file(), f"unresolved OpenAPI reference: {ref}")
                 for child in value.values():
                     walk(child)

@@ -656,7 +656,13 @@ func relistJournalDelete(ctx context.Context, repo *postgres.Repository, store *
 	if remove.TargetResourceUID != pin.UID || remove.TargetResourceID != smokeNamespace+"/"+pin.Name {
 		return provider.KueueCreatePin{}, errors.New("delete request is not the pinned job")
 	}
+	target, err := repo.GetWorkloadDeleteTarget(ctx, remove.TenantID, remove.WorkloadID)
+	if err != nil || target.Create.ID != pin.Request.OperationID ||
+		target.Create.ProviderResourceID != remove.TargetResourceID || target.Create.ProviderResourceUID != remove.TargetResourceUID {
+		return provider.KueueCreatePin{}, fmt.Errorf("delete target is not the accepted CREATE: %v", err)
+	}
 	pending, created, err := repo.AcceptWorkloadDelete(ctx, postgres.AcceptWorkloadDeleteParams{
+		Scope: target.Scope,
 		Operation: operation.Operation{
 			ID: remove.OperationID, TenantID: remove.TenantID, WorkloadID: remove.WorkloadID,
 			ProviderID: remove.ProviderID, IdempotencyKey: remove.IdempotencyKey,

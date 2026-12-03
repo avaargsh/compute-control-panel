@@ -542,6 +542,18 @@ jobs:
           grep -F -- 'provider_drain_http=PASS mtls=1.3 postgres=real logins=separate unregistered=503 retry_registered=202 stale_selection=503 new_acceptance=denied replay=stable writes=1/1/1/2 audit=2 workload_policy=fixture physical_gpu=false' provider-drain-http-pg.log
           if grep -F -- '--- SKIP:' provider-drain-http-pg.log; then exit 1; fi
           printf 'verified_provider_drain_http_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
+      - name: Require authenticated Workload DELETE PostgreSQL contract (no skip)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+          CCP_PROVIDER_HTTP_CI: '1'
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v -run '^TestWorkloadDeleteRestrictedPostgres$' ./internal/httpapi | tee workload-delete-http-pg.log
+          grep -F -- '--- PASS: TestWorkloadDeleteRestrictedPostgres' workload-delete-http-pg.log
+          grep -F -- 'workload_delete_http=PASS mtls=1.3 postgres=real logins=separate unresolved=409 foreign=404 policy=403 revoked=404 replay=stable writes=1/2 allocation=RELEASING guard=fixture provider=fixture physical_gpu=false' workload-delete-http-pg.log
+          if grep -F -- '--- SKIP:' workload-delete-http-pg.log; then exit 1; fi
+          printf 'verified_workload_delete_http_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
       - name: Require durable acceptance before Kueue Apply (no skip)
         shell: bash
         env:

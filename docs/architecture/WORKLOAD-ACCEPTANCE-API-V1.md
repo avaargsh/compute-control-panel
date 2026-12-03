@@ -2,9 +2,9 @@
 
 ## Scope
 
-This document describes the dependency-injected HTTP acceptance boundary for creating a Compute Workload. The handler implements `POST /api/v1/workloads` and `GET /api/v1/workloads/{workload_id}` for `compute.platform/v1`. It is a staged application component; it is not mounted by the service's default `main` entry point.
+This document describes the dependency-injected HTTP acceptance boundary for creating, reading and requesting deletion of a Compute Workload. The handlers implement `POST /api/v1/workloads` and `GET`/`DELETE /api/v1/workloads/{workload_id}` for `compute.platform/v1`. It is a staged application component; it is not mounted by the service's default `main` entry point.
 
-The handler's only write path is `Repository.AcceptWorkload`, which atomically persists the Workload, initial Allocation identity, CREATE Operation, and the two dispatchable Outbox events.
+The CREATE handler's only write path is `Repository.AcceptWorkload`, which atomically persists the Workload, initial Allocation identity, CREATE Operation, and the two dispatchable Outbox events.
 
 ## Request contract
 
@@ -35,7 +35,7 @@ A successful new acceptance or exact replay returns HTTP `202 Accepted` with:
 
 Acceptance means the control plane durably recorded the intent. The initial Allocation phase is `PENDING`. It does not prove Kueue admission, Pod placement, DRA device ownership, Provider execution or capacity readiness.
 
-The create response includes a relative `Location` and `status_url` pointing to the authenticated `GET /api/v1/workloads/{workload_id}` route. The composed `NewWorkloadAPIHandler` registers create and read handlers together.
+The create response includes a relative `Location` and `status_url` pointing to the authenticated `GET /api/v1/workloads/{workload_id}` route. The composed `NewWorkloadAPIHandler` registers create, read and delete handlers together.
 
 ## Authenticated Workload read
 
@@ -44,6 +44,16 @@ The create response includes a relative `Location` and `status_url` pointing to 
 A missing Workload, another Tenant's Workload or a Workload outside the caller's Project grants all return the same 404 response. A Read-authorizer rejection returns a generic 403. Responses use `Cache-Control: no-store` and omit Tenant ID, request digest, provider resource UID, lease owner, fencing token and raw internal error details. Allocation/Operation IDs and statuses are exposed as scoped control-plane history. Each history collection is bounded to the latest 100 entries in chronological order; `history_truncated=true` signals that older entries exist and are omitted from this v1 response.
 
 The handler intentionally does not claim Provider readiness or Kueue/DRA admission; status fields reflect only the persisted Workload, Allocation and Operation records.
+
+## Authenticated Workload deletion
+
+`DELETE /api/v1/workloads/{workload_id}` accepts the same verified service credential and a single stable `Idempotency-Key`. The body is optional, capped at 16 KiB, and allows only the optional CREATE-shaped `authorization` object. The caller cannot choose Tenant, Project, owner, generation, Provider, Allocation, resource name or UID.
+
+The repository resolves the durable Workload scope and latest historical Allocation/unique successful CREATE in one Repeatable Read snapshot. A missing or out-of-scope Workload returns 404. The authenticated service must match the stored owner mapping and hold the Project grant. The injected Delete authorizer receives a server-assembled intent and canonical SHA-256 request digest, and must enforce owner policy and any required Guard Permit on every attempt, including exact replays. The canonical JSON fields, in order, are `api_version`, `tenant_id`, `project_id`, `owner_ref`, `workload_id`, `desired_generation` and `operation_kind` (DELETE). Authorization proof is excluded from the digest and durable payloads. Denied authorization returns 403; an unresolved or conflicting CREATE returns 409.
+
+The provider-operation digest separately binds this request digest, DELETE generation/kind, source CREATE operation ID, Provider ID and exact target resource name and UID. The DELETE idempotency namespace is distinct from CREATE. `AcceptWorkloadDelete` locks and rechecks Project/owner, historical CREATE, generation and exact resource target before any write, including scope on replay. The transaction advances the desired generation, keeps the historical Allocation at its CREATE generation, marks the Workload and Allocation RELEASING, and records one pending DELETE plus two causally linked Outbox events. No provider call occurs in the handler; a draining Provider remains eligible for teardown.
+
+A successful new acceptance or exact authorized replay returns 202, `Location`, `workload_id`, `desired_generation`, `desired_state=DELETE_REQUESTED`, `compute_operation_id` and `status_url`. The receipt does not claim release; GET exposes persisted progress. A separate authoritative absence and applicable reservation/device release fence must establish final release. This route remains unmounted by default.
 
 ## SPIFFE/mTLS service identity adapter
 
