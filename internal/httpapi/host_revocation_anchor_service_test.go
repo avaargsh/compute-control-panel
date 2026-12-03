@@ -57,11 +57,11 @@ func TestHostRevocationAnchorServiceConfig(t *testing.T) {
 	publisher := &hostAnchorServicePublisher{checkpoint: checkpoint}
 	cfg := HostRevocationAnchorServiceConfig{
 		HostIssuerCAPEM:     pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: hostCA.ca.Raw}),
-		AnchorPrivateKeyPEM:   pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: anchorKeyDER}),
+		AnchorPrivateKeyPEM: pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: anchorKeyDER}),
 		AnchorScope:         "authority-service-test",
 		Listener: HostRevocationAnchorListenerOptions{
 			CertificatePEM:  pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: serverCert.Certificate[0]}),
-			PrivateKeyPEM: pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: serverKeyDER}),
+			PrivateKeyPEM:   pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: serverKeyDER}),
 			ClientRoots:     transportCA.roots,
 			ClientLeaf:      sha256.Sum256(client.Certificate[0]),
 			Scope:           "authority-service-test",
