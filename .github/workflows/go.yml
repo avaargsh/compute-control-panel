@@ -418,6 +418,15 @@ jobs:
             exit 1
           fi
           printf 'verified_authenticated_host_session_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
+          # Exercise the same real authorization wrappers via the production
+          # handler over TLS 1.3, rather than transferring stub-test evidence.
+          go test -race -count=1 -v -run '^TestHostSessionIngressRestrictedPostgresLifecycle$' ./internal/httpapi | tee host-session-ingress-pg.log
+          grep -F -- '--- PASS: TestHostSessionIngressRestrictedPostgresLifecycle' host-session-ingress-pg.log
+          grep -F -- 'host_session_ingress=PASS tls=1.3 postgres=real writer=restricted identity=bound restart=replayed foreign=denied revoked=denied audit=verified physical_gpu=false' host-session-ingress-pg.log
+          if grep -F -- '--- SKIP:' host-session-ingress-pg.log; then
+            echo 'authenticated ingress PostgreSQL acceptance was skipped' >&2
+            exit 1
+          fi
       - name: Require real PostgreSQL release Generation/UID fence test (no skip)
         shell: bash
         env:
