@@ -168,7 +168,7 @@ rm -f "dist/ccp-candidate-$(git rev-parse HEAD)-linux-$(go env GOARCH).tar.gz" \
   "dist/ccp-candidate-$(git rev-parse HEAD)-linux-$(go env GOARCH).tar.gz.sha256"
 ```
 
-`pg_lsclusters` no longer lists `ccpdispose`. `bin/` is gone. The two `dist/` files named above are gone.
+`pg_lsclusters` no longer lists `ccpdispose`. `bin/` is gone. The two `dist/` files named above are gone. The package-created `16/main` cluster and the PostgreSQL packages remain; this teardown does not remove them.
 
 ## Interview highlights
 
