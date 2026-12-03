@@ -53,6 +53,11 @@ func loadConfig(lookup func(string) string) (config, error) {
 		filepath.Clean(u.Path) == "." || filepath.Clean(u.Path) == "/" || u.Fragment != "" {
 		return config{}, errors.New("authority database URL must be an explicit PostgreSQL URL with a login and database")
 	}
+	query := u.Query()
+	rootCA := query.Get("sslrootcert")
+	if query.Get("sslmode") != "verify-full" || !filepath.IsAbs(rootCA) || filepath.Clean(rootCA) != rootCA {
+		return config{}, errors.New("authority database URL requires sslmode=verify-full and an absolute CA file")
+	}
 	if !filepath.IsAbs(cfg.credentialDir) || filepath.Clean(cfg.credentialDir) != cfg.credentialDir || cfg.credentialDir == "/" {
 		return config{}, errors.New("authority credential directory must be an absolute non-root path")
 	}
@@ -101,11 +106,17 @@ func run(ctx context.Context, cfg config) error {
 	startup, cancelStartup := context.WithTimeout(ctx, 5*time.Second)
 	if err := db.PingContext(startup); err != nil {
 		cancelStartup()
+		if ctx.Err() != nil {
+			return context.Canceled
+		}
 		return errors.New("authority database unavailable")
 	}
 	publisher, err := postgres.NewCheckedHostCRLAuthority(startup, db)
 	cancelStartup()
 	if err != nil {
+		if ctx.Err() != nil {
+			return context.Canceled
+		}
 		return errors.New("authority database login or effective privileges rejected")
 	}
 	service, err := httpapi.NewHostRevocationAnchorServiceFromDirectory(
