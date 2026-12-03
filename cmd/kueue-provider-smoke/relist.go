@@ -30,6 +30,7 @@ const (
 	relistVersion    = "kueue-v1beta1-single-pod-v1"
 	relistCapability = "sha256:c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4"
 	relistWorkload   = "workload-relist"
+	relistAllocation = "allocation-kind-relist"
 )
 
 func relistCreateRequest() provider.Request {
@@ -63,12 +64,12 @@ func relistSuccessorRequest(resourceID, uid string) provider.Request {
 
 func parseRelistArgs(args []string) (string, error) {
 	switch {
-	case len(args) == 2 && args[0] == "relist" && (args[1] == "record" || args[1] == "window" || args[1] == "converge" || args[1] == "recover-delete" || args[1] == "recover-successor"):
+	case len(args) == 2 && args[0] == "relist" && (args[1] == "record" || args[1] == "window" || args[1] == "converge" || args[1] == "recover-create" || args[1] == "recover-delete" || args[1] == "recover-successor"):
 		return args[1], nil
 	case len(args) == 3 && args[0] == "relist" && (args[1] == "delete" || args[1] == "successor") && args[2] == "--hold":
 		return args[1], nil
 	default:
-		return "", errors.New("relist phase is not one of record, window, converge, delete --hold, recover-delete, successor --hold, recover-successor")
+		return "", errors.New("relist phase is not one of record, window, converge, recover-create, delete --hold, recover-delete, successor --hold, recover-successor")
 	}
 }
 
@@ -116,6 +117,8 @@ type relistReport struct {
 	ReleaseAttested              bool   `json:"release_attested"`
 	OperationID                  string `json:"operation_id"`
 	ControllerRestart            bool   `json:"controller_restart"`
+	AllocationID                 string `json:"allocation_id,omitempty"`
+	AllocationPhase              string `json:"allocation_phase,omitempty"`
 }
 
 func relistInactive(r relistReport) bool {
@@ -197,26 +200,71 @@ func ensureRelistProvider(ctx context.Context, repo *postgres.Repository) error 
 	return nil
 }
 
-func ensureRelistWorkload(ctx context.Context, repo *postgres.Repository) error {
+func relistAcceptanceParams() (postgres.AcceptWorkloadParams, error) {
+	req := relistCreateRequest()
 	normalized := json.RawMessage(`{"project_id":"project-relist","workload_id":"` + relistWorkload + `","resources":{"cpu":"100m","memory":"32Mi"}}`)
 	digest, err := postgres.DigestRequest(normalized)
 	if err != nil {
-		return err
+		return postgres.AcceptWorkloadParams{}, err
 	}
-	created, _, err := repo.CreateWorkload(ctx, postgres.CreateWorkloadParams{
-		WorkloadID: relistWorkload, TenantID: "tenant-a", ProjectID: "project-relist",
-		OwnerService: "agent-runtime", OwnerResourceType: "run", OwnerResourceID: "run-" + relistWorkload,
-		NormalizedRequest: normalized, RequestDigest: digest,
-		IdempotencyKey: "workload-relist-idem", EventID: "workload-relist-event",
-		CorrelationID: "kind-relist",
-	})
+	return postgres.AcceptWorkloadParams{
+		Workload: postgres.CreateWorkloadParams{
+			WorkloadID: req.WorkloadID, TenantID: req.TenantID, ProjectID: "project-relist",
+			OwnerService: "agent-runtime", OwnerResourceType: "run", OwnerResourceID: "run-" + relistWorkload,
+			NormalizedRequest: normalized, RequestDigest: digest,
+			IdempotencyKey: "workload-relist-idem", EventID: "workload-relist-event",
+			CorrelationID: "kind-relist",
+		},
+		AllocationID: relistAllocation, ProviderID: req.ProviderID, PoolID: admissionLocalQueue,
+		Operation: operation.Operation{
+			ID: req.OperationID, TenantID: req.TenantID, WorkloadID: req.WorkloadID,
+			AllocationID: relistAllocation, ProviderID: req.ProviderID,
+			IdempotencyKey: req.IdempotencyKey, RequestDigest: req.RequestDigest,
+			Generation: req.DesiredGeneration, Version: 1, Kind: operation.Create, Status: operation.Pending,
+		},
+		OperationEventID: "operation-" + req.OperationID,
+	}, nil
+}
+
+// submitRelistCreate is a single-shot disposable acceptance/dispatch fixture.
+// No Provider.Apply is permitted until the composite acceptance and IN_FLIGHT
+// lease are committed. Existing acceptance is never a new mutation permit.
+// Even a lost ACK leaves UNKNOWN (or an expiring lease if persistence fails);
+// recovery must Inspect, not re-Apply. This is not a production dispatcher.
+func submitRelistCreate(ctx context.Context, repo *postgres.Repository, adapter provider.Adapter, p postgres.AcceptWorkloadParams) (provider.Request, operation.Operation, error) {
+	accepted, created, err := repo.AcceptWorkload(ctx, p)
 	if err != nil {
-		return err
+		return provider.Request{}, operation.Operation{}, err
 	}
-	if created.WorkloadID != relistWorkload || created.TenantID != "tenant-a" {
-		return errors.New("relist workload identity mismatch")
+	if !created {
+		return provider.Request{}, operation.Operation{}, errors.New("relist acceptance already exists; no new mutation permitted")
 	}
-	return nil
+	pending := accepted.Operation
+	claimed, err := repo.ClaimOperation(ctx, pending.TenantID, pending.ID, pending.Version, "relist-writer", time.Minute)
+	if err != nil {
+		return provider.Request{}, operation.Operation{}, err
+	}
+	started, err := repo.StartOperation(ctx, claimed.TenantID, claimed.ID, claimed.Version, "relist-writer", claimed.FenceToken)
+	if err != nil {
+		return provider.Request{}, operation.Operation{}, err
+	}
+	req := provider.Request{
+		OperationID: started.ID, TenantID: started.TenantID, WorkloadID: started.WorkloadID,
+		ProviderID: started.ProviderID, IdempotencyKey: started.IdempotencyKey, RequestDigest: started.RequestDigest,
+		DesiredGeneration: started.Generation, Kind: started.Kind,
+	}
+	ack, applyErr := adapter.Apply(ctx, req)
+	if applyErr == nil && (ack.OperationID != req.OperationID || ack.RequestDigest != req.RequestDigest) {
+		applyErr = errors.New("relist create acknowledgement identity mismatch")
+	}
+	unknown, unknownErr := repo.MarkOperationUnknown(ctx, started.TenantID, started.ID, started.Version, "relist-writer", started.FenceToken)
+	if unknownErr != nil {
+		return req, operation.Operation{}, errors.Join(applyErr, unknownErr)
+	}
+	if unknown.Status != operation.Unknown || unknown.ProviderResourceUID != "" {
+		return req, unknown, errors.New("relist create was not durably UNKNOWN")
+	}
+	return req, unknown, applyErr
 }
 
 func relistWorker(repo *postgres.Repository, adapter provider.Adapter) (*recovery.Worker, error) {
@@ -264,9 +312,28 @@ func relistRecord(getenv func(string) string, out io.Writer) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 	defer cancel()
-	req := relistCreateRequest()
-	if _, err := adapter.Apply(ctx, req); err != nil {
+	journal, err := openRelistJournal(getenv)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = journal.Close() }()
+	repo, err := postgres.NewRepository(journal)
+	if err != nil {
+		return err
+	}
+	if err := ensureRelistProvider(ctx, repo); err != nil {
+		return err
+	}
+	params, err := relistAcceptanceParams()
+	if err != nil {
+		return err
+	}
+	req, unknown, err := submitRelistCreate(ctx, repo, adapter, params)
+	if err != nil {
 		return fmt.Errorf("queued relist create: %w", err)
+	}
+	if req != relistCreateRequest() {
+		return errors.New("durable relist request differs from fixture identity")
 	}
 	var projected provider.RelistProjection
 	attempts := 0
@@ -306,45 +373,18 @@ func relistRecord(getenv func(string) string, out io.Writer) error {
 	if err != nil || pin.UID != projected.JobUID || pin.Name != projected.JobName {
 		return fmt.Errorf("binding pin does not match the recorded job: %+v: %w", pin, err)
 	}
-	journal, err := openRelistJournal(getenv)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = journal.Close() }()
-	repo, err := postgres.NewRepository(journal)
-	if err != nil {
-		return err
-	}
-	if err := ensureRelistProvider(ctx, repo); err != nil {
-		return err
-	}
-	if err := ensureRelistWorkload(ctx, repo); err != nil {
-		return fmt.Errorf("journal workload: %w", err)
-	}
-	pending, created, err := repo.CreateOperation(ctx, operation.Operation{
-		ID: req.OperationID, TenantID: req.TenantID, WorkloadID: req.WorkloadID,
-		ProviderID: req.ProviderID, IdempotencyKey: req.IdempotencyKey,
-		RequestDigest: req.RequestDigest, Generation: req.DesiredGeneration, Version: 1,
-		Kind: operation.Create, Status: operation.Pending,
-	}, "operation-"+req.OperationID, "kind-relist")
-	if err != nil || !created {
-		return fmt.Errorf("record relist create: created=%t err=%v", created, err)
-	}
-	claimed, err := repo.ClaimOperation(ctx, req.TenantID, req.OperationID, pending.Version, "relist-writer", time.Minute)
-	if err != nil {
-		return err
-	}
-	started, err := repo.StartOperation(ctx, req.TenantID, req.OperationID, claimed.Version, "relist-writer", claimed.FenceToken)
-	if err != nil {
-		return err
-	}
-	unknown, err := repo.MarkOperationUnknown(ctx, req.TenantID, req.OperationID, started.Version, "relist-writer", started.FenceToken)
-	if err != nil || unknown.Status != operation.Unknown || unknown.ProviderResourceUID != "" {
-		return fmt.Errorf("relist journal was not UNKNOWN: %+v err=%v", unknown, err)
+	details, err := repo.GetWorkloadDetails(ctx, req.TenantID, req.WorkloadID)
+	if err != nil || len(details.Allocations) != 1 || len(details.Operations) != 1 ||
+		details.Allocations[0].AllocationID != unknown.AllocationID || details.Allocations[0].Phase != "PENDING" ||
+		details.Operations[0].ID != unknown.ID || details.Operations[0].Status != operation.Unknown ||
+		details.Workload.ObservedPhase != "ACCEPTED" {
+		return fmt.Errorf("missing durable accepted Workload projection: %v", err)
 	}
 	report := reportFromRelist("record", projected, attempts)
 	report.Result = string(present.Result)
 	report.Status = string(unknown.Status)
+	report.AllocationID = unknown.AllocationID
+	report.AllocationPhase = details.Allocations[0].Phase
 	report.PinDurable = true
 	report.OperationID = req.OperationID
 	if !relistInactive(report) || (report.Projection != "NOT_READY" && report.Projection != "UNKNOWN") {
@@ -552,6 +592,61 @@ func relistConverge(getenv func(string) string, out io.Writer) error {
 	return writeDurable(out, report)
 }
 
+// Recover the accepted CREATE only after the separate relist fence converges.
+// A successful provider operation records the pinned Job, not GPU readiness.
+func relistRecoverCreate(getenv func(string) string, out io.Writer) error {
+	adapter, err := openQueuedBindingAdapter(getenv, admissionLocalQueue)
+	if err != nil {
+		return err
+	}
+	pins, store, err := openAdmissionPinStore(getenv)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = pins.Close() }()
+	pin, err := loadRelistPin(store)
+	if err != nil {
+		return err
+	}
+	journal, err := openRelistJournal(getenv)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = journal.Close() }()
+	repo, err := postgres.NewRepository(journal)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	request := pin.Request
+	current, err := repo.GetOperation(ctx, request.TenantID, request.OperationID)
+	if err != nil || current.Status != operation.Unknown || current.AllocationID != relistAllocation {
+		return fmt.Errorf("expected accepted UNKNOWN CREATE: %v", err)
+	}
+	worker, err := relistWorker(repo, adapter)
+	if err != nil {
+		return err
+	}
+	next, err := worker.RecoverUnknown(ctx, request.TenantID, request.OperationID, "relist-create-recovery", time.Minute)
+	if err != nil || next.Status != operation.Succeeded || next.ProviderResourceUID != pin.UID ||
+		next.ProviderResourceID != pin.Namespace+"/"+pin.Name || next.AllocationID != relistAllocation {
+		return fmt.Errorf("inspect-only accepted CREATE recovery failed: %+v err=%v", next, err)
+	}
+	details, err := repo.GetWorkloadDetails(ctx, request.TenantID, request.WorkloadID)
+	if err != nil || len(details.Allocations) != 1 || len(details.Operations) != 1 ||
+		details.Allocations[0].AllocationID != relistAllocation || details.Allocations[0].Phase != "PENDING" ||
+		details.Operations[0].ID != next.ID || details.Operations[0].Status != operation.Succeeded ||
+		details.Workload.ObservedPhase != "ACCEPTED" {
+		return fmt.Errorf("unexpected accepted Workload projection after CREATE recovery: %v", err)
+	}
+	return writeDurable(out, relistReport{
+		Phase: "recover-create", Status: string(next.Status), Result: string(operation.ResourcePresent),
+		Projection: "NOT_READY", PinDurable: true, JobUID: pin.UID, JobName: pin.Name,
+		OperationID: next.ID, AllocationID: next.AllocationID, AllocationPhase: details.Allocations[0].Phase,
+	})
+}
+
 func relistJournalDelete(ctx context.Context, repo *postgres.Repository, store *provider.PostgresKueueJobBindingStore, adapter *provider.KueueJobAdapter, remove provider.Request) (provider.KueueCreatePin, error) {
 	pin, err := loadRelistPin(store)
 	if err != nil {
@@ -616,12 +711,16 @@ func relistDelete(getenv func(string) string, out io.Writer) error {
 	if err := ensureRelistProvider(ctx, repo); err != nil {
 		return err
 	}
-	if err := ensureRelistWorkload(ctx, repo); err != nil {
-		return err
+	create, err := repo.GetOperation(ctx, relistCreateRequest().TenantID, relistCreateID)
+	if err != nil || create.Status != operation.Succeeded || create.AllocationID != relistAllocation {
+		return fmt.Errorf("missing reconciled accepted CREATE: %v", err)
 	}
 	pin, err := loadRelistPin(store)
 	if err != nil {
 		return err
+	}
+	if create.ProviderResourceUID != pin.UID || create.ProviderResourceID != pin.Namespace+"/"+pin.Name {
+		return errors.New("reconciled CREATE does not match pinned Job")
 	}
 	if _, err := relistJournalDelete(ctx, repo, store, adapter, relistDeleteRequest(smokeNamespace+"/"+pin.Name, pin.UID)); err != nil {
 		return err
@@ -831,6 +930,8 @@ func runRelist(args []string, getenv func(string) string, out io.Writer) error {
 		return relistWindow(getenv, out)
 	case "converge":
 		return relistConverge(getenv, out)
+	case "recover-create":
+		return relistRecoverCreate(getenv, out)
 	case "delete":
 		return relistDelete(getenv, out)
 	case "recover-delete":

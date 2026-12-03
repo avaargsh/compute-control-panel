@@ -3,7 +3,7 @@ package main
 import "testing"
 
 func TestParseRelistArgs(t *testing.T) {
-	for _, phase := range []string{"record", "window", "converge", "recover-delete", "recover-successor"} {
+	for _, phase := range []string{"record", "window", "converge", "recover-create", "recover-delete", "recover-successor"} {
 		got, err := parseRelistArgs([]string{"relist", phase})
 		if err != nil || got != phase {
 			t.Fatalf("parse %s: %q %v", phase, got, err)

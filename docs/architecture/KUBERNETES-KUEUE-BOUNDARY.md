@@ -133,6 +133,26 @@ The real-cluster POC must demonstrate:
 7. A lost create/delete ACK is recovered through ComputeOperation UNKNOWN and authoritative inspection.
 8. No controller writes fields owned by another controller.
 
+### Accepted Workload to queued Job relist fixture (CCP-15)
+
+The disposable relist/restart smoke uses the same atomic `AcceptWorkload`
+repository boundary as the staged HTTP handler. It commits Workload, PENDING
+Allocation, CREATE Operation and both outbox events, then claims and starts the
+operation before invoking the queued Job adapter using the durable intent.
+The independent PostgreSQL test observes the committed IN_FLIGHT journal and
+both events before Apply, rejects missing/draining Providers or an exact
+acceptance replay, and verifies that a lost ACK stays UNKNOWN until Inspect.
+
+The kind script requires Kueue admission, a running CPU-only pause container,
+and the original pinned Job UID. A fresh process validates the relist fence,
+then uses the existing inspect-only recovery worker to persist CREATE
+SUCCEEDED plus one typed RESOURCE_PRESENT observation and a reconciliation
+event. It independently checks the durable Workload is ACCEPTED and Allocation
+is PENDING. UID-fenced DELETE and successor checks remain separate.
+This is a fixture with a fixed queue, trusted bootstrap and separate restricted
+binding login; it is not a production dispatcher, Guard Permit, application
+execution or physical GPU proof, and no readiness or release state is promoted.
+
 ## 8. Official references
 
 - Kueue concepts: https://kueue.sigs.k8s.io/docs/concepts/
