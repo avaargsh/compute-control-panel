@@ -56,6 +56,7 @@ func TestDocumentedQuickstartDoesNotDrift(t *testing.T) {
 		"cmd/compute-control-panel",
 		"cmd/migrate",
 		"cmd/kueue-observe",
+		"cmd/ccp-pd-cleanup",
 	} {
 		info, err := os.Stat(filepath.Join(root, dir))
 		if err != nil || !info.IsDir() {
@@ -64,7 +65,7 @@ func TestDocumentedQuickstartDoesNotDrift(t *testing.T) {
 	}
 
 	binaries := buildBinaries(t, makefile)
-	wantBins := []string{"ccp-demo", "ccp-console", "compute-control-panel", "migrate", "kueue-observe"}
+	wantBins := []string{"ccp-demo", "ccp-console", "compute-control-panel", "migrate", "kueue-observe", "ccp-pd-cleanup"}
 	if strings.Join(binaries, " ") != strings.Join(wantBins, " ") {
 		t.Fatalf("make build binaries = %v, want %v", binaries, wantBins)
 	}
@@ -72,7 +73,7 @@ func TestDocumentedQuickstartDoesNotDrift(t *testing.T) {
 		t.Fatalf("README build line does not list %s", wantBins)
 	}
 	if !strings.Contains(readme, "GOBIN=\"$(pwd)/bin\" GOTOOLCHAIN=local go install ./cmd/"+strings.Join(wantBins, " ./cmd/")) {
-		t.Fatal("README go install line does not match the five user-facing commands")
+		t.Fatal("README go install line does not match the source-built commands")
 	}
 
 	helpDoc := fencedBlock(t, contributing, "`make help` prints:", "text")
