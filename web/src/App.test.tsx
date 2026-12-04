@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { App } from "./App";
 
@@ -64,7 +64,9 @@ function renderConsole(mode: "demo" | "live") {
 }
 
 afterEach(() => {
+  cleanup();
   vi.unstubAllGlobals();
+  document.body.removeAttribute("data-mode");
 });
 
 describe("React Console experience", () => {
@@ -80,6 +82,7 @@ describe("React Console experience", () => {
     fireEvent.click(screen.getByRole("button", { name: /GPUs/ }));
     expect(await screen.findByText("nvidia.com/gpu")).toBeInTheDocument();
     expect(screen.getAllByText("0")).toHaveLength(2);
+    expect(screen.getByText("未验证")).toBeInTheDocument();
     expect(screen.queryByText(/空闲 GPU 数量/)).not.toBeInTheDocument();
   });
 

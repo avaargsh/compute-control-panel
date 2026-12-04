@@ -302,10 +302,11 @@ function GPUs({ items }: { items: ObservationItem[] }) {
                           : <span className="badge badge-current">数量格式有效</span>}
                     </td>
                     <td>
-                      <span className={"badge badge-" + freshness.toLowerCase()}>
-                        {freshness === "CURRENT" ? "观察有效" : freshness === "STALE" ? "观察过期" : "时间未验证"}
+                      <StatusBadge item={item} />
+                      <span className="cell-subtitle">
+                        观察新鲜度：{freshness === "CURRENT" ? "CURRENT" : freshness}
+                        · 物理设备状态：未验证
                       </span>
-                      <span className="cell-subtitle">物理设备状态：未验证</span>
                     </td>
                     <td className="mono">
                       {item.resource.node_uid || "Node UID 未上报"}
