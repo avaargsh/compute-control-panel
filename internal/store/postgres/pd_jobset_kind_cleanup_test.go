@@ -88,6 +88,7 @@ func TestPDPostgresKubeJobSetCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dedicated cleanup adapter: %v", err)
 	}
+	defer writer.Close()
 	repo, err := NewRepository(db)
 	if err != nil {
 		t.Fatal(err)
@@ -152,33 +153,16 @@ func TestPDPostgresKubeJobSetCleanup(t *testing.T) {
 			t.Fatalf("generic worker acquired PD cleanup: %v", err)
 		}
 		const worker = "pd-cleanup-kind-worker"
-		claimed, err := repo.ClaimPDCleanupOperation(ctx, owner, plan.IntentID, accepted.Operation.Version, worker, 10*time.Second)
-		if err != nil {
+		eventID := pdCleanupEventID(plan.IntentID)
+		// Publish the wake-up before dispatch: a lost broker consumer must
+		// not strand the reserved operation.
+		if _, err := db.ExecContext(ctx, `UPDATE public.compute_outbox_events SET delivery_state='PUBLISHED',published_at=clock_timestamp()
+			WHERE event_id=$1`, eventID); err != nil {
 			t.Fatal(err)
-		}
-		setRevoked(false)
-		if _, err := repo.StartPDCleanupOperation(ctx, owner, plan.IntentID, claimed.Operation.Version, worker, claimed.Operation.FenceToken); !errors.Is(err, ErrPDCleanupBlocked) {
-			t.Fatalf("restored source crossed start fence: %v", err)
-		}
-		setRevoked(true)
-		started, err := repo.StartPDCleanupOperation(ctx, owner, plan.IntentID, claimed.Operation.Version, worker, claimed.Operation.FenceToken)
-		if err != nil {
-			t.Fatal(err)
-		}
-		calls := 0
-		probe := func(context.Context, PDCleanupLease) error { calls++; return nil }
-		setRevoked(false)
-		if _, err := repo.WithCurrentPDCleanupFence(ctx, owner, plan.IntentID, started.Operation.Version, worker, started.Operation.FenceToken, probe); !errors.Is(err, ErrPDCleanupBlocked) || calls != 0 {
-			t.Fatalf("restored source crossed actual effect fence: %v calls=%d", err, calls)
-		}
-		setRevoked(true)
-		if _, err := repo.WithCurrentPDCleanupFence(ctx, owner, plan.IntentID, started.Operation.Version, worker, started.Operation.FenceToken+1, probe); !errors.Is(err, operation.ErrStaleLease) || calls != 0 {
-			t.Fatalf("stale token crossed effect fence: %v calls=%d", err, calls)
 		}
 		marker := filepath.Join(t.TempDir(), "deleted")
 		input, err := json.Marshal(map[string]any{"Owner": owner, "IntentID": plan.IntentID,
-			"Worker": worker, "ProviderID": plan.ProviderID, "PoolID": poolID,
-			"Version": started.Operation.Version, "Token": started.Operation.FenceToken, "Marker": marker})
+			"Worker": worker, "ProviderID": plan.ProviderID, "PoolID": poolID, "Marker": marker, "Mode": "dispatch"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -225,59 +209,76 @@ func TestPDPostgresKubeJobSetCleanup(t *testing.T) {
 		if !ok || !status.Signaled() || status.Signal() != syscall.SIGKILL {
 			t.Fatal("cleanup process did not receive SIGKILL")
 		}
+		started, err := repo.GetOperation(ctx, owner.TenantID, req.OperationID)
+		if err != nil || started.Status != operation.InFlight || started.LeaseOwner != worker || started.FenceToken == 0 {
+			t.Fatalf("dispatch did not persist IN_FLIGHT: %+v %v", started, err)
+		}
+		if ids, err := repo.ListAcceptedPDCleanupWakeups(ctx, owner, plan.ProviderID, poolID, req.TargetResourceID, "", 10); err != nil || len(ids) != 0 {
+			t.Fatalf("live lease was offered to another worker: %v %v", ids, err)
+		}
+		// Source permission is restored after effect, before recovery. The
+		// same current write fence must deny Apply, but history must resolve.
+		setRevoked(false)
+		calls := 0
+		probe := func(context.Context, PDCleanupLease) error { calls++; return nil }
+		if _, err := repo.WithCurrentPDCleanupFence(ctx, owner, plan.IntentID, started.Version, worker, started.FenceToken, probe); !errors.Is(err, ErrPDCleanupBlocked) || calls != 0 {
+			t.Fatalf("restored source crossed effect fence: %v calls=%d", err, calls)
+		}
+		history, err := repo.GetAcceptedPDCleanupEvent(ctx, owner, eventID)
+		if err != nil || history.Operation != started {
+			t.Fatalf("historical acceptance lost after restoring source: %+v %v", history, err)
+		}
 		for {
-			var expired bool
-			if err := db.QueryRowContext(ctx, "SELECT clock_timestamp()>=$1::timestamptz", started.Operation.LeaseExpiresAt).Scan(&expired); err != nil {
+			ids, err := repo.ListAcceptedPDCleanupWakeups(ctx, owner, plan.ProviderID, poolID, req.TargetResourceID, "", 10)
+			if err != nil {
 				t.Fatal(err)
 			}
-			if expired {
+			if len(ids) == 1 && ids[0] == eventID {
 				break
 			}
 			select {
 			case <-ctx.Done():
-				t.Fatal("cleanup lease expiry timeout")
+				t.Fatal("expired cleanup lease not discovered")
 			case <-time.After(100 * time.Millisecond):
 			}
 		}
-		unknown, err := repo.ExpireOperationLease(ctx, owner.TenantID, req.OperationID, started.Operation.Version)
-		if err != nil || unknown.Status != operation.Unknown || unknown.FenceToken <= started.Operation.FenceToken {
-			t.Fatalf("cleanup lease not fenced UNKNOWN: %+v %v", unknown, err)
-		}
-		if _, err := repo.WithCurrentPDCleanupFence(ctx, owner, plan.IntentID, unknown.Version, worker, unknown.FenceToken, probe); err == nil || calls != 0 {
-			t.Fatalf("UNKNOWN cleanup was able to repeat Apply: %v", err)
-		}
-		lease, err := repo.BeginOperationReconciliation(ctx, owner.TenantID, req.OperationID, unknown.Version, "", 0, "pd-cleanup-inspector", 10*time.Second)
+		// The restart is a fresh OS process, with a fresh restricted
+		// adapter and no manually expired lease or fabricated observation.
+		recoveryMarker := filepath.Join(t.TempDir(), "reconciled")
+		input, err = json.Marshal(map[string]any{"Owner": owner, "IntentID": plan.IntentID,
+			"Worker": "pd-cleanup-inspector", "ProviderID": plan.ProviderID, "PoolID": poolID,
+			"Marker": recoveryMarker, "Mode": "recover"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		for {
-			result, err = writer.Inspect(ctx, req)
-			if err != nil {
-				t.Fatalf("cleanup inspect: %v", err)
-			}
-			if result.Result == operation.TargetAbsent {
-				break
-			}
-			if result.Result != operation.ObservationConflict || result.ReasonCode != "PD_JOBSET_DELETE_IN_PROGRESS" {
-				t.Fatalf("unexpected observation while waiting for foreground GC: %+v", result)
-			}
-			select {
-			case <-ctx.Done():
-				t.Fatal("foreground deletion did not converge")
-			case <-time.After(200 * time.Millisecond):
-			}
+		restart := exec.CommandContext(ctx, os.Getenv("CCP_PD_KIND_STAGE_BINARY"), "-test.run=^TestDisposablePDCleanupProcess$", "-test.v")
+		restart.Env = append(os.Environ(), "CCP_PD_KIND_CLEANUP_CHILD=1")
+		restart.Stdin = bytes.NewReader(input)
+		restart.Stdout, restart.Stderr = os.Stdout, os.Stderr
+		if err := restart.Run(); err != nil {
+			t.Fatalf("cleanup restart failed: %v", err)
 		}
-		if result.TargetResourceUID != pinnedUID || result.ResourceVersion != "kubernetes-jobset/absent" {
-			t.Fatalf("DELETE absence not scoped to original UID: %+v", result)
+		if raw, err := os.ReadFile(recoveryMarker); err != nil || string(raw) != "reconciled\n" {
+			t.Fatalf("missing recovery marker: %v", err)
 		}
-		// An acknowledged tombstone plus actual absence makes replay
-		// idempotent; no new object is synthesized to satisfy the request.
-		cleanup, err = repo.ReconcileOperation(ctx, owner.TenantID, req.OperationID, lease.Version, "pd-cleanup-inspector", lease.FenceToken,
-			InspectionEvidence{ObservationID: "pd-cleanup-inspect-" + randomSuffix(t), EventID: "pd-cleanup-reconcile-" + randomSuffix(t),
-				CorrelationID: "pd-cleanup-corr-" + randomSuffix(t), Source: "jobset-controller-kind", AdapterVersion: "pd-jobset-v1alpha2", Observation: result})
-		if err != nil || cleanup.Status != operation.Succeeded {
+		cleanup, err = repo.GetOperation(ctx, owner.TenantID, req.OperationID)
+		if err != nil || cleanup.Status != operation.Succeeded || cleanup.FenceToken < started.FenceToken+2 {
 			t.Fatalf("cleanup failed independent reconciliation: %+v %v", cleanup, err)
 		}
+		var details []byte
+		if err := db.QueryRowContext(ctx, `SELECT details FROM public.compute_resource_observations
+			WHERE tenant_id=$1 AND compute_operation_id=$2 AND operation_result='TARGET_ABSENT'`,
+			owner.TenantID, req.OperationID).Scan(&details); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(details, &result); err != nil || result.Result != operation.TargetAbsent ||
+			result.TargetResourceUID != pinnedUID || result.ResourceVersion != "kubernetes-jobset/absent" {
+			t.Fatalf("DELETE absence not scoped to original UID: %+v %v", result, err)
+		}
+		if ids, err := repo.ListAcceptedPDCleanupWakeups(ctx, owner, plan.ProviderID, poolID, req.TargetResourceID, "", 10); err != nil || len(ids) != 0 {
+			t.Fatalf("terminal cleanup still discoverable: %v %v", ids, err)
+		}
+		setRevoked(true)
 	} else {
 		cleanup, err = repo.GetOperation(ctx, owner.TenantID, req.OperationID)
 		if err != nil || cleanup.Status != operation.Succeeded {
@@ -318,7 +319,7 @@ func TestPDPostgresKubeJobSetCleanup(t *testing.T) {
 		"mode": mode, "uid": pinnedUID, "result": result.Result,
 		"reason": result.ReasonCode, "durable_tombstone": acknowledged,
 		"allocation_phase": allocationPhase, "physical_gpu_verified": false,
-		"cleanup_operation_status": cleanup.Status, "canonical_cleanup": true, "cleanup_sigkill": mode == "delete",
+		"cleanup_operation_status": cleanup.Status, "canonical_cleanup": true, "cleanup_sigkill": mode == "delete", "worker_sweep": mode == "delete", "historical_recovery": mode == "delete",
 		"released": false, "driver_unprepared": false, "cost_final": false,
 	})
 	if err != nil {

@@ -36,6 +36,12 @@ func pdCleanupEventID(intentID string) string { return "pd-cleanup-event-" + int
 // restored authority cannot authorize cleanup. Owner is authenticated by the
 // calling control-plane service, never taken from a tenant request body.
 func readPDCleanupSourceLocked(ctx context.Context, tx *sql.Tx, owner PDIntentOwner, intentID string) (PDCleanupLease, error) {
+	return readPDCleanupSource(ctx, tx, owner, intentID, true)
+}
+
+// The historical form is only for read-only recovery of an accepted event.
+// It never grants dispatch: all mutating entrypoints use the locked form.
+func readPDCleanupSource(ctx context.Context, tx *sql.Tx, owner PDIntentOwner, intentID string, authorize bool) (PDCleanupLease, error) {
 	var workload string
 	var generation int64
 	err := tx.QueryRowContext(ctx, `SELECT workload_id,target_generation FROM public.compute_pd_intents
@@ -48,12 +54,14 @@ func readPDCleanupSourceLocked(ctx context.Context, tx *sql.Tx, owner PDIntentOw
 	if err != nil {
 		return PDCleanupLease{}, err
 	}
-	current, state, err := lockPDIntentWorkload(ctx, tx, owner, workload)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && (current != generation || state != "ACTIVE")) {
-		return PDCleanupLease{}, ErrPDCleanupBlocked
-	}
-	if err != nil {
-		return PDCleanupLease{}, err
+	if authorize {
+		current, state, err := lockPDIntentWorkload(ctx, tx, owner, workload)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && (current != generation || state != "ACTIVE")) {
+			return PDCleanupLease{}, ErrPDCleanupBlocked
+		}
+		if err != nil {
+			return PDCleanupLease{}, err
+		}
 	}
 	intent, err := readPDIntent(ctx, tx, owner, workload, uint64(generation))
 	if err != nil {
@@ -68,10 +76,13 @@ func readPDCleanupSourceLocked(ctx context.Context, tx *sql.Tx, owner PDIntentOw
 		promotion.PoolID != intent.Candidate.Scope.Pool {
 		return PDCleanupLease{}, ErrPDCleanupBlocked
 	}
-	// Keep the revocation and current PENDING Allocation locked throughout any
-	// side effect. No authority from the expired original grant is reused.
-	var allocation string
-	err = tx.QueryRowContext(ctx, `SELECT a.allocation_id
+	allocation := promotion.AllocationID
+	createLock := ""
+	if authorize {
+		createLock = " FOR SHARE"
+		// Keep the revocation and current PENDING Allocation locked throughout any
+		// side effect. No authority from the expired original grant is reused.
+		err = tx.QueryRowContext(ctx, `SELECT a.allocation_id
 		FROM public.compute_pd_intents i JOIN public.compute_pd_intent_fences f
 		ON f.workload_id=i.workload_id AND f.tenant_id=i.tenant_id AND f.project_id=i.project_id
 		AND f.provider_id=i.provider_id AND f.target_generation=i.target_generation
@@ -81,14 +92,15 @@ func readPDCleanupSourceLocked(ctx context.Context, tx *sql.Tx, owner PDIntentOw
 		AND a.workload_id=w.workload_id AND a.desired_generation=i.target_generation AND a.provider_id=i.provider_id
 		WHERE i.intent_id=$1 AND a.allocation_id=$2 AND a.phase='PENDING'
 		FOR SHARE OF f,a`, intentID, promotion.AllocationID).Scan(&allocation)
-	if errors.Is(err, sql.ErrNoRows) {
-		return PDCleanupLease{}, ErrPDCleanupBlocked
-	}
-	if err != nil {
-		return PDCleanupLease{}, err
+		if errors.Is(err, sql.ErrNoRows) {
+			return PDCleanupLease{}, ErrPDCleanupBlocked
+		}
+		if err != nil {
+			return PDCleanupLease{}, err
+		}
 	}
 	create, err := scanOperation(tx.QueryRowContext(ctx, "SELECT "+operationColumns+
-		" FROM public.compute_operations WHERE tenant_id=$1 AND compute_operation_id=$2 FOR SHARE",
+		" FROM public.compute_operations WHERE tenant_id=$1 AND compute_operation_id=$2"+createLock,
 		owner.TenantID, promotion.OperationID))
 	if err != nil {
 		return PDCleanupLease{}, err
@@ -142,9 +154,13 @@ func pdCleanupPayload(s PDCleanupLease) ([]byte, error) {
 	})
 }
 
-func readAcceptedPDCleanup(ctx context.Context, tx *sql.Tx, s PDCleanupLease) (PDCleanupLease, error) {
+func readAcceptedPDCleanup(ctx context.Context, tx *sql.Tx, s PDCleanupLease, lock bool) (PDCleanupLease, error) {
+	lockClause := ""
+	if lock {
+		lockClause = " FOR UPDATE"
+	}
 	o, err := scanOperation(tx.QueryRowContext(ctx, "SELECT "+operationColumns+
-		" FROM public.compute_operations WHERE tenant_id=$1 AND compute_operation_id=$2 FOR UPDATE", s.Operation.TenantID, s.Operation.ID))
+		" FROM public.compute_operations WHERE tenant_id=$1 AND compute_operation_id=$2"+lockClause, s.Operation.TenantID, s.Operation.ID))
 	if err != nil {
 		return PDCleanupLease{}, err
 	}
@@ -195,7 +211,7 @@ func (r *Repository) AcceptPDCleanupOperation(ctx context.Context, owner PDInten
 		return PDCleanupLease{}, false, err
 	}
 	if existing {
-		s, err = readAcceptedPDCleanup(ctx, tx, s)
+		s, err = readAcceptedPDCleanup(ctx, tx, s, true)
 		if err != nil {
 			return PDCleanupLease{}, false, err
 		}
@@ -243,7 +259,7 @@ func (r *Repository) withPDCleanupLease(ctx context.Context, owner PDIntentOwner
 	if err != nil {
 		return PDCleanupLease{}, err
 	}
-	s, err = readAcceptedPDCleanup(ctx, tx, s)
+	s, err = readAcceptedPDCleanup(ctx, tx, s, true)
 	if err != nil {
 		return PDCleanupLease{}, err
 	}

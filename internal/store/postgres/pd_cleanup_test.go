@@ -57,13 +57,62 @@ func TestPDCleanupRequiresPinAndHoldsRevocationThroughUnknown(t *testing.T) {
 	if err != nil || !created || accepted.Operation.TargetResourceUID != uid {
 		t.Fatalf("accept: %+v %t %v", accepted, created, err)
 	}
+	eventID := pdCleanupEventID(intentID)
+	poolID := stage.Snapshot.Promotion.PoolID
+	if got, err := repo.GetAcceptedPDCleanupEvent(ctx, owner, eventID); err != nil || got != accepted {
+		t.Fatalf("resolve accepted cleanup: %+v %v", got, err)
+	}
+	wrongOwner := owner
+	wrongOwner.ResourceID += "-wrong"
+	if _, err := repo.GetAcceptedPDCleanupEvent(ctx, wrongOwner, eventID); !errors.Is(err, ErrPDCleanupBlocked) {
+		t.Fatalf("wrong owner resolved cleanup: %v", err)
+	}
+	if _, err := repo.GetAcceptedPDCleanupEvent(ctx, owner, stage.Snapshot.Promotion.OperationEventID); !errors.Is(err, operation.ErrInvalid) {
+		t.Fatalf("ordinary staging event resolved as cleanup: %v", err)
+	}
+	for _, tc := range []struct {
+		owner                              PDIntentOwner
+		providerID, poolID, target, cursor string
+		want                               bool
+	}{
+		{owner, create.ProviderID, poolID, accepted.Operation.TargetResourceID, "", true},
+		{wrongOwner, create.ProviderID, poolID, accepted.Operation.TargetResourceID, "", false},
+		{owner, create.ProviderID + "-wrong", poolID, accepted.Operation.TargetResourceID, "", false},
+		{owner, create.ProviderID, poolID + "-wrong", accepted.Operation.TargetResourceID, "", false},
+		{owner, create.ProviderID, poolID, accepted.Operation.TargetResourceID, eventID, false},
+		{owner, create.ProviderID, poolID, ns + "/other", "", false},
+	} {
+		ids, err := repo.ListAcceptedPDCleanupWakeups(ctx, tc.owner, tc.providerID, tc.poolID, tc.target, tc.cursor, 1)
+		if err != nil || (tc.want && (len(ids) != 1 || ids[0] != eventID)) || (!tc.want && len(ids) != 0) {
+			t.Fatalf("scoped wakeup %+v: %v %v", tc, ids, err)
+		}
+	}
 	claimed, err := repo.ClaimPDCleanupOperation(ctx, owner, intentID, 1, "cleanup", time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
+	setRevoked := func(revoked bool) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, `UPDATE public.compute_pd_intent_fences SET revoked=$2,fence_version=fence_version+1
+			WHERE tenant_id=$1 AND workload_id=$3`, owner.TenantID, revoked, create.WorkloadID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setRevoked(false)
+	if _, err := repo.StartPDCleanupOperation(ctx, owner, intentID, claimed.Operation.Version, "cleanup", claimed.Operation.FenceToken); !errors.Is(err, ErrPDCleanupBlocked) {
+		t.Fatalf("restored source crossed start fence: %v", err)
+	}
+	setRevoked(true)
 	started, err := repo.StartPDCleanupOperation(ctx, owner, intentID, claimed.Operation.Version, "cleanup", claimed.Operation.FenceToken)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if ids, err := repo.ListAcceptedPDCleanupWakeups(ctx, owner, create.ProviderID, poolID, accepted.Operation.TargetResourceID, "", 10); err != nil || len(ids) != 0 {
+		t.Fatalf("active cleanup lease discoverable: %v %v", ids, err)
+	}
+	if _, err := repo.WithCurrentPDCleanupFence(ctx, owner, intentID, started.Operation.Version, "cleanup", started.Operation.FenceToken+1,
+		func(context.Context, PDCleanupLease) error { t.Fatal("stale token crossed effect fence"); return nil }); !errors.Is(err, operation.ErrStaleLease) {
+		t.Fatalf("stale token was not rejected: %v", err)
 	}
 	calls := 0
 	unknown, err := repo.WithCurrentPDCleanupFence(ctx, owner, intentID, started.Operation.Version, "cleanup", started.Operation.FenceToken,
@@ -94,6 +143,17 @@ func TestPDCleanupRequiresPinAndHoldsRevocationThroughUnknown(t *testing.T) {
 	if _, err := repo.WithCurrentPDCleanupFence(ctx, owner, intentID, durable.Version, "cleanup", durable.FenceToken,
 		func(context.Context, PDCleanupLease) error { calls++; return nil }); err == nil || calls != 1 {
 		t.Fatalf("UNKNOWN repeated side effect: %v calls=%d", err, calls)
+	}
+	setRevoked(false)
+	historical, err := repo.GetAcceptedPDCleanupEvent(ctx, owner, eventID)
+	if err != nil || historical.Operation != durable {
+		t.Fatalf("lost historical UNKNOWN after authority restored: %+v %v", historical, err)
+	}
+	if ids, err := repo.ListAcceptedPDCleanupWakeups(ctx, owner, create.ProviderID, poolID, accepted.Operation.TargetResourceID, "", 10); err != nil || len(ids) != 1 || ids[0] != eventID {
+		t.Fatalf("restored source hid UNKNOWN recovery: %v %v", ids, err)
+	}
+	if _, err := repo.ClaimPDCleanupOperation(ctx, owner, intentID, durable.Version, "cleanup", time.Minute); !errors.Is(err, ErrPDCleanupBlocked) {
+		t.Fatalf("historic recovery granted mutation: %v", err)
 	}
 	var phase string
 	if err := db.QueryRowContext(ctx, "SELECT phase FROM public.compute_allocations WHERE allocation_id=$1", create.AllocationID).Scan(&phase); err != nil || phase != "PENDING" {

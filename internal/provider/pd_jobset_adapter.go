@@ -168,6 +168,15 @@ type PDJobSetAdapter struct {
 	localQueue    string
 	plan          PDJobSetPlan
 	deleteEnabled bool
+	closeOwned    func()
+}
+
+// Close releases only resources owned by the context-bound cleanup
+// constructor; adapters built with caller-owned bindings are unaffected.
+func (a *PDJobSetAdapter) Close() {
+	if a != nil && a.closeOwned != nil {
+		a.closeOwned()
+	}
 }
 
 // NewPDJobSetAdapterWithBindings is an explicit integration/test constructor.

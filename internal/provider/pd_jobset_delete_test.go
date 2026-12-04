@@ -274,6 +274,40 @@ func TestPDJobSetDeleteUsesPinnedUIDAndForegroundPreconditions(t *testing.T) {
 	}
 }
 
+func TestPDJobSetDeleteForegroundProgressIsNotTerminalConflict(t *testing.T) {
+	plan := pdJobSetTestConfig()
+	api := &pdJobSetDeleteAPI{}
+	bindings := NewMemoryKueueJobBindingStore()
+	createAdapter, deleteAdapter, server := newPDJobSetDeleteAdapter(t, api, bindings, plan)
+	defer server.Close()
+	create := createPDJobSetForDeleteTest(t, createAdapter, api, plan)
+	remove := pdJobSetDeleteTestRequest(plan, create, "real-uid")
+	if _, err := deleteAdapter.Apply(context.Background(), remove); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate the original object still waiting for foreground GC.
+	api.mu.Lock()
+	api.obj = clonePDJobSetDeleteObject(api.deletedObject)
+	meta := api.obj["metadata"].(map[string]any)
+	meta["deletionTimestamp"] = time.Now().UTC().Format(time.RFC3339)
+	meta["finalizers"] = []string{"foregroundDeletion"}
+	meta["resourceVersion"] = "58"
+	api.mu.Unlock()
+	obs, err := deleteAdapter.Inspect(context.Background(), remove)
+	if err != nil || obs.Result != operation.OperationInProgress || obs.ResourceVersion != "58" ||
+		obs.ReasonCode != "" || obs.TargetResourceUID != "" {
+		t.Fatalf("foreground GC became terminal conflict: %+v %v", obs, err)
+	}
+	if calls, _, _, _ := api.snapshot(); calls != 1 {
+		t.Fatalf("Inspect issued another DELETE: %d", calls)
+	}
+	api.plantSuccessor()
+	obs, err = deleteAdapter.Inspect(context.Background(), remove)
+	if err != nil || obs.Result != operation.ObservationConflict || obs.ReasonCode != "PD_JOBSET_UID_REPLACED" {
+		t.Fatalf("successor incorrectly classified as pending deletion: %+v %v", obs, err)
+	}
+}
+
 func TestPDJobSetDeleteRejectsMissingOrExecutedLifecycleEvidence(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
