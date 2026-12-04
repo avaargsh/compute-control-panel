@@ -22,16 +22,22 @@ def workload(uid, cpu="100m", flavor="default", count=1):
     }
 
 
-def snapshot(phase, items, *, q2_changes=None):
+def snapshot(phase, items, *, q2_changes=None, list_changes=None, metadata_changes=None):
     count = 2 if phase == "before" else 1
     queue = {"metadata": {"uid": "queue", "name": "ccp-smoke", "resourceVersion": str(count)},
              "status": {"admittedWorkloads": count, "reservingWorkloads": count}}
     q2 = copy.deepcopy(queue)
     if q2_changes:
         q2["metadata"].update(q2_changes)
+    workload_list = {"apiVersion": "kueue.x-k8s.io/v1beta1", "kind": "WorkloadList",
+                     "metadata": {"resourceVersion": "list"}, "items": items}
+    if list_changes:
+        workload_list.update(list_changes)
+    if metadata_changes:
+        workload_list["metadata"].update(metadata_changes)
     args = ["jq", "-nce", "--argjson", "q", json.dumps(queue),
             "--argjson", "q2", json.dumps(q2), "--argjson", "w",
-            json.dumps({"metadata": {"resourceVersion": "list"}, "items": items}),
+            json.dumps(workload_list),
             "--arg", "uid", "target", "--arg", "job", "job", "--arg", "ns", "smoke",
             "--arg", "phase", phase, "-f", str(FILTER)]
     result = subprocess.run(args, capture_output=True, text=True, check=False)
@@ -72,6 +78,19 @@ class QuotaSnapshotTest(unittest.TestCase):
         ):
             with self.subTest(name=name):
                 rc, report = snapshot(phase, items, q2_changes=changes)
+                self.assertNotEqual(rc, 0)
+                self.assertIsNone(report)
+
+    def test_native_complete_workload_list_required(self):
+        for name, fields, metadata in (
+            ("generic kubectl List", {"apiVersion": "v1", "kind": "List"}, None),
+            ("wrong API version", {"apiVersion": "kueue.x-k8s.io/v1beta2"}, None),
+            ("continued page", None, {"continue": "next-page"}),
+            ("missing list RV", None, {"resourceVersion": ""}),
+        ):
+            with self.subTest(name=name):
+                rc, report = snapshot("before", [workload("target")],
+                                      list_changes=fields, metadata_changes=metadata)
                 self.assertNotEqual(rc, 0)
                 self.assertIsNone(report)
 

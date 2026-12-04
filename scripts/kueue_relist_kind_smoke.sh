@@ -106,11 +106,17 @@ workload_for_job() {
 relist_quota_snapshot() {
   local phase="$1" q w q2
   q="$(kubectl --request-timeout=10s get clusterqueue ccp-smoke -o json)" || return 1
-  w="$(kubectl --request-timeout=10s get workloads -A -o json)" || return 1
+  # kubectl get -o json may rebuild a generic List and lose the API list RV.
+  # The native unpaginated endpoint preserves authoritative ListMeta.
+  w="$(kubectl --request-timeout=10s get --raw /apis/kueue.x-k8s.io/v1beta1/workloads)" || return 1
   q2="$(kubectl --request-timeout=10s get clusterqueue ccp-smoke -o json)" || return 1
-  jq -nce --argjson q "$q" --argjson w "$w" --argjson q2 "$q2" \
+  if ! jq -nce --argjson q "$q" --argjson w "$w" --argjson q2 "$q2" \
     --arg uid "$workload_uid" --arg job "$job_uid" --arg ns "$ns" --arg phase "$phase" \
-    -f scripts/kueue_relist_quota_snapshot.jq
+    -f scripts/kueue_relist_quota_snapshot.jq; then
+    jq -nc --argjson q "$q" --argjson q2 "$q2" --argjson w "$w" --arg uid "$workload_uid" --arg phase "$phase" \
+      '{phase:$phase,kind:$w.kind,apiVersion:$w.apiVersion,listRV:$w.metadata.resourceVersion,continued:(($w.metadata.continue // "") != ""),queueRV:$q.metadata.resourceVersion,queueRVAfter:$q2.metadata.resourceVersion,admitted:$q.status.admittedWorkloads,reserving:$q.status.reservingWorkloads,target:[$w.items[]? | select(.metadata.uid == $uid) | {uid:.metadata.uid,conditions:.status.conditions,admission:.status.admission}]}' >&2
+    return 1
+  fi
 }
 relist_quota_converged() {
   jq -se '
