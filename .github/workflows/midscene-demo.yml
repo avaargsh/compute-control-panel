@@ -47,7 +47,7 @@ jobs:
           if test ! -f package-lock.json; then
             npm install --package-lock-only --ignore-scripts --no-audit --no-fund --engine-strict
           fi
-          sha256sum package-lock.json
+          sha256sum -c package-lock.sha256
       - name: Archive exact candidate lockfile for review
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # pinned v6
         with:
