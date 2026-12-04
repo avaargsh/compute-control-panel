@@ -136,6 +136,16 @@ func (s *pdJobSetDeleteAPI) setActiveJobs(active int32) {
 	}
 }
 
+func (s *pdJobSetDeleteAPI) setSuspendedJobs(prefill, decode int32) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	status := s.obj["status"].(map[string]any)
+	status["replicatedJobsStatus"] = []any{
+		map[string]any{"name": "prefill", "active": float64(0), "suspended": float64(prefill)},
+		map[string]any{"name": "decode", "active": float64(0), "suspended": float64(decode)},
+	}
+}
+
 func (s *pdJobSetDeleteAPI) plantSuccessor() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -248,6 +258,7 @@ func TestPDJobSetDeleteRejectsMissingOrExecutedLifecycleEvidence(t *testing.T) {
 		{name: "missing-controller-status", mutate: func(api *pdJobSetDeleteAPI) { api.removeStatus() }},
 		{name: "execution-attempt-recorded", mutate: func(api *pdJobSetDeleteAPI) { api.setExecutionAttempts(0) }},
 		{name: "active-child-job", mutate: func(api *pdJobSetDeleteAPI) { api.setActiveJobs(1) }},
+		{name: "unsuspended-child-job", mutate: func(api *pdJobSetDeleteAPI) { api.setSuspendedJobs(1, 3) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			plan := pdJobSetTestConfig()

@@ -139,22 +139,29 @@ func pdJobSetDeleteFinalizersAllowed(meta pdJobSetMeta) bool {
 // has emitted replicated-job status, every entry must be recognized and have
 // an explicit zero active count. This only authorizes cleanup of the inert
 // staging object; it is not a live PD/DRA release proof.
-func pdJobSetNeverExecutedInert(obj pdJobSetObject) bool {
+func pdJobSetNeverExecutedInert(obj pdJobSetObject, plan PDJobSetPlan) bool {
 	if !obj.Spec.Suspend || obj.Status == nil || obj.Status.ExecutionAttempts != nil {
 		return false
 	}
 	if len(obj.Status.ReplicatedJobsStatus) == 0 {
+		// A JobSet that has not created child Jobs cannot have created Pods
+		// or Pod-owned ResourceClaims through its execution path.
 		return true
+	}
+	expectedSuspended := map[string]int32{
+		"prefill": int32(plan.PrefillReplicas),
+		"decode":  int32(plan.DecodeReplicas),
 	}
 	seen := map[string]bool{}
 	for _, status := range obj.Status.ReplicatedJobsStatus {
-		if (status.Name != "prefill" && status.Name != "decode") ||
-			seen[status.Name] || status.Active == nil || *status.Active != 0 {
+		expected, ok := expectedSuspended[status.Name]
+		if !ok || seen[status.Name] || status.Active == nil || *status.Active != 0 ||
+			status.Suspended == nil || *status.Suspended != expected {
 			return false
 		}
 		seen[status.Name] = true
 	}
-	return len(seen) == 2
+	return len(seen) == len(expectedSuspended)
 }
 
 func pdJobSetDeleteAcknowledgement(req Request) Acknowledgement {
@@ -214,7 +221,7 @@ func (a *PDJobSetAdapter) applyDelete(ctx context.Context, req Request) (Acknowl
 			}
 			return Acknowledgement{}, ErrOperationConflict
 		}
-		if !pdJobSetNeverExecutedInert(obj) {
+		if !pdJobSetNeverExecutedInert(obj, a.plan) {
 			return Acknowledgement{}, ErrOperationConflict
 		}
 	default:
@@ -242,7 +249,7 @@ func (a *PDJobSetAdapter) applyDelete(ctx context.Context, req Request) (Acknowl
 	}
 	if currentStatus != http.StatusOK || current.Metadata.UID != req.TargetResourceUID ||
 		!a.exactDeleteTarget(current, pdJobSetCreateRequest(a.plan), req.TargetResourceUID) ||
-		current.Metadata.DeletionTimestamp != nil || !pdJobSetNeverExecutedInert(current) {
+		current.Metadata.DeletionTimestamp != nil || !pdJobSetNeverExecutedInert(current, a.plan) {
 		return Acknowledgement{}, ErrOperationConflict
 	}
 
