@@ -27,7 +27,7 @@ const demoSnapshot = {
       status: "AVAILABLE",
       source: "synthetic/demo",
       observed_at: "2026-12-03T23:59:00.000Z",
-      expires_at: "2026-12-04T00:05:00.000Z",
+      expires_at: "2030-01-01T00:00:00.000Z",
     },
     {
       project_id: "demo-project",
@@ -46,7 +46,7 @@ const demoSnapshot = {
       status: "UNKNOWN",
       source: "synthetic/demo",
       observed_at: "2026-12-03T23:59:00.000Z",
-      expires_at: "2026-12-04T00:05:00.000Z",
+      expires_at: "2030-01-01T00:00:00.000Z",
     },
   ],
 };
