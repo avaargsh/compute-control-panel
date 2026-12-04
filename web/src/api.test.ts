@@ -40,7 +40,7 @@ const liveSnapshot = {
 
 describe("Console API boundary", () => {
   it("fences a Live observation read with the same authenticated session and project", async () => {
-    const digest = vi.fn(async () => new Uint8Array(32).buffer);
+    const digest = vi.fn(async (_algorithm: AlgorithmIdentifier, _data: BufferSource) => new Uint8Array(32).buffer);
     vi.stubGlobal("crypto", { subtle: { digest } });
     const fetcher = vi.fn<FetchLike>()
       .mockResolvedValueOnce(response(session))
@@ -53,7 +53,11 @@ describe("Console API boundary", () => {
     expect(result.session.project_id).toBe("project-a");
     expect(result.session.marker).toBe("00".repeat(32));
     expect(result.session).not.toHaveProperty("csrf_token");
-    expect(digest).toHaveBeenCalledWith("SHA-256", expect.any(Uint8Array));
+    expect(digest).toHaveBeenCalledTimes(1);
+    expect(digest.mock.calls[0][0]).toBe("SHA-256");
+    expect(Array.from(digest.mock.calls[0][1] as Uint8Array)).toEqual(
+      Array.from(new TextEncoder().encode(JSON.stringify(["project-a", "csrf-token-a"]))),
+    );
     expect(fetcher).toHaveBeenCalledTimes(3);
     for (const [path, options] of fetcher.mock.calls) {
       expect(path).toMatch(/^\/api\/v1\//);
