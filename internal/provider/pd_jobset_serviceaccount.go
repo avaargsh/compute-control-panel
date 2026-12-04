@@ -40,7 +40,6 @@ func NewServiceAccountPDJobSetAdapter(
 	}, nil
 }
 
-
 // NewServiceAccountPDJobSetDeleteAdapter is the production bootstrap for a
 // separately authorized, delete-only JobSet cleanup identity. Its token must
 // belong to a dedicated ServiceAccount with GET/DELETE scoped to the exact
