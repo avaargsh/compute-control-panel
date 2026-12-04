@@ -749,6 +749,34 @@ test("GPU reports open a focused evidence view and can navigate both ways to the
   assert.ok(!ui.view().includes("gpu-ref-only"));
 });
 
+test("GPU detail distinguishes explicitly reported zero from invalid or absent counters", async () => {
+  const owner = nodeRecord("selected-owner");
+  const explicit = linkedQuantity(owner, "example.com/gpu", "10", "0");
+  const repeatedZero = linkedQuantity(owner, "example.com/legacy", "00", "00");
+  const unavailable = linkedQuantity(owner, "example.com/missing", "10", "invalid");
+  const absent = linkedQuantity(owner, "example.com/absent", "10", "3");
+  delete absent.reported_quantity.allocatable;
+  const ui = await preview([owner, explicit, repeatedZero, unavailable, absent]);
+  ui.click("example.com/gpu");
+  assert.ok(ui.view().includes("明确上报零值"));
+  assert.ok(ui.view().includes("0"), "raw zero must remain a separate value");
+  assert.ok(ui.view().includes("未验证"), "reported zero does not verify the physical device");
+  assert.ok(!ui.view().includes("未上报或无效"));
+  ui.click("关闭 GPU 详情");
+  ui.click("example.com/legacy");
+  assert.equal(ui.view().filter(text => text === "明确上报零值").length, 2);
+  assert.ok(ui.view().includes("00"), "do not normalize the original reported value");
+  ui.click("关闭 GPU 详情");
+  ui.click("example.com/missing");
+  assert.ok(ui.view().includes("未上报或无效"));
+  assert.ok(!ui.view().includes("明确上报零值"), "must not convert invalid values to zero");
+  ui.click("关闭 GPU 详情");
+  ui.click("example.com/absent");
+  assert.ok(ui.view().includes("未上报或无效"));
+  assert.ok(!ui.view().includes("明确上报零值"), "must not convert absent values to zero");
+
+});
+
 test("GPU detail refuses missing, foreign, mixed-version or ambiguous Node associations", async () => {
   const owner = nodeRecord("selected-owner");
   const valid = linkedQuantity(owner);

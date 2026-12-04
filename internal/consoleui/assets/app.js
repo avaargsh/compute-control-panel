@@ -259,6 +259,18 @@ function reportedQuantity(item, key) {
   return typeof value === "string" && /^[0-9]+$/.test(value) ? value : null;
 }
 
+function reportedQuantityEvidence(label, item, key) {
+  const raw = reportedQuantity(item, key);
+  const field = evidenceField(label, raw ?? "未上报或无效");
+  // Preserve the source value verbatim. A reported zero is not a missing
+  // observation, nor does it establish the state of any physical GPU.
+  if (raw !== null && /^0+$/.test(raw)) {
+    field.classList.add("reported-zero");
+    field.append(node("span", "reported-zero-note", "明确上报零值"));
+  }
+  return field;
+}
+
 function reportedResourceName(item) {
   const name = item.reported_quantity?.resource_name;
   return typeof name === "string" && /^[A-Za-z0-9.-]+\/[A-Za-z0-9._-]+$/.test(name) ? name : null;
@@ -847,8 +859,8 @@ function renderGPUDetail(item, now) {
   const primary = node("div", "evidence-stack");
   primary.append(evidenceField("扩展资源名", reportedResourceName(item) ?? "未上报或无效"));
   primary.append(evidenceField("上报记录名称", item.resource.name));
-  primary.append(evidenceField("Capacity（上报）", reportedQuantity(item, "capacity") ?? "未上报或无效"));
-  primary.append(evidenceField("Allocatable（上报）", reportedQuantity(item, "allocatable") ?? "未上报或无效"));
+  primary.append(reportedQuantityEvidence("Capacity（上报）", item, "capacity"));
+  primary.append(reportedQuantityEvidence("Allocatable（上报）", item, "allocatable"));
   primary.append(evidenceField("上报数量核对", comparisonText(item, now)));
   primary.append(node("div", "evidence-label", "观察新鲜度（非物理设备状态）"));
   primary.append(gpuFreshnessPill(item, now));
