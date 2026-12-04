@@ -153,13 +153,17 @@ func pdJobSetDeleteFinalizersAllowed(meta pdJobSetMeta) bool {
 }
 
 // pdJobSetNeverExecutedInert is intentionally narrower than "suspended".
-// JobSet documents nil executionAttempts as never executed. Deletion also
-// requires a complete controller status for both replicated Jobs: every
+// JobSet v0.13.0 executionAttempts tracking is optional and disabled by
+// default. A nil value alone cannot establish that a JobSet never ran.
+// Require the original Kubernetes metadata.generation=1: any persisted
+// spec change, including suspend/resume, invalidates inert cleanup. This
+// is distinct from the CCP desired generation. Deletion also requires a
+// complete controller status for both replicated Jobs: every
 // child must be reported suspended and none active. Missing or partial status
 // stays UNKNOWN. This only authorizes inert staging cleanup, not live PD/DRA
 // release or physical GPU readiness.
 func pdJobSetNeverExecutedInert(obj pdJobSetObject, plan PDJobSetPlan) bool {
-	if !obj.Spec.Suspend || obj.Status == nil || obj.Status.ExecutionAttempts != nil ||
+	if obj.Metadata.Generation != 1 || !obj.Spec.Suspend || obj.Status == nil || obj.Status.ExecutionAttempts != nil ||
 		len(obj.Status.ReplicatedJobsStatus) != 2 {
 		return false
 	}

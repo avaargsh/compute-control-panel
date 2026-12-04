@@ -69,3 +69,57 @@ func TestDisposablePDStageProcess(t *testing.T) {
 	time.Sleep(time.Minute)
 	t.Fatal("parent did not kill staging process")
 }
+
+// TestDisposablePDCleanupProcess is killed after the production-facing
+// cleanup composition returns an API acknowledgement, before reconciliation.
+func TestDisposablePDCleanupProcess(t *testing.T) {
+	if os.Getenv("CCP_PD_KIND_CLEANUP_CHILD") != "1" {
+		t.Skip("requires disposable cleanup test parent")
+	}
+	if os.Getenv("CCP_DISPOSABLE_KIND_SMOKE") != "1" ||
+		os.Getenv("CCP_PD_KIND_NAMESPACE") != "ccp-pd-paired-smoke" {
+		t.Fatal("requires explicit disposable kind fixture")
+	}
+	var input struct {
+		Owner                                        postgres.PDIntentOwner
+		IntentID, Worker, ProviderID, PoolID, Marker string
+		Version, Token                               uint64
+	}
+	decoder := json.NewDecoder(os.Stdin)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&input); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("pgx", os.Getenv("DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	repo, err := postgres.NewRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns := os.Getenv("CCP_PD_KIND_NAMESPACE")
+	cfg := Config{
+		APIURL: os.Getenv("CCP_PD_KIND_API_URL"), CAPath: os.Getenv("CCP_PD_KIND_CA_PATH"),
+		TokenPath: os.Getenv("CCP_PD_KIND_CLEANUP_TOKEN_PATH"), BindingDSN: os.Getenv("CCP_PD_KIND_BINDING_DSN"),
+		Namespace: ns, LocalQueue: ns, ResourceClaimTemplateName: "pd-gpu",
+		TenantID: input.Owner.TenantID, ProjectID: input.Owner.ProjectID,
+		ProviderID: input.ProviderID, PoolID: input.PoolID,
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	result, err := CleanupInertPDJobSet(ctx, repo, input.Owner, input.IntentID, input.Version, input.Worker, input.Token, cfg)
+	if err != nil {
+		t.Fatalf("canonical cleanup failed: %v", err)
+	}
+	if result.Operation.Status != operation.InFlight || result.Operation.Version != input.Version ||
+		result.Operation.FenceToken != input.Token {
+		t.Fatal("cleanup prematurely finalized")
+	}
+	if err := os.WriteFile(input.Marker, []byte("deleted\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Minute)
+	t.Fatal("parent did not kill cleanup process")
+}
