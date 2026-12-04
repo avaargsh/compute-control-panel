@@ -26,7 +26,6 @@ func (p *hostAnchorServiceReader) Load(ctx context.Context) (hostidentity.HostRe
 	return p.checkpoint, nil
 }
 
-
 func TestHostRevocationAnchorServiceConfig(t *testing.T) {
 	hostCA := newHostCredentialAuthority(t)
 	transportCA := newHostCredentialAuthority(t)
