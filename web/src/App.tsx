@@ -1,4 +1,5 @@
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { flushSync } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ConsoleAPIError,
@@ -87,12 +88,9 @@ function LoginPanel({
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    try {
-      await onSubmit({ username, password });
-      setPassword("");
-    } catch {
-      // Mutation state is rendered by the parent; do not expose raw errors.
-    }
+    const input = { username, password };
+    setPassword("");
+    await onSubmit(input);
   }
 
   return (
@@ -339,13 +337,47 @@ export function App() {
   const [page, setPage] = useState<Page>("dashboard");
   const [signedOut, setSignedOut] = useState(false);
   const lastSessionMarker = useRef<string | null>(null);
+  const [liveSuspended, setLiveSuspended] = useState(document.visibilityState === "hidden");
+  const [liveEpoch, setLiveEpoch] = useState(0);
+
+  useEffect(() => {
+    if (mode !== "live") return;
+    function suspend() {
+      // Remove sensitive content before a browser can retain the page in BFCache.
+      void queryClient.cancelQueries({ queryKey: ["observations", "live"] });
+      flushSync(() => {
+        setLiveSuspended(true);
+        setLiveEpoch((epoch) => epoch + 1);
+      });
+    }
+    function resume() {
+      if (document.visibilityState !== "hidden") setLiveSuspended(false);
+    }
+    function visibilityChanged() {
+      if (document.visibilityState === "hidden") suspend();
+      else resume();
+    }
+    document.addEventListener("visibilitychange", visibilityChanged);
+    window.addEventListener("pagehide", suspend);
+    window.addEventListener("pageshow", resume);
+    return () => {
+      document.removeEventListener("visibilitychange", visibilityChanged);
+      window.removeEventListener("pagehide", suspend);
+      window.removeEventListener("pageshow", resume);
+    };
+  }, [mode, queryClient]);
 
   const snapshotQuery = useQuery<SnapshotEnvelope, Error>({
-    queryKey: ["observations", mode],
-    queryFn: async () => {
+    queryKey: ["observations", mode, mode === "live" ? liveEpoch : 0],
+    queryFn: async ({ signal }) => {
       if (mode === "demo") return { snapshot: await fetchDemoSnapshot() };
       try {
-        const result = await fetchLiveSnapshot();
+        const result = await fetchLiveSnapshot((input, options) =>
+          fetch(input, {
+            ...options,
+            signal: options?.signal ? AbortSignal.any([signal, options.signal]) : signal,
+          }));
+        signal.throwIfAborted();
         if (lastSessionMarker.current !== null &&
             lastSessionMarker.current !== result.session.marker) {
           lastSessionMarker.current = null;
@@ -355,6 +387,7 @@ export function App() {
         lastSessionMarker.current = result.session.marker;
         return result;
       } catch (error) {
+        signal.throwIfAborted();
         if (error instanceof ConsoleAPIError && error.code === "SESSION_CHANGED") {
           lastSessionMarker.current = null;
           setSignedOut(true);
@@ -362,7 +395,8 @@ export function App() {
         throw error;
       }
     },
-    enabled: mode === "demo" || !signedOut,
+    enabled: mode === "demo" || (!signedOut && !liveSuspended),
+    gcTime: mode === "live" ? 0 : 300_000,
     staleTime: 0,
     refetchInterval: 30_000,
     refetchOnWindowFocus: true,
@@ -370,14 +404,10 @@ export function App() {
     retry: false,
   });
 
-  const loginMutation = useMutation({
-    mutationFn: (input: LoginInput) => loginConsole(input.username, input.password),
-    onSuccess: async () => {
-      lastSessionMarker.current = null;
-      setSignedOut(false);
-      await queryClient.invalidateQueries({ queryKey: ["observations", "live"] });
-    },
-  });
+  // Keep credential arguments out of TanStack's retained mutation variables.
+  const loginBusy = useRef(false);
+  const [loginPending, setLoginPending] = useState(false);
+  const [loginError, setLoginError] = useState<unknown>();
 
   const logoutMutation = useMutation({
     mutationFn: () => logoutConsole(),
@@ -385,16 +415,37 @@ export function App() {
       // Withdraw the rendered snapshot and in-memory continuity marker before revocation.
       lastSessionMarker.current = null;
       setSignedOut(true);
-      queryClient.removeQueries({ queryKey: ["observations", "live"] });
+      void queryClient.cancelQueries({ queryKey: ["observations", "live"] });
+      setLiveEpoch((epoch) => epoch + 1);
     },
   });
+
+  async function submitLogin(input: LoginInput) {
+    if (loginBusy.current || logoutMutation.isPending) return;
+    loginBusy.current = true;
+    setLoginPending(true);
+    setLoginError(undefined);
+    logoutMutation.reset();
+    setSignedOut(true);
+    lastSessionMarker.current = null;
+    void queryClient.cancelQueries({ queryKey: ["observations", "live"] });
+    try {
+      await loginConsole(input.username, input.password);
+      setLiveEpoch((epoch) => epoch + 1);
+      setSignedOut(false);
+    } catch (error) {
+      setLoginError(error);
+    } finally {
+      loginBusy.current = false;
+      setLoginPending(false);
+    }
+  }
 
   const queryUnauthorized = snapshotQuery.isError &&
     snapshotQuery.error instanceof ConsoleAPIError &&
     snapshotQuery.error.status === 401;
   const showLogin = mode === "live" && (signedOut || queryUnauthorized);
-  const loginError = loginMutation.error ?? logoutMutation.error;
-  const loginErrorText = loginMutation.error instanceof ConsoleAPIError && loginMutation.error.status === 401
+  const loginErrorText = loginError instanceof ConsoleAPIError && loginError.status === 401
     ? "登录失败，用户名或密码不正确。"
     : logoutMutation.error
       ? "退出未能确认，当前观察数据已清除。请重新登录验证。"
@@ -402,8 +453,30 @@ export function App() {
         ? "登录未能确认，请检查服务连接后重试。"
         : undefined;
 
-  const session = snapshotQuery.data?.session;
-  const snapshot = snapshotQuery.data?.snapshot;
+  const liveRevalidating = mode === "live" && (liveSuspended || snapshotQuery.isFetching);
+  const verifiedData = mode === "live" && (signedOut || liveRevalidating || snapshotQuery.isError)
+    ? undefined
+    : snapshotQuery.data;
+  const session = verifiedData?.session;
+  const snapshot = verifiedData?.snapshot;
+  const [clockRevision, setClockRevision] = useState(0);
+  useEffect(() => {
+    if (!snapshot) return;
+    const now = Date.now();
+    let next = Infinity;
+    for (const item of snapshot.items) {
+      for (const value of [item.observed_at, item.expires_at]) {
+        const time = Date.parse(value);
+        if (time > now && time < next) next = time;
+      }
+    }
+    if (!Number.isFinite(next)) return;
+    const timer = window.setTimeout(
+      () => setClockRevision((revision) => revision + 1),
+      Math.min(next - now, 2_147_483_647),
+    );
+    return () => window.clearTimeout(timer);
+  }, [snapshot, clockRevision]);
 
   return (
     <div className="app-shell">
@@ -459,11 +532,11 @@ export function App() {
 
           {showLogin ? (
             <LoginPanel
-              pending={loginMutation.isPending}
+              pending={loginPending || logoutMutation.isPending}
               error={loginErrorText}
-              onSubmit={(input) => loginMutation.mutateAsync(input)}
+              onSubmit={submitLogin}
             />
-          ) : snapshotQuery.isPending ? (
+          ) : (snapshotQuery.isPending || liveRevalidating) ? (
             <section className="loading-panel" role="status">正在验证数据源与观察快照…</section>
           ) : snapshotQuery.isError ? (
             <ErrorPanel error={snapshotQuery.error} onRetry={() => void snapshotQuery.refetch()} />
