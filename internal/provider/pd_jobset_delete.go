@@ -17,9 +17,9 @@ type pdJobSetDeletePreconditions struct {
 }
 
 type pdJobSetDeleteOptions struct {
-	APIVersion        string                       `json:"apiVersion"`
-	Kind              string                       `json:"kind"`
-	PropagationPolicy string                       `json:"propagationPolicy"`
+	APIVersion        string                      `json:"apiVersion"`
+	Kind              string                      `json:"kind"`
+	PropagationPolicy string                      `json:"propagationPolicy"`
 	Preconditions     pdJobSetDeletePreconditions `json:"preconditions"`
 }
 
