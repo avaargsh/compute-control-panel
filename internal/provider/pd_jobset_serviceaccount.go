@@ -40,6 +40,32 @@ func NewServiceAccountPDJobSetAdapter(
 	}, nil
 }
 
+
+ // NewServiceAccountPDJobSetDeleteAdapter is the production bootstrap for a
+ // separately authorized, delete-only JobSet cleanup identity. Its token must
+ // belong to a dedicated ServiceAccount with GET/DELETE scoped to the exact
+ // JobSet name; it must not reuse the staging ServiceAccount. The same durable
+ // PostgreSQL binding journal used by CREATE is mandatory for UID pin lookup
+ // and monotonic DELETE tombstones.
+ func NewServiceAccountPDJobSetDeleteAdapter(
+ 	apiURL, caPath, tokenPath, namespace, localQueue, bindingDSN string,
+ 	plan PDJobSetPlan,
+ ) (*PDJobSetAdapter, error) {
+ 	if !validKubeName(namespace) || !validKubeName(localQueue) ||
+ 		!validPDJobSetPlan(plan) {
+ 		return nil, ErrInvalidRequest
+ 	}
+ 	wire, err := NewServiceAccountKueueJobAdapter(
+ 		apiURL, caPath, tokenPath, namespace, bindingDSN,
+ 	)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+ 	return &PDJobSetAdapter{
+ 		wire: wire, localQueue: localQueue, plan: plan, deleteEnabled: true,
+ 	}, nil
+ }
+
 // NewServiceAccountPDJobSetAdapterWithBindings is the explicit test/integration
 // entrypoint for a caller-owned binding store and a projected ServiceAccount.
 // It does not attest the database login; unlike the production constructor,
