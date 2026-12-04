@@ -336,4 +336,3 @@ func TestHostRevocationRuntimeLifecycleCloseCancelsAuthorityRead(t *testing.T) {
 		t.Fatal("authority-read cancellation republished a stopped runtime")
 	}
 }
-
