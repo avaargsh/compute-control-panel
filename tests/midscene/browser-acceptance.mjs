@@ -12,10 +12,10 @@ try {
   const page = await context.newPage();
   await page.goto(demoOrigin + '/');
   await mkdir('browser-evidence', { recursive: true });
-  for (const expected of ['Dashboard', 'GPUs', 'Clusters', 'Dashboard']) {
+  for (const [index, expected] of ['Dashboard', 'GPUs', 'Clusters', 'Dashboard'].entries()) {
     await page.locator('nav button[data-page="' + expected.toLowerCase() + '"]').click();
     await verifyDemoPage(page, expected);
-    await page.screenshot({ path: 'browser-evidence/' + expected + '.png' });
+    await page.screenshot({ path: 'browser-evidence/' + String(index + 1).padStart(2, '0') + '-' + expected + '.png' });
     console.log('deterministic_demo_page=PASS page=' + expected);
   }
   await assert.rejects(verifyDemoPage(page, 'GPUs'), { name: 'AssertionError' });
