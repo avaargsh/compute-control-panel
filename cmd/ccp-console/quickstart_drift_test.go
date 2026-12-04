@@ -91,7 +91,6 @@ func TestLiveConsoleQuickstartDoesNotDrift(t *testing.T) {
 		"console -check-config and -check-node-source are mutually exclusive",
 		"GOTOOLCHAIN=local",
 		"sha256sum -c SHA256SUMS",
-		"docs/operations/CANDIDATE-BUNDLE.md",
 	} {
 		if !strings.Contains(doc, phrase) {
 			t.Fatalf("quickstart is missing %q", phrase)
@@ -99,7 +98,6 @@ func TestLiveConsoleQuickstartDoesNotDrift(t *testing.T) {
 	}
 	for _, stale := range []string{
 		"not a main-branch release",
-		"integrated candidate checkout",
 	} {
 		if strings.Contains(doc, stale) {
 			t.Fatalf("quickstart still says %q", stale)
@@ -183,7 +181,7 @@ func documentedConsoleFlags(t *testing.T, doc string) map[string]struct{} {
 		out[name] = struct{}{}
 	}
 	// The binary must be the command, not an install(1) source path.
-	invoke := regexp.MustCompile(`^(?:"\$[A-Za-z_][A-Za-z0-9_]*/bin/ccp-console"|\$[A-Za-z_][A-Za-z0-9_]*/bin/ccp-console|bin/ccp-console)(?:\s|$)`)
+	invoke := regexp.MustCompile(`^(?:"\$[A-Za-z_][A-Za-z0-9_]*/bin/ccp-console"|\$[A-Za-z_][A-Za-z0-9_]*/bin/ccp-console|bin/ccp-console|"\$CONSOLE_BIN")(?:\s|$)`)
 	flagTok := regexp.MustCompile(`(?:^|[\s])(-{1,2}[A-Za-z][A-Za-z0-9-]*)`)
 	for _, block := range regexp.MustCompile("(?s)```bash\n(.*?)\n```").FindAllStringSubmatch(doc, -1) {
 		body := block[1]

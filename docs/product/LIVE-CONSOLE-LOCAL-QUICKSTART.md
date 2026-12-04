@@ -91,39 +91,32 @@ On first apply, success is `serviceaccount/ccp-console-reader created`, `cluster
 
 ## 3. Install and start the opt-in HTTPS Console
 
-From a checkout of this repository, build the user-facing binaries with the existing Make target and copy only the Live Console binary into the private directory from step 1. This does not enable the Console in the default CCP service. Record the embedded version before starting it. `PATH` must still select Go 1.27.x, as in the requirements.
+From the integrated candidate checkout, build the user-facing binaries with the existing Make target. Keep the binary in its distinct build directory; the private credential directory from step 1 is separate. This does not enable the Console in the default CCP service. Record the embedded version before starting it.
 
 ```bash
 make build
-mkdir -p "$work/bin"
-install -m 0700 bin/ccp-console "$work/bin/ccp-console"
-"$work/bin/ccp-console" --version
+CONSOLE_BIN="$(pwd -P)/bin/ccp-console"
+"$CONSOLE_BIN" --version
 ```
-
-Success is exit 0 and one line `ccp-console <version> (commit <sha>[, dirty], built <date>)`. `make build` embeds `git describe` output, the full commit, and a UTC build time.
 
 For an extracted candidate bundle, first verify `SHA256SUMS` as described
-in the bundle `README.md`. In a source checkout that guide is
-`docs/operations/CANDIDATE-BUNDLE.md`; the bundle installs that file as
-`README.md` and tells you to run `sha256sum -c SHA256SUMS` from the extracted
-directory. Then run only the following from the bundle root
-instead of `make build`. This uses the packaged binary:
+in the bundle README, then run only the following from the bundle root
+instead of `make build`. Run the packaged binary directly from its verified,
+version-specific extraction directory; do not overwrite the binary in an
+older extracted bundle:
 
 ```bash
-mkdir -p "$work/bin"
-install -m 0700 bin/ccp-console "$work/bin/ccp-console"
-"$work/bin/ccp-console" --version
+CONSOLE_BIN="$(pwd -P)/bin/ccp-console"
+"$CONSOLE_BIN" --version
 ```
 
-When building from a source checkout, you can alternatively install directly with `GOBIN="$work/bin" GOTOOLCHAIN=local go install ./cmd/ccp-console`. That uses Go build metadata without the Make linker overrides, so `--version` prints a module version and `built unknown`, of the shape `ccp-console v0.0.0-<timestamp>-<revision> (commit <sha>, built unknown)`.
-
-The names below are shell variables substituted into flags. `ccp-console` does not read them from the environment. Use the origin and files from section 2, or replace all three when an administrator supplied different values. The CA file is a PEM certificate, not a client key. `https://127.0.0.1:6443` is only an example of the origin shape.
+Replace only the example cluster endpoint and scoped identifiers with actual administrator-approved values:
 
 ```bash
-: "${KUBE_API:?set the verified Kubernetes API origin}"
-KUBE_CA="$work/kubernetes-ca.pem"
-KUBE_TOKEN_FILE="$work/node-reader.token"
-"$work/bin/ccp-console" \
+KUBE_API="https://127.0.0.1:6443"           # actual verified Kubernetes API origin
+KUBE_CA="/secure/path/kubernetes-ca.pem"     # PEM, not a client key
+KUBE_TOKEN_FILE="/secure/path/node-reader.token"
+"$CONSOLE_BIN" \
   -addr "127.0.0.1:8443" \
   -tls-cert "$work/console.crt" \
   -tls-key "$work/console.key" \
@@ -135,11 +128,11 @@ KUBE_TOKEN_FILE="$work/node-reader.token"
   -gpu-resources "nvidia.com/gpu"
 ```
 
-To validate local startup inputs first, append `-check-config` to that command. Supply options as flags only; the executable rejects unexpected positional arguments and exits 2 with `console does not accept positional arguments`. The check exits without listening or contacting Kubernetes. Success is exit 0 and a log line containing `console local configuration valid (no listener or Kubernetes request)`. It validates the local certificate, bcrypt verifier, scope, Kubernetes HTTPS origin, CA PEM and initial token file contents. A token must be a readable regular file of at most 8192 bytes containing one nonempty printable ASCII token (surrounding whitespace is trimmed); projected token symlinks remain supported. The same check runs at startup, and every inventory request rereads the credential so rotation does not require a restart. A CA failure and a token failure produce separate diagnostic messages without printing credential values or paths. This is a local check: it does not check whether the port is free, the API is reachable, or the token is authorized; still perform the authenticated read below.
+To validate local startup inputs first, append `-check-config` to that command. Supply options as flags only; the executable rejects unexpected positional arguments. The check exits without listening or contacting Kubernetes. It validates the local certificate, bcrypt verifier, scope, Kubernetes HTTPS origin, CA PEM and initial token file contents. A token must be a readable regular file of at most 8192 bytes containing one nonempty printable ASCII token (surrounding whitespace is trimmed); projected token symlinks remain supported. The same check runs at startup, and every inventory request rereads the credential so rotation does not require a restart. A CA failure and a token failure produce separate diagnostic messages without printing credential values or paths. This is a local check: it does not check whether the port is free, the API is reachable, or the token is authorized; still perform the authenticated read below.
 
-For an explicit **online Node-source preflight**, use the same launch arguments with `-check-node-source` instead of `-check-config`. It first validates local startup inputs, then uses the configured TLS CA, rotating ServiceAccount token and trusted project scope to perform the normal bounded read-only Node inventory collection, without binding the Console port or creating a browser session. Success is exit 0 and a log line `console Node source read verified (no listener)` with `nodes=<count> gpu_reports=<count> physical_gpu_verified=false`. Compare `nodes=` with `kubectl get nodes --no-headers | wc -l`. Zero `gpu_reports` is a successful empty read when no Node reports the configured resource name, not a physical GPU count. Local configuration failures retain their local diagnostic; a failed upstream read exits 1 and prints only a stable reason code: `SOURCE_CREDENTIALS`, `SOURCE_AUTHENTICATION`, `SOURCE_PERMISSION`, `SOURCE_UNAVAILABLE`, or `SOURCE_INVALID`. An interrupted or timed-out response body is `SOURCE_UNAVAILABLE`; fully received malformed or oversized data is `SOURCE_INVALID`. Neither a preflight nor an authenticated read publishes a partial inventory when a later page fails. Do not paste secrets into commands or increase RBAC privileges. The modes are mutually exclusive: passing both exits 2 with `console -check-config and -check-node-source are mutually exclusive`. This only verifies the Node source, not Console API response limits, browser authentication, optional GPU-reference collection, physical devices, or GPU readiness; still perform the authenticated browser/API read below.
+For an explicit **online Node-source preflight**, use the same launch arguments with `-check-node-source` instead of `-check-config`. It first validates local startup inputs, then uses the configured TLS CA, rotating ServiceAccount token and trusted project scope to perform the normal bounded read-only Node inventory collection, without binding the Console port or creating a browser session. Success reports only the Node and GPU resource-report counts and `physical_gpu_verified=false` (zero reports is a successful empty read, not a physical GPU count). Local configuration failures retain their local diagnostic; a failed upstream read exits 1 and prints only a stable reason code: `SOURCE_CREDENTIALS`, `SOURCE_AUTHENTICATION`, `SOURCE_PERMISSION`, `SOURCE_UNAVAILABLE`, or `SOURCE_INVALID`. An interrupted or timed-out response body is `SOURCE_UNAVAILABLE`; fully received malformed or oversized data is `SOURCE_INVALID`. Neither a preflight nor an authenticated read publishes a partial inventory when a later page fails. Do not paste secrets into commands or increase RBAC privileges. The modes are mutually exclusive. This only verifies the Node source, not Console API response limits, browser authentication, optional GPU-reference collection, physical devices, or GPU readiness; still perform the authenticated browser/API read below.
 
-The API refuses non-loopback bind, missing/invalid certificate or key, unexpected certificate IP SAN, wrong Origin, invalid bcrypt hash, and mismatched tenant/project inventory scope. The command above leaves the browser UI disabled (GET `/` returns 404). Append `-ui-enable` to the same launch command to enable the embedded UI; this does not change Kubernetes RBAC or enable mutation endpoints. The `-gpu-resources` flag accepts explicit comma-separated extended-resource names. Ensure the local API port is available. After the port is bound, the server logs `console HTTPS listener bound` with `url=https://127.0.0.1:8443` (or the exact port you set). This is not a Kubernetes readiness check; verify the authenticated read in the next section.
+The API refuses non-loopback bind, missing/invalid certificate or key, unexpected certificate IP SAN, wrong Origin, invalid bcrypt hash, and mismatched tenant/project inventory scope. The command above leaves the browser UI disabled (GET `/` returns 404). Append `-ui-enable` to the same launch command to enable the embedded UI; this does not change Kubernetes RBAC or enable mutation endpoints. The `-gpu-resources` flag accepts explicit comma-separated extended-resource names. Ensure the local API port is available. After the port is bound, the server logs `console HTTPS listener bound` with the exact local URL. This is not a Kubernetes readiness check; verify the authenticated read in the next section.
 
 ## 4. Verify anonymous denial, authenticated read, and logout
 
@@ -348,3 +341,17 @@ rm -rf "$work"
 If a TLS certificate is untrusted, fix the certificate/CA chain; never work around it by disabling verification. If observations return `UNKNOWN`, inspect source provenance and Node condition rather than assuming device availability. Physical GPU availability stays **UNKNOWN**. This preview cannot allocate or release devices.
 
 Refs: [Console session security boundary](../security/CONSOLE-SESSION-V0.md), [synthetic Demo quickstart](DEMO-CONSOLE-QUICKSTART.md), [Issue #143](https://github.com/avaargsh/compute-control-panel/issues/143).
+
+## Startup preflight results
+
+Use the same verified binary and launch arguments from step 3. Run one
+preflight at a time; neither opens the Console listener.
+
+- `-check-config`: expect `console local configuration valid (no listener or Kubernetes request)`. This checks local inputs only, not Node permissions.
+- `-check-node-source`: expect `console Node source read verified (no listener)` and `physical_gpu_verified=false`. A successful read is not physical GPU verification.
+- Combining both modes exits 2 with `console -check-config and -check-node-source are mutually exclusive`. Unexpected positional arguments exit 2 with `console does not accept positional arguments`.
+- Normal startup logs `console HTTPS listener bound`. Use the authenticated read in step 4 to verify the upstream source.
+
+For source builds, select the Go version required by `go.mod` on `PATH`;
+the Makefile uses `GOTOOLCHAIN=local`. For an extracted candidate, verify
+`sha256sum -c SHA256SUMS` from the bundle root and use its binary in place.
