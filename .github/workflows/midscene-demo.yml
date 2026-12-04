@@ -25,3 +25,42 @@ jobs:
       - name: State actual coverage
         run: |
           echo 'Visual model execution: NOT RUN (static and request boundary checks only)' >> "$GITHUB_STEP_SUMMARY"
+
+  dependency-resolution:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: tests/midscene
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # pinned v6
+        with:
+          persist-credentials: false
+      - name: Resolve candidate lockfile without package lifecycle scripts
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node --version
+          npm --version
+          if test ! -f package-lock.json; then
+            npm install --package-lock-only --ignore-scripts --no-audit --no-fund --engine-strict
+          fi
+          sha256sum package-lock.json
+      - name: Archive exact candidate lockfile for review
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # pinned v6
+        with:
+          name: midscene-lock-candidate-${{ github.sha }}
+          path: tests/midscene/package-lock.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Install from resolved lock without package scripts
+        run: npm ci --ignore-scripts --no-audit --no-fund --engine-strict
+      - name: Validate actual SDK configuration and custom node registration
+        run: |
+          set -eu
+          npm run nodes
+          grep -F 'ccp.verifyPage' midscene-node-spec.ccp-demo.md
+      - name: State execution boundary
+        run: echo 'Dependency resolution and SDK registration only; browser and visual model NOT RUN.' >> "$GITHUB_STEP_SUMMARY"
