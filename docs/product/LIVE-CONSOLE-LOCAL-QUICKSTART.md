@@ -1,13 +1,14 @@
 # CCP Live Console — local HTTPS read-only preview
 
-**Status:** opt-in **draft** product stack, including the HTTPS Console ([#251](https://github.com/avaargsh/compute-control-panel/pull/251)), embedded Live browser UI ([#252](https://github.com/avaargsh/compute-control-panel/pull/252)) and subsequent query candidates. Use the integrated candidate checkout or its verified candidate bundle containing those changes; they are not a main-branch release. Independent review, [#166 governance](https://github.com/avaargsh/compute-control-panel/issues/166) and production packaging remain pending. This is **not** the unauthenticated [synthetic Demo](DEMO-CONSOLE-QUICKSTART.md), not the default CCP service, and not approved for internet/LAN exposure or production use.
+**Status:** opt-in loopback-only preview included in this repository on `main`. A fresh clone contains `cmd/ccp-console` and the commands below build `bin/ccp-console` from that checkout. An extracted candidate bundle is an optional alternate install; it is not required to follow this guide from source. This is **not** a production release, **not** the unauthenticated [synthetic Demo](DEMO-CONSOLE-QUICKSTART.md), **not** the default CCP service, and **not** approved for internet/LAN exposure or production use. Independent review, [#166 governance](https://github.com/avaargsh/compute-control-panel/issues/166), and production packaging remain pending.
 
 The separate `cmd/ccp-console` executable exposes a **single-administrator** HTTPS API on explicit `127.0.0.1:<port>`. Its dependency-free embedded Live browser UI is disabled by default and enabled with `-ui-enable`. It reads Kubernetes Node `status.capacity` / `status.allocatable` through a scoped read-only ServiceAccount token and reports GPU quantities with **UNKNOWN** physical availability. It cannot allocate or release devices.
 
 ## Requirements and boundaries
 
-- A verified extracted candidate bundle or Go matching `go.mod` to build from source (CI pins Go **1.27.4**). Use `openssl` and `htpasswd` for creating an interactive bcrypt verifier. `curl` and `jq` are used to verify the API and logout without printing session secrets.
-- An already reachable **HTTPS** Kubernetes API endpoint; its verified CA PEM; a **dedicated, time-bounded, rotatable ServiceAccount bearer-token file** that can only **list core/v1 Nodes**, not workloads or Secrets; and administrator-selected cluster, tenant and project IDs. Do not use cluster-admin credentials or a kubeconfig's client private key as the reader token.
+- Go **1.27.0 or newer** already selected as `go` on `PATH` when building from a source checkout (`go.mod` requires Go 1.27.0; CI pins Go **1.27.4**). `make` forces `GOTOOLCHAIN=local` and does not download a newer toolchain. Before `make build`, `GOTOOLCHAIN=local go version` must report `go1.27`. With Ubuntu's Go 1.22.2 at `/usr/bin/go`, `make build` stops with `go: go.mod requires go >= 1.27.0 (running go 1.22.2; GOTOOLCHAIN=local)` and does not write binaries. An extracted candidate bundle does not need a local Go toolchain.
+- `openssl`, `curl`, and `jq`. `htpasswd` is the Apache password utility (Debian/Ubuntu package `apache2-utils`). It is not part of a minimal system install. The command in section 1 prompts for the password; do not pass it with `-b`. `curl` and `jq` verify the API and logout without printing session secrets.
+- For the Node read: `kubectl` aimed at an already reachable **HTTPS** Kubernetes API, and permission to create the example ServiceAccount on a **disposable non-production** cluster. This guide does not install a cluster. The origin `https://127.0.0.1:6443` below is only a shape example; use the origin `kubectl` prints for the selected context. A local kind cluster listens on a high port of `127.0.0.1`, not necessarily 6443. You also need its verified CA PEM; a **dedicated, time-bounded, rotatable ServiceAccount bearer-token file** that can only **list core/v1 Nodes**, not workloads or Secrets; and administrator-selected cluster, tenant and project IDs. Do not use cluster-admin credentials or a kubeconfig's client private key as the reader token.
 - A private workspace for the bcrypt verifier, TLS key, and session cookies (`umask 077`). Keep the verifier in a regular file containing the bcrypt hash (at most 256 bytes). Never add these files to Git, pass the password on a command line, or log them.
 - This preview requires direct TLS to the local server. No reverse proxy, port forwarding, shared host, public load balancer, ingress, wildcard listener, `X-Forwarded-Proto` trust, or persistent/HA browser sessions.
 
@@ -67,11 +68,30 @@ subjects:
     namespace: default
 ```
 
-Obtain a short-lived token using the cluster administrator's approved procedure (for example `kubectl create token ccp-console-reader --duration=1h` in the selected namespace); store it with mode `0600`, rotate before expiry and revoke promptly. **Do not** assume this minimal example is sufficient for enterprise IAM, issuer/audience, network or credential-rotation policy. The Kubernetes CA must verify the exact `-kube-api` HTTPS origin.
+Save the manifest above as `$work/reader.yaml`. Apply it only after selecting the disposable cluster's kubectl context. The names below are shell variables and files for later flags. `ccp-console` does not read them from the environment.
+
+```bash
+kubectl apply -f "$work/reader.yaml"
+kubectl create token ccp-console-reader --duration=1h > "$work/node-reader.token"
+chmod 600 "$work/node-reader.token"
+test -s "$work/node-reader.token"
+kubectl config view --raw --minify \
+  -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' \
+  | base64 -d > "$work/kubernetes-ca.pem"
+chmod 600 "$work/kubernetes-ca.pem"
+openssl x509 -in "$work/kubernetes-ca.pem" -noout -subject >/dev/null
+KUBE_API="$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')"
+case "$KUBE_API" in
+  https://*) printf '%s\n' "$KUBE_API" ;;
+  *) printf 'Kubernetes API origin must be https\n' >&2; exit 1 ;;
+esac
+```
+
+On first apply, success is `serviceaccount/ccp-console-reader created`, `clusterrole.rbac.authorization.k8s.io/ccp-console-node-list created`, and `clusterrolebinding.rbac.authorization.k8s.io/ccp-console-node-list created` (a rerun says `unchanged`). `openssl` exits 0. The printed origin starts with `https://`. Do not print the token file. Store it with mode `0600`, rotate it before expiry, and revoke it promptly. **Do not** assume this minimal example is sufficient for enterprise IAM, issuer/audience, network or credential-rotation policy. The Kubernetes CA must verify the exact `-kube-api` HTTPS origin. A CA that is not valid PEM and a token file that is empty fail separately, as `Kubernetes CA file contains no valid PEM certificates` and `Kubernetes token file must be a readable regular file containing one nonempty token`. Neither message prints the credential value or its path.
 
 ## 3. Install and start the opt-in HTTPS Console
 
-From the integrated candidate checkout, build the user-facing binaries with the existing Make target and copy only the Live Console binary into the private directory from step 1. This does not enable the Console in the default CCP service. Record the embedded version before starting it.
+From a checkout of this repository, build the user-facing binaries with the existing Make target and copy only the Live Console binary into the private directory from step 1. This does not enable the Console in the default CCP service. Record the embedded version before starting it. `PATH` must still select Go 1.27.x, as in the requirements.
 
 ```bash
 make build
@@ -80,8 +100,13 @@ install -m 0700 bin/ccp-console "$work/bin/ccp-console"
 "$work/bin/ccp-console" --version
 ```
 
+Success is exit 0 and one line `ccp-console <version> (commit <sha>[, dirty], built <date>)`. `make build` embeds `git describe` output, the full commit, and a UTC build time.
+
 For an extracted candidate bundle, first verify `SHA256SUMS` as described
-in the bundle README, then run only the following from the bundle root
+in the bundle `README.md`. In a source checkout that guide is
+`docs/operations/CANDIDATE-BUNDLE.md`; the bundle installs that file as
+`README.md` and tells you to run `sha256sum -c SHA256SUMS` from the extracted
+directory. Then run only the following from the bundle root
 instead of `make build`. This uses the packaged binary:
 
 ```bash
@@ -90,14 +115,14 @@ install -m 0700 bin/ccp-console "$work/bin/ccp-console"
 "$work/bin/ccp-console" --version
 ```
 
-When building from a source checkout, you can alternatively install directly with `GOBIN="$work/bin" GOTOOLCHAIN=local go install ./cmd/ccp-console`; that uses Go build metadata without the Make linker overrides.
+When building from a source checkout, you can alternatively install directly with `GOBIN="$work/bin" GOTOOLCHAIN=local go install ./cmd/ccp-console`. That uses Go build metadata without the Make linker overrides, so `--version` prints a module version and `built unknown`, of the shape `ccp-console v0.0.0-<timestamp>-<revision> (commit <sha>, built unknown)`.
 
-Replace only the example cluster endpoint and scoped identifiers with actual administrator-approved values:
+The names below are shell variables substituted into flags. `ccp-console` does not read them from the environment. Use the origin and files from section 2, or replace all three when an administrator supplied different values. The CA file is a PEM certificate, not a client key. `https://127.0.0.1:6443` is only an example of the origin shape.
 
 ```bash
-KUBE_API="https://127.0.0.1:6443"           # actual verified Kubernetes API origin
-KUBE_CA="/secure/path/kubernetes-ca.pem"     # PEM, not a client key
-KUBE_TOKEN_FILE="/secure/path/node-reader.token"
+: "${KUBE_API:?set the verified Kubernetes API origin}"
+KUBE_CA="$work/kubernetes-ca.pem"
+KUBE_TOKEN_FILE="$work/node-reader.token"
 "$work/bin/ccp-console" \
   -addr "127.0.0.1:8443" \
   -tls-cert "$work/console.crt" \
@@ -110,11 +135,11 @@ KUBE_TOKEN_FILE="/secure/path/node-reader.token"
   -gpu-resources "nvidia.com/gpu"
 ```
 
-To validate local startup inputs first, append `-check-config` to that command. Supply options as flags only; the executable rejects unexpected positional arguments. The check exits without listening or contacting Kubernetes. It validates the local certificate, bcrypt verifier, scope, Kubernetes HTTPS origin, CA PEM and initial token file contents. A token must be a readable regular file of at most 8192 bytes containing one nonempty printable ASCII token (surrounding whitespace is trimmed); projected token symlinks remain supported. The same check runs at startup, and every inventory request rereads the credential so rotation does not require a restart. A CA failure and a token failure produce separate diagnostic messages without printing credential values or paths. This is a local check: it does not check whether the port is free, the API is reachable, or the token is authorized; still perform the authenticated read below.
+To validate local startup inputs first, append `-check-config` to that command. Supply options as flags only; the executable rejects unexpected positional arguments and exits 2 with `console does not accept positional arguments`. The check exits without listening or contacting Kubernetes. Success is exit 0 and a log line containing `console local configuration valid (no listener or Kubernetes request)`. It validates the local certificate, bcrypt verifier, scope, Kubernetes HTTPS origin, CA PEM and initial token file contents. A token must be a readable regular file of at most 8192 bytes containing one nonempty printable ASCII token (surrounding whitespace is trimmed); projected token symlinks remain supported. The same check runs at startup, and every inventory request rereads the credential so rotation does not require a restart. A CA failure and a token failure produce separate diagnostic messages without printing credential values or paths. This is a local check: it does not check whether the port is free, the API is reachable, or the token is authorized; still perform the authenticated read below.
 
-For an explicit **online Node-source preflight**, use the same launch arguments with `-check-node-source` instead of `-check-config`. It first validates local startup inputs, then uses the configured TLS CA, rotating ServiceAccount token and trusted project scope to perform the normal bounded read-only Node inventory collection, without binding the Console port or creating a browser session. Success reports only the Node and GPU resource-report counts and `physical_gpu_verified=false` (zero reports is a successful empty read, not a physical GPU count). Local configuration failures retain their local diagnostic; a failed upstream read exits 1 and prints only a stable reason code: `SOURCE_CREDENTIALS`, `SOURCE_AUTHENTICATION`, `SOURCE_PERMISSION`, `SOURCE_UNAVAILABLE`, or `SOURCE_INVALID`. An interrupted or timed-out response body is `SOURCE_UNAVAILABLE`; fully received malformed or oversized data is `SOURCE_INVALID`. Neither a preflight nor an authenticated read publishes a partial inventory when a later page fails. Do not paste secrets into commands or increase RBAC privileges. The modes are mutually exclusive. This only verifies the Node source, not Console API response limits, browser authentication, optional GPU-reference collection, physical devices, or GPU readiness; still perform the authenticated browser/API read below.
+For an explicit **online Node-source preflight**, use the same launch arguments with `-check-node-source` instead of `-check-config`. It first validates local startup inputs, then uses the configured TLS CA, rotating ServiceAccount token and trusted project scope to perform the normal bounded read-only Node inventory collection, without binding the Console port or creating a browser session. Success is exit 0 and a log line `console Node source read verified (no listener)` with `nodes=<count> gpu_reports=<count> physical_gpu_verified=false`. Compare `nodes=` with `kubectl get nodes --no-headers | wc -l`. Zero `gpu_reports` is a successful empty read when no Node reports the configured resource name, not a physical GPU count. Local configuration failures retain their local diagnostic; a failed upstream read exits 1 and prints only a stable reason code: `SOURCE_CREDENTIALS`, `SOURCE_AUTHENTICATION`, `SOURCE_PERMISSION`, `SOURCE_UNAVAILABLE`, or `SOURCE_INVALID`. An interrupted or timed-out response body is `SOURCE_UNAVAILABLE`; fully received malformed or oversized data is `SOURCE_INVALID`. Neither a preflight nor an authenticated read publishes a partial inventory when a later page fails. Do not paste secrets into commands or increase RBAC privileges. The modes are mutually exclusive: passing both exits 2 with `console -check-config and -check-node-source are mutually exclusive`. This only verifies the Node source, not Console API response limits, browser authentication, optional GPU-reference collection, physical devices, or GPU readiness; still perform the authenticated browser/API read below.
 
-The API refuses non-loopback bind, missing/invalid certificate or key, unexpected certificate IP SAN, wrong Origin, invalid bcrypt hash, and mismatched tenant/project inventory scope. The command above leaves the browser UI disabled (GET `/` returns 404). Append `-ui-enable` to the same launch command to enable the embedded UI; this does not change Kubernetes RBAC or enable mutation endpoints. The `-gpu-resources` flag accepts explicit comma-separated extended-resource names. Ensure the local API port is available. After the port is bound, the server logs `console HTTPS listener bound` with the exact local URL. This is not a Kubernetes readiness check; verify the authenticated read in the next section.
+The API refuses non-loopback bind, missing/invalid certificate or key, unexpected certificate IP SAN, wrong Origin, invalid bcrypt hash, and mismatched tenant/project inventory scope. The command above leaves the browser UI disabled (GET `/` returns 404). Append `-ui-enable` to the same launch command to enable the embedded UI; this does not change Kubernetes RBAC or enable mutation endpoints. The `-gpu-resources` flag accepts explicit comma-separated extended-resource names. Ensure the local API port is available. After the port is bound, the server logs `console HTTPS listener bound` with `url=https://127.0.0.1:8443` (or the exact port you set). This is not a Kubernetes readiness check; verify the authenticated read in the next section.
 
 ## 4. Verify anonymous denial, authenticated read, and logout
 
@@ -136,6 +161,9 @@ expect_status() {
 
 # The upstream Kubernetes reader must not be called.
 expect_status 401 "$origin/api/v1/observations"
+# UI and GPU references stay off until their flags are set.
+expect_status 404 "$origin/"
+expect_status 404 "$origin/api/v1/gpu-references"
 ```
 
 Privately create `$work/login.json` containing exactly `{"username":"admin","password":"<the interactively provisioned password>"}` with mode `0600`. Do not paste real credentials into terminal history or send them to a public endpoint. Run the following block and stop if a command fails:
@@ -148,10 +176,12 @@ curl -fsS --cacert "$work/console.crt" -b "$work/cookies" \
   -o "$work/session.json" "$origin/api/v1/console/session" &&
 jq -e '.authenticated == true' "$work/session.json" >/dev/null &&
 curl -fsS --cacert "$work/console.crt" -b "$work/cookies" \
-  "$origin/api/v1/observations"
+  -o "$work/observations.json" "$origin/api/v1/observations" &&
+jq -e '.data_mode == "live" and (.items | type == "array")' \
+  "$work/observations.json" >/dev/null
 ```
 
-Expect HTTP 200 with `"data_mode":"live"` for an authorized session, and observations restricted to the configured project. Login sets a `__Host-ccp_session` Secure/HttpOnly cookie. An invalid or forbidden Node reader returns an error rather than falling back to synthetic data. For a `NodeGPUResource` observation, `resource.node_uid` identifies the owning Kubernetes Node. Compare the cluster ID and this UID across reads rather than assuming a replacement Node with the same name is the old one. `resource.uid` remains unset for the GPU count: Node allocatable is **not** unallocated/free GPU capacity, and there is no physical device UID proof. Current counts remain `UNKNOWN` for hardware availability; expired observations are `STALE`.
+Success is exit 0. The observations file has `"data_mode":"live"` and an `items` array limited to the configured project. Delete that file with the private workspace; do not publish it. Login sets a `__Host-ccp_session` cookie with `Secure`, `HttpOnly`, `Path=/`, and `SameSite=Strict`. An invalid or forbidden Node reader returns HTTP 502 with `"code":"OBSERVATION_SOURCE_FAILED"` and a `reason_code` (for example `SOURCE_PERMISSION`) rather than falling back to synthetic data. That body has no `"data_mode":"demo"`. For a `NodeGPUResource` observation, `resource.node_uid` identifies the owning Kubernetes Node. Compare the cluster ID and this UID across reads rather than assuming a replacement Node with the same name is the old one. `resource.uid` remains unset for the GPU count: Node allocatable is **not** unallocated/free GPU capacity, and there is no physical device UID proof. Current counts remain `UNKNOWN` for hardware availability; expired observations are `STALE`. Zero GPU items means the named extended resource was not reported. It is not a count of physical GPUs.
 
 To revoke the session without putting its CSRF token in terminal output or command arguments, pass curl a private header file. Deliberately replay the old cookie to check server-side revocation:
 
@@ -232,10 +262,10 @@ commands for an authorized NVIDIA host (Node-bound metrics or scoped Pod
 references). Configure the independent collector and read-only scope using the
 installed bundle README first; the Console never runs these commands, accepts
 host credentials, imports the report or asserts a physical-device/Pod mapping.
-The Compute Pool handler in the integrated
-candidate is deliberately **unmounted** until a production authority resolver
-is configured and verified. Do not treat `/api/v1/compute-pool` as a usable
-endpoint or promise a resource-management operation from this preview.
+This Live Console process does not mount `/api/v1/compute-pool`. That route
+stays unmounted until a production authority resolver is configured and
+verified. Do not treat `/api/v1/compute-pool` as a usable endpoint or promise
+a resource-management operation from this preview.
 
 Hosted Chromium tests exercise real browser/session/TLS behavior with a synthetic
 Kubernetes API fixture; they do not replace the manual authenticated read
@@ -258,8 +288,9 @@ administrator-approved cluster context before startup, and recheck it after node
 replacement.
 
 Append these arguments to the launch command in section 3. Set the variables
-from the intended deployment; `GPU_REFERENCE_RESOURCE` must also be in
-`-gpu-resources`.
+from the intended deployment; they are shell variables expanded into flags,
+not environment variables read by `ccp-console`. `GPU_REFERENCE_RESOURCE`
+must also be in `-gpu-resources`.
 
 ```bash
 -gpu-reference-enable \
@@ -271,10 +302,10 @@ from the intended deployment; `GPU_REFERENCE_RESOURCE` must also be in
 -gpu-reference-socket /var/lib/kubelet/pod-resources/kubelet.sock
 ```
 
-With references disabled, expect HTTP 404 at `/api/v1/gpu-references`. With
-references enabled, use the same verified Console TLS origin and session from
-section 4: expect 401 before sign-in, then request the route using the session's
-cookie jar before logging out.
+With references disabled, section 4 already requires HTTP 404 at
+`/api/v1/gpu-references`. With references enabled, use the same verified
+Console TLS origin and session from section 4: expect 401 before sign-in,
+then request the route using the session's cookie jar before logging out.
 
 ```bash
 curl -fsS --cacert "$work/console.crt" -b "$work/cookies" \
@@ -295,10 +326,10 @@ GPU readiness.
 For source checkouts only (not needed to use the extracted bundle):
 
 ```bash
-go test -count=1 ./cmd/ccp-console ./internal/consoleauth ./internal/kubeinventory ./internal/consoleui
+GOTOOLCHAIN=local go test -count=1 ./cmd/ccp-console ./internal/consoleauth ./internal/kubeinventory ./internal/consoleui
 ```
 
-Source-level tests verify TLS 1.2 rejection, TLS 1.3 handshake, invalid TLS leaf, loopback-only listen, scoped Kubernetes reader behavior, login cookie, CSRF logout and revocation. **These tests do not establish a real cluster installation or independent security acceptance**; exact-head GitHub Go/race verification and a separate authorized reviewer are required before merge.
+This uses the Go already selected on `PATH`. `TestKindInventoryLeastPrivilege` skips unless `CCP_KIND_INVENTORY_SMOKE=1`, so the command does not create a cluster. Source-level tests verify TLS 1.2 rejection, TLS 1.3 handshake, invalid TLS leaf, loopback-only listen, scoped Kubernetes reader behavior, login cookie, CSRF logout and revocation. **These tests do not establish a real cluster installation, physical GPU readiness, or independent security acceptance**; exact-head GitHub Go/race verification and a separate authorized reviewer are required before merge.
 
 Hosted CLI Product Smoke also launches the verified, extracted Console binary
 outside the source checkout against a disposable HTTPS Node-list fixture. A
@@ -307,6 +338,13 @@ withdrawal of old rows and details, manual refresh after atomic token
 replacement, and logout. The fixture is not a Kubernetes cluster; this check
 does not establish physical GPU readiness.
 
-Stop the Console process, revoke the disposable ServiceAccount token per cluster policy, remove temporary browser trust and test profile if configured, and securely delete the private workspace. If a TLS certificate is untrusted, fix the certificate/CA chain; never work around it by disabling verification. If observations return `UNKNOWN`, inspect source provenance and Node condition rather than assuming device availability.
+In the Console terminal, press Ctrl-C. A clean stop exits 0. If you applied the example RBAC, delete those objects while `kubectl` still points at that disposable cluster, then remove the private directory. Revoke any remaining token per cluster policy. Remove temporary browser trust and the test profile if you configured them. If the disposable cluster is already gone, skip `kubectl delete`.
+
+```bash
+kubectl delete -f "$work/reader.yaml"
+rm -rf "$work"
+```
+
+If a TLS certificate is untrusted, fix the certificate/CA chain; never work around it by disabling verification. If observations return `UNKNOWN`, inspect source provenance and Node condition rather than assuming device availability. Physical GPU availability stays **UNKNOWN**. This preview cannot allocate or release devices.
 
 Refs: [Console session security boundary](../security/CONSOLE-SESSION-V0.md), [synthetic Demo quickstart](DEMO-CONSOLE-QUICKSTART.md), [Issue #143](https://github.com/avaargsh/compute-control-panel/issues/143).
