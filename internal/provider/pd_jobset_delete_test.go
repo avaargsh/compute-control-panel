@@ -304,6 +304,25 @@ func TestPDJobSetDeleteRequiresOriginalCreatePinAndRejectsSuccessor(t *testing.T
 		}
 	})
 
+	t.Run("delete-adapter-has-no-create-authority", func(t *testing.T) {
+		plan := pdJobSetTestConfig()
+		api := &pdJobSetDeleteAPI{}
+		_, deleteAdapter, server := newPDJobSetDeleteAdapter(t, api, NewMemoryKueueJobBindingStore(), plan)
+		defer server.Close()
+		create := pdJobSetTestRequest(plan)
+		if _, err := deleteAdapter.Apply(context.Background(), create); !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("cleanup adapter unexpectedly accepted CREATE: %v", err)
+		}
+		if _, err := deleteAdapter.Inspect(context.Background(), create); !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("cleanup adapter unexpectedly inspected CREATE: %v", err)
+		}
+		api.mu.Lock()
+		defer api.mu.Unlock()
+		if api.obj != nil {
+			t.Fatal("cleanup adapter created a JobSet")
+		}
+	})
+
 	t.Run("staging-adapter-has-no-delete-authority", func(t *testing.T) {
 		plan := pdJobSetTestConfig()
 		api := &pdJobSetDeleteAPI{}

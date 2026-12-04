@@ -261,7 +261,7 @@ func (a *PDJobSetAdapter) Apply(ctx context.Context, req Request) (Acknowledgeme
 		}
 		return a.applyDelete(ctx, req)
 	}
-	if !validPDJobSetCreateRequest(req, a.plan) {
+	if a.deleteEnabled || !validPDJobSetCreateRequest(req, a.plan) {
 		return Acknowledgement{}, ErrInvalidRequest
 	}
 	pin, pinned, err := a.wire.lookupPin(req)
@@ -336,7 +336,7 @@ func (a *PDJobSetAdapter) Inspect(ctx context.Context, req Request) (operation.O
 		}
 		return a.inspectDelete(ctx, req)
 	}
-	if !validPDJobSetCreateRequest(req, a.plan) {
+	if a.deleteEnabled || !validPDJobSetCreateRequest(req, a.plan) {
 		return operation.Observation{}, ErrInvalidRequest
 	}
 	pin, pinned, err := a.wire.lookupPin(req)
