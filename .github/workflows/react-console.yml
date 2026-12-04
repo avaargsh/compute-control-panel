@@ -23,6 +23,8 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0 immutable commit
         with:
           node-version: '22'
+      - name: Verify exact integration commit
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - name: Install exact locked dependencies
         run: npm ci --no-audit --no-fund
       - name: Run frontend contract tests
@@ -31,5 +33,11 @@ jobs:
         run: npm run typecheck
       - name: Build Demo and Live entry points
         run: npm run build
+      - name: Exercise built assets in real Chromium against disposable HTTPS fixture
+        run: |
+          set -euo pipefail
+          chrome="$(command -v google-chrome || command -v chromium)"
+          "$chrome" --version
+          timeout 75s node tests/browser-smoke.mjs "$chrome"
       - name: Verify dependency lock did not change
         run: git diff --exit-code -- package-lock.json
