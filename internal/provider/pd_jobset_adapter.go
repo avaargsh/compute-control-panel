@@ -163,9 +163,10 @@ func (a *PDJobSetAdapter) expected(req Request) pdJobSetObject {
 // executed inert staging JobSet; live PD teardown requires DRA/driver evidence.
 // Production requires a restricted durable store and trusted Intent loader.
 type PDJobSetAdapter struct {
-	wire       *KueueJobAdapter
-	localQueue string
-	plan       PDJobSetPlan
+	wire          *KueueJobAdapter
+	localQueue    string
+	plan          PDJobSetPlan
+	deleteEnabled bool
 }
 
 // NewPDJobSetAdapterWithBindings is an explicit integration/test constructor.

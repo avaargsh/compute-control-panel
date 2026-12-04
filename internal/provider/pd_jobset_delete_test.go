@@ -304,6 +304,25 @@ func TestPDJobSetDeleteRequiresOriginalCreatePinAndRejectsSuccessor(t *testing.T
 		}
 	})
 
+	t.Run("staging-adapter-has-no-delete-authority", func(t *testing.T) {
+		plan := pdJobSetTestConfig()
+		api := &pdJobSetDeleteAPI{}
+		bindings := NewMemoryKueueJobBindingStore()
+		createAdapter, _, server := newPDJobSetDeleteAdapter(t, api, bindings, plan)
+		defer server.Close()
+		create := createPDJobSetForDeleteTest(t, createAdapter, plan)
+		remove := pdJobSetDeleteTestRequest(plan, create, "real-uid")
+		if _, err := createAdapter.Apply(context.Background(), remove); !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("staging adapter unexpectedly accepted DELETE: %v", err)
+		}
+		if _, err := createAdapter.Inspect(context.Background(), remove); !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("staging adapter unexpectedly inspected DELETE: %v", err)
+		}
+		if calls, _, _, _ := api.snapshot(); calls != 0 {
+			t.Fatalf("staging adapter issued DELETE: %d", calls)
+		}
+	})
+
 	t.Run("same-name-successor", func(t *testing.T) {
 		plan := pdJobSetTestConfig()
 		api := &pdJobSetDeleteAPI{}
