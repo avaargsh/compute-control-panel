@@ -91,8 +91,9 @@ type pdJobSetSpec struct {
 }
 
 type pdJobSetReplicatedJobStatus struct {
-	Name   string `json:"name"`
-	Active *int32 `json:"active"`
+	Name      string `json:"name"`
+	Active    *int32 `json:"active"`
+	Suspended *int32 `json:"suspended"`
 }
 
 type pdJobSetStatus struct {
