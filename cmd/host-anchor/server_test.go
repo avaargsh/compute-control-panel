@@ -10,7 +10,6 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
-	"errors"
 	"math/big"
 	"net"
 	"net/http"
@@ -24,16 +23,22 @@ import (
 	"github.com/avaargsh/compute-control-panel/internal/httpapi"
 )
 
-type blockingAnchorReader struct {
+type blockingAnchorAuthority struct {
 	started chan struct{}
 	once    sync.Once
 }
 
-func (a *blockingAnchorReader) Load(ctx context.Context) (hostidentity.HostRevocationCheckpoint, error) {
+func (a *blockingAnchorAuthority) Load(ctx context.Context) (hostidentity.HostRevocationCheckpoint, error) {
 	a.once.Do(func() { close(a.started) })
 	<-ctx.Done()
 	return hostidentity.HostRevocationCheckpoint{}, ctx.Err()
 }
+
+func (a *blockingAnchorAuthority) CompareAndSwap(context.Context, hostidentity.HostRevocationCheckpointAnchor, hostidentity.HostRevocationCheckpoint) (bool, error) {
+	return false, hostidentity.ErrHostRevocationCheckpointAuthority
+}
+
+var _ hostidentity.HostRevocationCheckpointAuthority = (*blockingAnchorAuthority)(nil)
 
 func TestServeAuthorityListenersLifecycle(t *testing.T) {
 	_, _, hostCAPEM, _ := newAnchorProcessTestCA(t, "host issuer")
@@ -59,7 +64,7 @@ func TestServeAuthorityListenersLifecycle(t *testing.T) {
 	}
 
 	const scope = "standalone-authority-lifecycle-test"
-	reader := &blockingAnchorReader{started: make(chan struct{})}
+	authority := &blockingAnchorAuthority{started: make(chan struct{})}
 	service, err := httpapi.NewHostRevocationAnchorService(
 		httpapi.HostRevocationAnchorServiceConfig{
 			HostIssuerCAPEM:     hostCAPEM,
@@ -76,8 +81,8 @@ func TestServeAuthorityListenersLifecycle(t *testing.T) {
 			},
 		},
 		httpapi.HostRevocationAnchorServiceDependencies{
-			CheckpointReader: reader,
-			Now:              time.Now,
+			CheckpointAuthority: authority,
+			Now:                 time.Now,
 		},
 	)
 	if err != nil {
