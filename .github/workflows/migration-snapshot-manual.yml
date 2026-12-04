@@ -1,5 +1,11 @@
 name: Migration snapshot review (manual advisory)
 on:
+  pull_request:
+    paths:
+      - '.github/workflows/migration-snapshot-manual.yml'
+      - '.github/scripts/check_migration_compat.py'
+      - '.github/scripts/review_migration_snapshot.py'
+      - '.github/scripts/test_review_migration_snapshot.py'
   workflow_dispatch:
     inputs:
       pr_number:
@@ -12,10 +18,12 @@ on:
         type: string
 permissions:
   contents: read
-  pull-requests: read
 jobs:
   readonly-snapshot:
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      pull-requests: read
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     steps:
@@ -33,3 +41,19 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           python3 .github/scripts/review_migration_snapshot.py | tee -a "$GITHUB_STEP_SUMMARY"
+  read-only-unit-tests:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the PR merge candidate with no persisted credentials
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Verify snapshot review failure modes without GitHub credentials
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 .github/scripts/test_review_migration_snapshot.py -v
