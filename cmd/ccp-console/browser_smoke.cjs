@@ -575,8 +575,13 @@ async function main() {
       await evaluate(byID("gpu-comparison-LOWER") + ".click()");
       assert.equal(await evaluate(byID("record-comparison") + ".value"), "LOWER");
       assert.equal(await evaluate("document.activeElement.id"), "record-comparison");
-      await openReport("43", "1");
-      assert.equal((await evidence("#view .gpu-detail"))[0]["上报数量核对"], "Allocatable 比 Capacity 少 1（上报单位）");
+      await openReport("43", "0");
+      const zeroDetail = (await evidence("#view .gpu-detail"))[0];
+      assert.equal(zeroDetail["上报数量核对"], "Allocatable 比 Capacity 少 2（上报单位）");
+      assert.equal(zeroDetail["物理设备状态"], "未验证");
+      assert.equal(zeroDetail["源诊断码"], "NODE_ALLOCATABLE_NOT_FREE_CAPACITY");
+      assert.equal(await evaluate('document.querySelector(".gpu-detail .reported-zero-note")?.innerText'), "明确上报零值");
+      console.log("installed_live_reported_zero=PASS detail=verified not_free_capacity=verified");
       assert.equal(await evaluate(`(() => {
         const action = ${byID("gpu-detail-reference-action")};
         action.focus();
