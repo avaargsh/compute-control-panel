@@ -100,6 +100,7 @@ func TestReadmeInstallSectionsNameRealCommands(t *testing.T) {
 		"SELECT count(*) FROM schema_migrations;",
 		"INFO migrations complete applied=[]",
 		`--auth=scram-sha-256 --username=postgres`,
+		`export PATH="/usr/lib/postgresql/16/bin:$PATH"`,
 		`-h 127.0.0.1 -p 54329`,
 		`pg_ctl -D "${ccp_db:?missing temporary cluster path}/data" -m fast -w stop`,
 	} {

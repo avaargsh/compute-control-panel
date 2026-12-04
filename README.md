@@ -102,9 +102,12 @@ The installed `migrate` binary requires **PostgreSQL 16 or newer** and rejects o
 
 For a first run on a **fresh, disposable PostgreSQL instance**, provision the six restricted roles separately as a database administrator. PostgreSQL roles are cluster-wide; do not run these statements against a shared instance. These examples set no passwords or memberships and do not configure runtime service authentication. For an existing instance, ask its DBA to check any existing roles against the migration requirements rather than recreating or changing them.
 
-Use a PostgreSQL 16 or newer installation that provides `initdb`, `pg_ctl`, and `psql` on `PATH`, plus OpenSSL. Run this as a normal OS user in a fresh Bash shell. It creates a private, disposable database and listens only on loopback. Do not reuse a shared server. Stop if any startup command fails or if port 54329 is occupied.
+Use a PostgreSQL 16 or newer installation that provides `psql` and OpenSSL on `PATH`. Run this as a normal OS user in a fresh Bash shell. It creates a private, disposable database and listens only on loopback. Do not reuse a shared server. Stop if any startup command fails or if port 54329 is occupied.
+
+On Ubuntu 24.04, `postgresql-16` puts `psql` on `PATH` and leaves `initdb` and `pg_ctl` in `/usr/lib/postgresql/16/bin`. Without that directory, the next block exits 127 and prints `initdb: command not found`. The `PATH` assignment below selects those binaries. `pg_ctl` then prints `server started`.
 
 ```bash
+export PATH="/usr/lib/postgresql/16/bin:$PATH"
 ccp_db="$(mktemp -d)"
 export PGPASSWORD="$(openssl rand -hex 24)"
 test -n "$PGPASSWORD"
