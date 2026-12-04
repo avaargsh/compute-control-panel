@@ -27,6 +27,8 @@ jobs:
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - name: Install exact locked dependencies
         run: npm ci --no-audit --no-fund
+      - name: Block high and critical dependency advisories
+        run: npm audit --audit-level=high
       - name: Run frontend contract tests
         run: npm test
       - name: Type-check React Console
