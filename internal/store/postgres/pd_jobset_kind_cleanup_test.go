@@ -1,7 +1,6 @@
 package postgres
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -37,7 +36,7 @@ func TestPDPostgresKubeJobSetCleanup(t *testing.T) {
 		"DATABASE_URL", "CCP_PD_KIND_BINDING_DSN", "CCP_PD_KIND_API_URL",
 		"CCP_PD_KIND_CA_PATH", "CCP_PD_KIND_CLEANUP_TOKEN_PATH",
 		"CCP_PD_KIND_RECEIPT_PATH", "CCP_PD_KIND_CLEANUP_RECEIPT_PATH",
-		"CCP_PD_KIND_JOBSET_NAME", "CCP_PD_KIND_STAGE_BINARY",
+		"CCP_PD_KIND_JOBSET_NAME", "CCP_PD_KIND_CLEANUP_BINARY",
 	} {
 		if os.Getenv(key) == "" {
 			t.Fatalf("missing cleanup fixture field %s", key)
@@ -162,50 +161,27 @@ func TestPDPostgresKubeJobSetCleanup(t *testing.T) {
 			WHERE event_id=$1`, eventID); err != nil {
 			t.Fatal(err)
 		}
-		marker := filepath.Join(t.TempDir(), "deleted")
-		input, err := json.Marshal(map[string]any{"Owner": owner, "IntentID": plan.IntentID,
-			"Worker": worker, "ProviderID": plan.ProviderID, "PoolID": poolID, "Marker": marker, "Mode": "dispatch"})
-		if err != nil {
+		// Use the installed command, not a test binary or fixture stdin.
+		// Negative bootstrap must exit without offering the accepted operation.
+		badOwner := owner
+		badOwner.ResourceID += "-unmapped"
+		rejected := startCleanupCommand(t, ctx, badOwner, worker, plan.ProviderID, poolID, journalDSN)
+		if err := rejected.wait(); err == nil || !rejected.hasLog("pd_cleanup_worker_failed", "", "") ||
+			rejected.hasLog("pd_cleanup_worker_started", "", "") ||
+			!rejected.hasFailureReason("restricted cleanup journal startup failed") {
+			t.Fatal("installed cleanup accepted a mismatched database scope")
+		}
+		if pending, err := repo.GetOperation(ctx, owner.TenantID, req.OperationID); err != nil || pending.Status != operation.Pending {
+			t.Fatalf("failed bootstrap changed cleanup operation: %+v %v", pending, err)
+		}
+		cmd := startCleanupCommand(t, ctx, owner, worker, plan.ProviderID, poolID, journalDSN)
+		cmd.awaitLog(t, ctx, "pd_cleanup_event", eventID, string(operation.InFlight))
+		if err := cmd.command.Process.Kill(); err != nil {
 			t.Fatal(err)
 		}
-		cmd := exec.CommandContext(ctx, os.Getenv("CCP_PD_KIND_STAGE_BINARY"), "-test.run=^TestDisposablePDCleanupProcess$", "-test.v")
-		cmd.Env = restrictedCleanupChildEnv(journalDSN)
-		cmd.Stdin = bytes.NewReader(input)
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		finished := make(chan error, 1)
-		go func() { finished <- cmd.Wait() }()
-		waited := false
-		defer func() {
-			if !waited {
-				_ = cmd.Process.Kill()
-				<-finished
-			}
-		}()
-		for {
-			if raw, err := os.ReadFile(marker); err == nil && string(raw) == "deleted\n" {
-				break
-			}
-			select {
-			case err := <-finished:
-				waited = true
-				t.Fatalf("cleanup child exited before ACK marker: %v", err)
-			case <-ctx.Done():
-				t.Fatal("cleanup ACK marker timeout")
-			case <-time.After(50 * time.Millisecond):
-			}
-		}
-		if err := cmd.Process.Kill(); err != nil {
-			t.Fatal(err)
-		}
-		err = <-finished
-		waited = true
 		var exited *exec.ExitError
-		if !errors.As(err, &exited) {
-			t.Fatalf("expected killed cleanup child: %v", err)
+		if err := cmd.wait(); !errors.As(err, &exited) {
+			t.Fatalf("expected killed cleanup command: %v", err)
 		}
 		status, ok := exited.Sys().(syscall.WaitStatus)
 		if !ok || !status.Signaled() || status.Signal() != syscall.SIGKILL {
@@ -246,23 +222,15 @@ func TestPDPostgresKubeJobSetCleanup(t *testing.T) {
 		}
 		// The restart is a fresh OS process, with a fresh restricted
 		// adapter and no manually expired lease or fabricated observation.
-		recoveryMarker := filepath.Join(t.TempDir(), "reconciled")
-		input, err = json.Marshal(map[string]any{"Owner": owner, "IntentID": plan.IntentID,
-			"Worker": "pd-cleanup-inspector", "ProviderID": plan.ProviderID, "PoolID": poolID,
-			"Marker": recoveryMarker, "Mode": "recover"})
-		if err != nil {
+		restart := startCleanupCommand(t, ctx, owner, "pd-cleanup-inspector", plan.ProviderID, poolID, journalDSN)
+		restart.awaitLog(t, ctx, "pd_cleanup_event", eventID, string(operation.Succeeded))
+		if err := restart.command.Process.Signal(syscall.SIGTERM); err != nil {
 			t.Fatal(err)
 		}
-		restart := exec.CommandContext(ctx, os.Getenv("CCP_PD_KIND_STAGE_BINARY"), "-test.run=^TestDisposablePDCleanupProcess$", "-test.v")
-		restart.Env = restrictedCleanupChildEnv(journalDSN)
-		restart.Stdin = bytes.NewReader(input)
-		restart.Stdout, restart.Stderr = os.Stdout, os.Stderr
-		if err := restart.Run(); err != nil {
-			t.Fatalf("cleanup restart failed: %v", err)
+		if err := restart.wait(); err != nil || !restart.hasLog("pd_cleanup_worker_stopped", "", "") {
+			t.Fatalf("installed cleanup worker did not shut down cleanly: %v", err)
 		}
-		if raw, err := os.ReadFile(recoveryMarker); err != nil || string(raw) != "reconciled\n" {
-			t.Fatalf("missing recovery marker: %v", err)
-		}
+		t.Log("pd_cleanup_installed_worker=PASS config_file=true file_credentials=true scope_rejected=true sigkill=true sigterm=true")
 		cleanup, err = repo.GetOperation(ctx, owner.TenantID, req.OperationID)
 		if err != nil || cleanup.Status != operation.Succeeded || cleanup.FenceToken < started.FenceToken+2 {
 			t.Fatalf("cleanup failed independent reconciliation: %+v %v", cleanup, err)
@@ -321,7 +289,7 @@ func TestPDPostgresKubeJobSetCleanup(t *testing.T) {
 		"mode": mode, "uid": pinnedUID, "result": result.Result,
 		"reason": result.ReasonCode, "durable_tombstone": acknowledged,
 		"allocation_phase": allocationPhase, "physical_gpu_verified": false,
-		"cleanup_operation_status": cleanup.Status, "canonical_cleanup": true, "cleanup_sigkill": mode == "delete", "worker_sweep": mode == "delete", "historical_recovery": mode == "delete", "restricted_journal": mode == "delete",
+		"cleanup_operation_status": cleanup.Status, "canonical_cleanup": true, "cleanup_sigkill": mode == "delete", "worker_sweep": mode == "delete", "historical_recovery": mode == "delete", "restricted_journal": mode == "delete", "installed_worker": mode == "delete", "graceful_shutdown": mode == "delete",
 		"released": false, "driver_unprepared": false, "cost_final": false,
 	})
 	if err != nil {
@@ -333,16 +301,120 @@ func TestPDPostgresKubeJobSetCleanup(t *testing.T) {
 	t.Logf("PD inert cleanup %s: %s; original UID=%s Allocation=%s", mode, result.Result, pinnedUID, allocationPhase)
 }
 
-// Never pass the fixture administrator connection to the cleanup worker.
-func restrictedCleanupChildEnv(journalDSN string) []string {
-	env := make([]string, 0, len(os.Environ())+2)
-	for _, entry := range os.Environ() {
-		key, _, _ := strings.Cut(entry, "=")
-		switch key {
-		case "DATABASE_URL", "CCP_PD_KIND_ADMIN_DSN", "CCP_PD_KIND_CLEANUP_CHILD", "CCP_PD_KIND_CLEANUP_JOURNAL_DSN":
-			continue
+// The real executable receives only a trusted configuration path and mounted
+// credential files. No parent environment, fixture admin DSN, or stdin.
+type cleanupCommand struct {
+	command *exec.Cmd
+	logPath string
+	done    chan error
+	waited  bool
+}
+
+func startCleanupCommand(t *testing.T, ctx context.Context, owner PDIntentOwner, worker, providerID, poolID, journalDSN string) *cleanupCommand {
+	t.Helper()
+	dir := t.TempDir()
+	write := func(name string, data []byte) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal("cannot write private worker fixture")
 		}
-		env = append(env, entry)
+		return path
 	}
-	return append(env, "CCP_PD_KIND_CLEANUP_CHILD=1", "CCP_PD_KIND_CLEANUP_JOURNAL_DSN="+journalDSN)
+	ns := os.Getenv("CCP_PD_KIND_NAMESPACE")
+	raw, err := json.Marshal(map[string]string{
+		"tenant_id": owner.TenantID, "project_id": owner.ProjectID,
+		"owner_service": owner.Service, "owner_resource_type": owner.ResourceType, "owner_resource_id": owner.ResourceID,
+		"worker_id": worker, "provider_id": providerID, "pool_id": poolID,
+		"namespace": ns, "jobset_name": os.Getenv("CCP_PD_KIND_JOBSET_NAME"), "local_queue": ns,
+		"resource_claim_template_name": "pd-gpu", "api_url": os.Getenv("CCP_PD_KIND_API_URL"),
+		"ca_file": os.Getenv("CCP_PD_KIND_CA_PATH"), "token_file": os.Getenv("CCP_PD_KIND_CLEANUP_TOKEN_PATH"),
+		"journal_dsn_file": write("journal.dsn", []byte(journalDSN)),
+		"binding_dsn_file": write("binding.dsn", []byte(os.Getenv("CCP_PD_KIND_BINDING_DSN"))),
+		"lease_ttl":        "10s", "sweep_interval": "200ms",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := write("worker.json", raw)
+	logPath := filepath.Join(dir, "worker.log")
+	output, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(ctx, os.Getenv("CCP_PD_KIND_CLEANUP_BINARY"), "--config", path)
+	cmd.Env = []string{}
+	cmd.Stdout, cmd.Stderr = output, output
+	err = cmd.Start()
+	_ = output.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &cleanupCommand{command: cmd, logPath: logPath, done: make(chan error, 1)}
+	go func() { p.done <- cmd.Wait() }()
+	t.Cleanup(func() {
+		if !p.waited {
+			_ = cmd.Process.Kill()
+			_ = p.wait()
+		}
+	})
+	return p
+}
+
+func (p *cleanupCommand) wait() error {
+	p.waited = true
+	return <-p.done
+}
+
+func (p *cleanupCommand) hasLog(message, eventID, status string) bool {
+	raw, err := os.ReadFile(p.logPath)
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		var record struct {
+			Message string `json:"msg"`
+			EventID string `json:"event_id"`
+			Status  string `json:"status"`
+		}
+		if json.Unmarshal([]byte(line), &record) == nil && record.Message == message &&
+			record.EventID == eventID && record.Status == status {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *cleanupCommand) hasFailureReason(reason string) bool {
+	raw, err := os.ReadFile(p.logPath)
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		var record struct {
+			Message string `json:"msg"`
+			Reason  string `json:"reason"`
+		}
+		if json.Unmarshal([]byte(line), &record) == nil && record.Message == "pd_cleanup_worker_failed" && record.Reason == reason {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *cleanupCommand) awaitLog(t *testing.T, ctx context.Context, message, eventID, status string) {
+	t.Helper()
+	for {
+		if p.hasLog(message, eventID, status) {
+			return
+		}
+		select {
+		case err := <-p.done:
+			p.waited = true
+			t.Fatalf("installed worker exited before %s/%s: %v", message, status, err)
+		case <-ctx.Done():
+			t.Fatalf("installed worker did not report %s/%s: %v", message, status, ctx.Err())
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
 }

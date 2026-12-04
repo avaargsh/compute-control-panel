@@ -40,6 +40,7 @@ on:
       - 'scripts/podresources_identity_kind_smoke.sh'
       - 'internal/store/postgres/pd_*.go'
       - 'cmd/pd-jobset-provider-smoke/**'
+      - 'cmd/ccp-pd-cleanup/**'
   workflow_dispatch:
 
 concurrency:

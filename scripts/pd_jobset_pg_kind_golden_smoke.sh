@@ -25,6 +25,7 @@ trap 'rm -rf "$tmp"' EXIT
 [[ -s "$tmp/token" && -s "$CCP_PD_KIND_CA_PATH" ]] || exit 1
 receipt="$tmp/receipt.json"
 go test -c -o "$tmp/pd-stage-process.test" ./internal/pdstaging
+go build -trimpath -o "$tmp/ccp-pd-cleanup" ./cmd/ccp-pd-cleanup
 
 # The test reuses a signed synthetic PD fixture, canonical PG
 # Promotion/Operation journal, actual K8s API with only staging permissions,
@@ -167,7 +168,7 @@ run_cleanup() {
   CCP_PD_KIND_API_URL="$CCP_PD_KIND_API_URL" \
   CCP_PD_KIND_CA_PATH="$CCP_PD_KIND_CA_PATH" \
   CCP_PD_KIND_CLEANUP_TOKEN_PATH="$tmp/cleanup-token" \
-  CCP_PD_KIND_STAGE_BINARY="$tmp/pd-stage-process.test" \
+  CCP_PD_KIND_CLEANUP_BINARY="$tmp/ccp-pd-cleanup" \
   CCP_PD_KIND_NAMESPACE="$ns" \
   CCP_PD_KIND_RECEIPT_PATH="$receipt" \
   CCP_PD_KIND_JOBSET_NAME="$jsname" \
@@ -181,6 +182,7 @@ run_cleanup() {
     .cleanup_operation_status=="SUCCEEDED" and .canonical_cleanup==true and
     .cleanup_sigkill==($mode=="delete") and .worker_sweep==($mode=="delete") and
     .historical_recovery==($mode=="delete") and .restricted_journal==($mode=="delete") and
+    .installed_worker==($mode=="delete") and .graceful_shutdown==($mode=="delete") and
     .allocation_phase=="PENDING" and .physical_gpu_verified==false and
     .released==false and .driver_unprepared==false and .cost_final==false and
     (if $mode=="delete" then .result=="TARGET_ABSENT"
@@ -214,7 +216,7 @@ successor_uid="$(kubectl -n "$ns" get "$resource/$jsname" -o jsonpath='{.metadat
 run_cleanup replay
 kubectl -n "$ns" get "$resource/$jsname" -o json |
   jq -e --arg uid "$successor_uid" '.metadata.uid==$uid and .metadata.deletionTimestamp==null and .spec.suspend==true' >/dev/null || exit 1
-echo "pd_pg_kube_inert_cleanup=PASS named_rbac=true cross_process_pin=true canonical_cleanup=true actual_cleanup_sigkill=true worker_sweep=true historical_recovery=true restricted_journal=true foreground_gc=true successor_preserved=true allocation_released=false physical_gpu_verified=false"
+echo "pd_pg_kube_inert_cleanup=PASS named_rbac=true cross_process_pin=true canonical_cleanup=true actual_cleanup_sigkill=true worker_sweep=true historical_recovery=true restricted_journal=true installed_worker=true graceful_shutdown=true foreground_gc=true successor_preserved=true allocation_released=false physical_gpu_verified=false"
 
 # Independently require all four fault receipts; ordinary Go tests skip this
 # opt-in suite, so a missing receipt cannot be accepted as success.
