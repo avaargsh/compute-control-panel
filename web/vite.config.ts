@@ -6,16 +6,16 @@ import { defineConfig } from "vitest/config";
 import { validateLocalAPITarget } from "./src/proxyTarget";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
-const consoleMode = process.env.CCP_CONSOLE_MODE ?? "demo";
+const configuredMode = process.env.CCP_CONSOLE_MODE ?? "demo";
+if (configuredMode !== "demo" && configuredMode !== "live") {
+  throw new Error("CCP_CONSOLE_MODE must be demo or live");
+}
+const consoleMode = configuredMode;
 const target = validateLocalAPITarget(
   consoleMode,
   process.env.CCP_API_TARGET ??
     (consoleMode === "live" ? "https://127.0.0.1:8443" : "http://127.0.0.1:8081"),
 );
-
-if (consoleMode !== "demo" && consoleMode !== "live") {
-  throw new Error("CCP_CONSOLE_MODE must be demo or live");
-}
 
 const tlsCert = process.env.CCP_DEV_TLS_CERT;
 const tlsKey = process.env.CCP_DEV_TLS_KEY;

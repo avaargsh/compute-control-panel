@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 import { validateLocalAPITarget } from "./proxyTarget";
 
 describe("Vite development API proxy boundary", () => {
+  it("rejects an unsupported runtime mode", () => {
+    expect(() => validateLocalAPITarget("staging" as "demo" | "live", "https://127.0.0.1:8443")).toThrow(/CCP_CONSOLE_MODE/);
+  });
+
   it("accepts only the loopback Live HTTPS origin", () => {
     expect(validateLocalAPITarget("live", "https://127.0.0.1:8443")).toBe("https://127.0.0.1:8443");
   });

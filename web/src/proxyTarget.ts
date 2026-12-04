@@ -1,6 +1,10 @@
 export type ConsoleMode = "demo" | "live";
 
 export function validateLocalAPITarget(mode: ConsoleMode, value: string): string {
+  if (mode !== "demo" && mode !== "live") {
+    throw new Error("CCP_CONSOLE_MODE must be demo or live");
+  }
+
   let target: URL;
   try {
     target = new URL(value);
