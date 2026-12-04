@@ -1,0 +1,106 @@
+name: Midscene Demo boundary checks
+on:
+  pull_request:
+    paths:
+      - 'tests/midscene/**'
+      - '.github/workflows/midscene-demo.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  boundary:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # pinned v6
+        with:
+          persist-credentials: false
+      - name: Check JavaScript and run boundary unit tests without npm
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node --version
+          node --check tests/midscene/midscene.config.mjs
+          node --test tests/midscene/demo-boundary.test.mjs
+      - name: State actual coverage
+        run: |
+          echo 'External vision-model execution: NOT RUN (static and request boundary checks only)' >> "$GITHUB_STEP_SUMMARY"
+
+  dependency-and-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: tests/midscene
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # pinned v6
+        with:
+          persist-credentials: false
+      - name: Verify committed lockfile
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node --version
+          npm --version
+          test -f package-lock.json
+          sha256sum -c package-lock.sha256
+      - name: Archive exact committed lockfile
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # pinned v6
+        with:
+          name: midscene-lock-verified-${{ github.sha }}
+          path: tests/midscene/package-lock.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Install from committed lock without package scripts
+        run: npm ci --ignore-scripts --no-audit --no-fund --engine-strict
+      - name: Validate actual SDK configuration and custom node registration
+        run: |
+          set -eu
+          npm run nodes
+          grep -F 'ccp.verifyPage' midscene-node-spec.ccp-demo.md
+      - name: Exercise Midscene screenshot assertions against local OCR only
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng
+          sh loopback/run-local.sh | tee "$RUNNER_TEMP/ccp-midscene-loopback.jsonl"
+          echo 'Local Midscene screenshot assertions: 2 accepted, 4 rejected. External vision model: NOT RUN.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Archive synthetic loopback receipts
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # pinned v6
+        with:
+          name: midscene-loopback-ocr-${{ github.sha }}
+          path: ${{ runner.temp }}/ccp-midscene-loopback.jsonl
+          if-no-files-found: error
+          retention-days: 7
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # pinned v6
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Build and exercise real loopback-only CCP Demo in Chromium
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          chrome="$(command -v google-chrome || command -v chromium)"
+          "$chrome" --version
+          go build -o "$RUNNER_TEMP/ccp-midscene-demo" ../../cmd/ccp-demo
+          "$RUNNER_TEMP/ccp-midscene-demo" -addr 127.0.0.1:8081 > "$RUNNER_TEMP/ccp-midscene-demo.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 50); do
+            kill -0 "$pid"
+            if curl --silent --fail --max-time 1 http://127.0.0.1:8081/api/v1/observations >/dev/null; then break; fi
+            sleep 0.2
+          done
+          CCP_TEST_CHROME="$chrome" node browser-acceptance.mjs
+      - name: Archive synthetic browser evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # pinned v6
+        with:
+          name: midscene-deterministic-browser-${{ github.sha }}
+          path: tests/midscene/browser-evidence/
+          if-no-files-found: ignore
+          retention-days: 7

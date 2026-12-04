@@ -1418,7 +1418,9 @@ if kubectl -n "$ns" get job "$admission_job_name" >/dev/null 2>&1; then
 fi
 
 # Observe controller GC of the exact generated Claim after the pinned Job
-# DELETE. Its absence leaves the existing unallocation contract unproven.
+# DELETE. A stable composite API snapshot can be complete even when the
+# Claim UID is absent. Absence still cannot prove Claim unallocation,
+# provider/driver release, physical GPU readiness or cost finality.
 generated_claim_absent() {
   local body
   body="$(kubectl --request-timeout=10s -n "$ns" get resourceclaim "$CCP_KUEUE_DRA_CLAIM" --ignore-not-found -o json)" || return 1
@@ -1441,7 +1443,7 @@ single_workload_release_report() {
     .provider_target_absent == true and .pod_absent == true and .quota_cleared == true and
     .claim_unallocated == null and .claim_uid_absent == true and
     (.resource_versions.resourceclaim_list | type == "string" and length > 0) and
-    .api_snapshot_complete == false and
+    .api_snapshot_complete == true and (.evidence_errors == {}) and
     .provider_absence_verified == null and .driver_unprepare_verified == null and
     .physical_gpu_verified == false and .allocation_ready == false and .allocation_released == false and .cost_final == false
   ' "$dir/m2-single-workload-release.json" >/dev/null
