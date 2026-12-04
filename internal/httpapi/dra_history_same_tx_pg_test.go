@@ -11,6 +11,7 @@ import (
 
 	"github.com/avaargsh/compute-control-panel/internal/provider"
 	"github.com/avaargsh/compute-control-panel/internal/store/postgres"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
@@ -25,7 +26,7 @@ func TestDRAHistorySameTxPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	for _, name := range []string{"holds_both_locks", "collector_revoked_first", "provider_revoked_first", "repeatable_read", "serializable", "reader_denied"} {
+	for _, name := range []string{"holds_both_locks", "collector_revoked_first", "provider_revoked_first", "repeatable_read", "serializable", "reader_denied", "lock_only_role", "stored_pair"} {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
@@ -42,6 +43,8 @@ func TestDRAHistorySameTxPostgres(t *testing.T) {
 			var queue provider.KueueQueueBindingEvidence
 			queue.LocalQueue.UID = "local-a"
 			var ops postgres.HistoricalReleaseOperations
+			pin.DeleteOperationID = "delete-" + suffix
+			ops.Delete.ID = pin.DeleteOperationID
 			ops.Delete.Version = 4
 			ops.Absence.Observation.ObservedAt = now.Add(-time.Second).UTC()
 			digests, err := draHistoryContentDigests(scope, pin, queue, ops)
@@ -111,6 +114,128 @@ func TestDRAHistorySameTxPostgres(t *testing.T) {
 					}
 				} else if err := verify(tx); !errors.Is(err, provider.ErrDRAReceiptSourceUntrusted) {
 					t.Fatalf("fixed-snapshot transaction accepted: %v", err)
+				}
+				return
+			}
+			if name == "stored_pair" {
+				tx := begin(sql.LevelReadCommitted)
+				defer tx.Rollback()
+				check := func() error {
+					return verifyStoredDRAHistoryRecordsSameTx(ctx, tx, scope, identities, pin, queue, ops)
+				}
+				if err := check(); !errors.Is(err, provider.ErrDRAReceiptSourceUntrusted) {
+					t.Fatalf("missing stored pair accepted: %v", err)
+				}
+				for i, a := range attestations {
+					st := a.Statement
+					if _, err := tx.ExecContext(ctx, `INSERT INTO public.dra_history_attestations
+						(tenant_id,provider_id,cluster_id,namespace,delete_operation_id,source_role,source_id,key_id,content_digest,observed_at,signature)
+						VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+						scope.TenantID, scope.ProviderID, scope.ClusterID, scope.Namespace, pin.DeleteOperationID,
+						st.Role, st.SourceID, st.KeyID, st.ContentDigest, st.ObservedAt, a.Signature); err != nil {
+						t.Fatal(err)
+					}
+					if i == 0 {
+						if err := check(); !errors.Is(err, provider.ErrDRAReceiptSourceUntrusted) {
+							t.Fatalf("one stored signature accepted: %v", err)
+						}
+					}
+				}
+				if err := check(); err != nil {
+					t.Fatalf("exact durable pair rejected: %v", err)
+				}
+				changed := pin
+				changed.DeleteOperationID += "-other"
+				if err := verifyStoredDRAHistoryRecordsSameTx(ctx, tx, scope, identities, changed, queue, ops); !errors.Is(err, provider.ErrDRAReceiptSourceUntrusted) {
+					t.Fatalf("different DELETE accepted: %v", err)
+				}
+				changedQueue := queue
+				changedQueue.LocalQueue.UID = "successor"
+				if err := verifyStoredDRAHistoryRecordsSameTx(ctx, tx, scope, identities, pin, changedQueue, ops); !errors.Is(err, provider.ErrDRAReceiptSourceUntrusted) {
+					t.Fatalf("changed stored payload accepted: %v", err)
+				}
+				changedIDs := identities
+				changedIDs[0].KeyID = "untrusted"
+				if err := verifyStoredDRAHistoryRecordsSameTx(ctx, tx, scope, changedIDs, pin, queue, ops); !errors.Is(err, provider.ErrDRAReceiptSourceUntrusted) {
+					t.Fatalf("different policy identity accepted: %v", err)
+				}
+				return
+			}
+			if name == "lock_only_role" {
+				// Transaction-local role creation and grants are disposable
+				// test scaffolding; no production role or membership is added.
+				tx := begin(sql.LevelReadCommitted)
+				defer tx.Rollback()
+				roleName := "ccp_history_fence_" + suffix
+				role := pgx.Identifier{roleName}.Sanitize()
+				for _, query := range []string{
+					"CREATE ROLE " + role + " NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS",
+					"GRANT USAGE ON SCHEMA public TO " + role,
+					"GRANT SELECT ON public.dra_history_source_keys, public.dra_history_source_revocations TO " + role,
+					"GRANT UPDATE (key_id) ON public.dra_history_source_keys TO " + role,
+					"SET LOCAL ROLE " + role,
+				} {
+					if _, err := tx.ExecContext(ctx, query); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := verify(tx); err != nil {
+					t.Fatalf("lock-only role could not verify history: %v", err)
+				}
+				assertDenied := func(query, state string, args ...any) {
+					t.Helper()
+					if _, err := tx.ExecContext(ctx, "SAVEPOINT fence_negative"); err != nil {
+						t.Fatal(err)
+					}
+					_, err := tx.ExecContext(ctx, query, args...)
+					var pgErr *pgconn.PgError
+					if !errors.As(err, &pgErr) || pgErr.Code != state {
+						t.Fatalf("expected SQLSTATE %s: %v", state, err)
+					}
+					if _, err := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT fence_negative"); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := tx.ExecContext(ctx, "RELEASE SAVEPOINT fence_negative"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				// The column grant permits FOR UPDATE, but the immutable
+				// trigger must still reject even a no-op key rewrite.
+				assertDenied("UPDATE public.dra_history_source_keys SET key_id=key_id WHERE tenant_id=$1", "55000", scope.TenantID)
+				assertDenied("UPDATE public.dra_history_source_keys SET valid_until=valid_until WHERE tenant_id=$1", "42501", scope.TenantID)
+				assertDenied("DELETE FROM public.dra_history_source_keys WHERE tenant_id=$1", "42501", scope.TenantID)
+				assertDenied("TRUNCATE public.dra_history_source_keys CASCADE", "42501")
+				assertDenied("INSERT INTO public.dra_history_source_revocations (tenant_id,provider_id,cluster_id,namespace,source_role,source_id,key_id,reason) VALUES ($1,$2,$3,$4,$5,$6,$7,'unauthorized')", "42501", scope.TenantID, scope.ProviderID, scope.ClusterID, scope.Namespace, DRAHistoryCollector, identities[0].SourceID, identities[0].KeyID)
+				assertDenied("UPDATE public.compute_allocations SET phase='RELEASED' WHERE tenant_id=$1", "42501", scope.TenantID)
+				assertDenied("SELECT * FROM public.dra_unprepare_source_keys", "42501")
+				// Exercise actual FK contention under the restricted role,
+				// not merely successful execution of SELECT FOR UPDATE.
+				for i := range identities {
+					contender := begin(sql.LevelReadCommitted)
+					if _, err := contender.ExecContext(ctx, "SET LOCAL lock_timeout='300ms'"); err != nil {
+						_ = contender.Rollback()
+						t.Fatal(err)
+					}
+					err := revoke(contender, i)
+					_ = contender.Rollback()
+					var pgErr *pgconn.PgError
+					if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+						t.Fatalf("restricted fence failed to block revocation %d: %v", i, err)
+					}
+				}
+				if err := tx.Rollback(); err != nil {
+					t.Fatal(err)
+				}
+				var exists bool
+				if err := db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname=$1)", roleName).Scan(&exists); err != nil || exists {
+					t.Fatalf("disposable fence role persisted after rollback: exists=%t err=%v", exists, err)
+				}
+				after := begin(sql.LevelReadCommitted)
+				defer after.Rollback()
+				for i := range identities {
+					if err := revoke(after, i); err != nil {
+						t.Fatalf("revocation %d remained blocked after rollback: %v", i, err)
+					}
 				}
 				return
 			}

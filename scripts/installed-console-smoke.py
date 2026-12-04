@@ -119,7 +119,7 @@ def smoke(binary, directory, upgrade_from=None):
                 return
             rotated = authorization == "Bearer " + TOKEN_B
             version = "43" if rotated else "42"
-            count = "1" if rotated else "2"
+            count = ("0" if browser_recovery else "1") if rotated else "2"
             payload = json.dumps({
                 "metadata": {"resourceVersion": version},
                 "items": [{
@@ -551,6 +551,8 @@ def smoke(binary, directory, upgrade_from=None):
                     assert ("installed_live_gpu_detail_diagnostics=PASS return=verified keyboard=verified"
                             " static_commands=verified guide_expansion=verified no_implicit_read=verified mobile=320 physical_gpu=false"
                             ) in result.stdout.splitlines(), "missing installed GPU detail diagnostic journey"
+                    assert ("installed_live_reported_zero=PASS detail=verified not_free_capacity=verified"
+                            ) in result.stdout.splitlines(), "missing installed zero-value evidence"
                     assert ("installed_live_gpu_node_task=PASS current_owner=verified"
                             " no_implicit_read=verified mobile=verified"
                             ) in result.stdout.splitlines(), "missing installed GPU-node task evidence"

@@ -73,3 +73,22 @@ func verifyDRAHistoryRecordsSameTx(ctx context.Context, tx *sql.Tx, scope DRAHis
 	// after acquiring both locks, held until the caller ends its tx.
 	return verifyDRAHistoryRecords(ctx, tx, scope, ids, pin, queue, ops, signed)
 }
+
+// verifyStoredDRAHistoryRecordsSameTx loads both durable signatures by the
+// exact historical DELETE identity rather than accepting a caller's pair.
+// Scope and source identities must still originate from independent policy;
+// pin, queue and ops must be independently loaded by the trusted caller.
+// This is a preflight, not authorization to release or an API endpoint.
+func verifyStoredDRAHistoryRecordsSameTx(ctx context.Context, tx *sql.Tx, scope DRAHistoryScope, ids [2]DRAHistorySourceIdentity, pin provider.KueuePreDeleteDRASnapshot, queue provider.KueueQueueBindingEvidence, ops postgres.HistoricalReleaseOperations) error {
+	if ctx == nil || tx == nil || pin.DeleteOperationID == "" ||
+		pin.DeleteOperationID != ops.Delete.ID ||
+		pin.TenantID != scope.TenantID || pin.ProviderID != scope.ProviderID ||
+		pin.Namespace != scope.Namespace {
+		return provider.ErrDRAReceiptSourceUntrusted
+	}
+	signed, err := readDRAHistoryAttestations(ctx, tx, scope, pin.DeleteOperationID)
+	if err != nil {
+		return err
+	}
+	return verifyDRAHistoryRecordsSameTx(ctx, tx, scope, ids, pin, queue, ops, signed)
+}
