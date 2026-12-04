@@ -7,10 +7,13 @@ or release acceptance. Existing Chromium/CDP and API tests remain authoritative.
 1. From the repository root, run `go run ./cmd/ccp-demo -addr 127.0.0.1:8081`
    in a separate terminal in an isolated environment with no production services.
 2. In a disposable checkout, cd to `tests/midscene`. Use Node 22.12+.
-   Install mutually compatible reviewed versions of `@midscene/test`,
-   `@midscene/web`, and `playwright` using npm --save-exact; retain the generated
-   lockfile for repeat runs. Dependency resolution and lockfile are pending in
-   this draft; do not interpret it as a reproducible CI gate.
+   The direct dependencies are pinned in package.json (Midscene 1.19.0,
+   Playwright 1.58.2). The dependency-resolution job produces a candidate
+   package-lock.json artifact for review. Until a reviewed lockfile is committed,
+   this is not a fully reproducible installation. To reproduce the candidate:
+   `npm install --package-lock-only --ignore-scripts --no-audit --no-fund --engine-strict`.
+   Then run `npm ci --ignore-scripts --no-audit --no-fund --engine-strict` and
+   `npm run nodes` to check SDK registration. Do not treat registration as execution.
 3. Run `npx playwright install chromium`. Export the four MIDSCENE_MODEL_*
    environment variables required by the config, using an approved model endpoint.
    Do not put keys into the repository, logs or reports.
