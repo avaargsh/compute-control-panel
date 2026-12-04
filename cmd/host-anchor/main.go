@@ -149,7 +149,16 @@ func run(ctx context.Context, cfg config) error {
 		_ = signingListener.Close()
 		return errors.New("authority loopback health listener could not bind")
 	}
+	return serveAuthorityListeners(ctx, service, signingListener, healthListener)
+}
 
+// serveAuthorityListeners owns both listeners after admission. Cancellation
+// stops new signing requests, cancels in-flight reads and drains both servers
+// under one bounded shutdown deadline.
+func serveAuthorityListeners(ctx context.Context, service *httpapi.HostRevocationAnchorListener, signingListener, healthListener net.Listener) error {
+	if ctx == nil || ctx.Err() != nil || service == nil || signingListener == nil || healthListener == nil {
+		return errors.New("invalid independent authority listener lifecycle")
+	}
 	serviceCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	healthServer := &http.Server{
@@ -167,7 +176,6 @@ func run(ctx context.Context, cfg config) error {
 	slog.Info("independent host revocation authority started",
 		"listen_addr", signingListener.Addr().String(),
 		"health_addr", healthListener.Addr().String(),
-		"scope", cfg.scope,
 	)
 
 	var runErr error
