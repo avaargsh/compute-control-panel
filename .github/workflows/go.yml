@@ -87,6 +87,8 @@ jobs:
         run: python3 scripts/test-collect-release-licenses.py
       - name: Verify module checksums
         run: go mod verify
+      - name: Verify Go module graph is tidy
+        run: go mod tidy -diff
       - name: Provision dedicated database roles in disposable CI database
         env:
           PGPASSWORD: compute-ci
