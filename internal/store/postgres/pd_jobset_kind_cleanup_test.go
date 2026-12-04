@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -152,6 +153,7 @@ func TestPDPostgresKubeJobSetCleanup(t *testing.T) {
 		if _, err := repo.ClaimOperation(ctx, owner.TenantID, req.OperationID, 1, "generic-worker", time.Minute); !errors.Is(err, operation.ErrTransition) {
 			t.Fatalf("generic worker acquired PD cleanup: %v", err)
 		}
+		journalDSN := provisionPDCleanupKindRole(t, ctx, db, owner, poolID, accepted.Operation, plan.IntentID)
 		const worker = "pd-cleanup-kind-worker"
 		eventID := pdCleanupEventID(plan.IntentID)
 		// Publish the wake-up before dispatch: a lost broker consumer must
@@ -167,7 +169,7 @@ func TestPDPostgresKubeJobSetCleanup(t *testing.T) {
 			t.Fatal(err)
 		}
 		cmd := exec.CommandContext(ctx, os.Getenv("CCP_PD_KIND_STAGE_BINARY"), "-test.run=^TestDisposablePDCleanupProcess$", "-test.v")
-		cmd.Env = append(os.Environ(), "CCP_PD_KIND_CLEANUP_CHILD=1")
+		cmd.Env = restrictedCleanupChildEnv(journalDSN)
 		cmd.Stdin = bytes.NewReader(input)
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr
@@ -252,7 +254,7 @@ func TestPDPostgresKubeJobSetCleanup(t *testing.T) {
 			t.Fatal(err)
 		}
 		restart := exec.CommandContext(ctx, os.Getenv("CCP_PD_KIND_STAGE_BINARY"), "-test.run=^TestDisposablePDCleanupProcess$", "-test.v")
-		restart.Env = append(os.Environ(), "CCP_PD_KIND_CLEANUP_CHILD=1")
+		restart.Env = restrictedCleanupChildEnv(journalDSN)
 		restart.Stdin = bytes.NewReader(input)
 		restart.Stdout, restart.Stderr = os.Stdout, os.Stderr
 		if err := restart.Run(); err != nil {
@@ -319,7 +321,7 @@ func TestPDPostgresKubeJobSetCleanup(t *testing.T) {
 		"mode": mode, "uid": pinnedUID, "result": result.Result,
 		"reason": result.ReasonCode, "durable_tombstone": acknowledged,
 		"allocation_phase": allocationPhase, "physical_gpu_verified": false,
-		"cleanup_operation_status": cleanup.Status, "canonical_cleanup": true, "cleanup_sigkill": mode == "delete", "worker_sweep": mode == "delete", "historical_recovery": mode == "delete",
+		"cleanup_operation_status": cleanup.Status, "canonical_cleanup": true, "cleanup_sigkill": mode == "delete", "worker_sweep": mode == "delete", "historical_recovery": mode == "delete", "restricted_journal": mode == "delete",
 		"released": false, "driver_unprepared": false, "cost_final": false,
 	})
 	if err != nil {
@@ -329,4 +331,18 @@ func TestPDPostgresKubeJobSetCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("PD inert cleanup %s: %s; original UID=%s Allocation=%s", mode, result.Result, pinnedUID, allocationPhase)
+}
+
+// Never pass the fixture administrator connection to the cleanup worker.
+func restrictedCleanupChildEnv(journalDSN string) []string {
+	env := make([]string, 0, len(os.Environ())+2)
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		switch key {
+		case "DATABASE_URL", "CCP_PD_KIND_ADMIN_DSN", "CCP_PD_KIND_CLEANUP_CHILD", "CCP_PD_KIND_CLEANUP_JOURNAL_DSN":
+			continue
+		}
+		env = append(env, entry)
+	}
+	return append(env, "CCP_PD_KIND_CLEANUP_CHILD=1", "CCP_PD_KIND_CLEANUP_JOURNAL_DSN="+journalDSN)
 }

@@ -81,6 +81,9 @@ func TestDisposablePDCleanupProcess(t *testing.T) {
 		os.Getenv("CCP_PD_KIND_NAMESPACE") != "ccp-pd-paired-smoke" {
 		t.Fatal("requires explicit disposable kind fixture")
 	}
+	if os.Getenv("DATABASE_URL") != "" || os.Getenv("CCP_PD_KIND_ADMIN_DSN") != "" {
+		t.Fatal("cleanup child inherited administrator journal credentials")
+	}
 	var input struct {
 		Owner                                              postgres.PDIntentOwner
 		IntentID, Worker, ProviderID, PoolID, Marker, Mode string
@@ -88,15 +91,6 @@ func TestDisposablePDCleanupProcess(t *testing.T) {
 	decoder := json.NewDecoder(os.Stdin)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&input); err != nil {
-		t.Fatal(err)
-	}
-	db, err := sql.Open("pgx", os.Getenv("DATABASE_URL"))
-	if err != nil {
-		t.Fatal("could not open fixture database")
-	}
-	defer db.Close()
-	repo, err := postgres.NewRepository(db)
-	if err != nil {
 		t.Fatal(err)
 	}
 	ns := os.Getenv("CCP_PD_KIND_NAMESPACE")
@@ -107,7 +101,16 @@ func TestDisposablePDCleanupProcess(t *testing.T) {
 		TenantID: input.Owner.TenantID, ProjectID: input.Owner.ProjectID,
 		ProviderID: input.ProviderID, PoolID: input.PoolID,
 	}
-	worker, err := NewCleanupWorker(repo, input.Owner, cfg, input.Worker, os.Getenv("CCP_PD_KIND_JOBSET_NAME"), 10*time.Second)
+	jobSetName := os.Getenv("CCP_PD_KIND_JOBSET_NAME")
+	bootstrapCtx, cancelBootstrap := context.WithTimeout(context.Background(), 10*time.Second)
+	repo, db, err := postgres.OpenRestrictedPDCleanupRepository(bootstrapCtx, os.Getenv("CCP_PD_KIND_CLEANUP_JOURNAL_DSN"),
+		input.Owner, input.ProviderID, input.PoolID, ns+"/"+jobSetName)
+	cancelBootstrap()
+	if err != nil {
+		t.Fatal("restricted cleanup journal bootstrap failed")
+	}
+	defer db.Close()
+	worker, err := NewCleanupWorker(repo, input.Owner, cfg, input.Worker, jobSetName, 10*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}

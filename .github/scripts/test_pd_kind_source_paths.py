@@ -35,6 +35,9 @@ PD_SOURCE_PATHS = (
     "internal/pdstaging/cleanup.go",
     "internal/pdstaging/cleanup_worker.go",
     "internal/store/postgres/pd_cleanup_dispatch.go",
+    "internal/store/postgres/pd_cleanup_role.go",
+    "internal/store/postgres/pd_cleanup_kind_role_test.go",
+    "migrations/candidates/pd_cleanup_worker_role.sql",
     "internal/provider/pd_jobset_serviceaccount.go",
     "internal/store/postgres/pd_cleanup.go",
     "internal/store/postgres/pd_jobset_kind_cleanup_test.go",
@@ -130,7 +133,7 @@ class PDKueueKindSourceCoverageTests(unittest.TestCase):
             'run_cleanup delete',
             'run_cleanup replay',
             'pd_pg_kube_inert_cleanup=PASS',
-            'canonical_cleanup=true actual_cleanup_sigkill=true worker_sweep=true historical_recovery=true',
+            'canonical_cleanup=true actual_cleanup_sigkill=true worker_sweep=true historical_recovery=true restricted_journal=true',
             '.cleanup_operation_status=="SUCCEEDED"',
             '[[ -s "$result_file" ]]',
         ):
