@@ -112,9 +112,11 @@ CREATE FUNCTION public.compute_pd_cleanup_worker_scope()
 RETURNS TABLE(tenant_id text,workload_id text,intent_id text,allocation_id text,
   create_id text,cleanup_id text,intent_event text,workload_event text,create_event text,cleanup_event text,
   provider_id text,desired_generation bigint,target_id text,target_uid text)
-LANGUAGE sql STABLE SECURITY DEFINER
+LANGUAGE plpgsql STABLE SECURITY DEFINER
 ROWS 1 COST 10 SET search_path=pg_catalog,pg_temp SET jit=off
 AS $scope$
+BEGIN
+  RETURN QUERY
   SELECT i.tenant_id,i.workload_id,i.intent_id,p.allocation_id,c.compute_operation_id,d.compute_operation_id,
     i.event_id,p.workload_event_id,p.operation_event_id,e.event_id,p.provider_id,p.target_generation,
     d.target_resource_id,d.target_resource_uid
@@ -154,7 +156,8 @@ AS $scope$
     AND e.payload=pg_catalog.jsonb_build_object('intent_id',i.intent_id,'create_operation_id',c.compute_operation_id,
       'operation_id',d.compute_operation_id,'allocation_id',p.allocation_id,'workload_id',i.workload_id,
       'provider_id',p.provider_id,'desired_generation',p.target_generation,'operation_kind','DELETE',
-      'request_digest',d.provider_request_digest,'target_resource_id',d.target_resource_id,'target_resource_uid',d.target_resource_uid)
+      'request_digest',d.provider_request_digest,'target_resource_id',d.target_resource_id,'target_resource_uid',d.target_resource_uid);
+END;
 $scope$;
 REVOKE ALL ON FUNCTION public.compute_pd_cleanup_worker_scope() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.compute_pd_cleanup_worker_scope() TO ccp_pd_cleanup_worker;
@@ -165,12 +168,15 @@ GRANT SELECT (intent_id,workload_id,tenant_id,project_id,owner_service,owner_res
 GRANT SELECT (intent_id,workload_id,tenant_id,project_id,target_generation,provider_id,pool_id,
   allocation_id,operation_id,workload_event_id,operation_event_id)
   ON public.compute_pd_promotions TO ccp_pd_cleanup_worker;
+-- Each scope subquery below is uncorrelated: the planner can evaluate it
+-- once per statement as an InitPlan, including multi-table row-lock queries.
+-- No cached session scope survives a new statement or a revoked binding.
 CREATE POLICY pd_cleanup_intent_read ON public.compute_pd_intents FOR SELECT TO ccp_pd_cleanup_worker
-  USING (EXISTS (SELECT 1 FROM public.compute_pd_cleanup_worker_scope() s
-    WHERE s.tenant_id=compute_pd_intents.tenant_id AND s.intent_id=compute_pd_intents.intent_id));
+  USING (ROW(tenant_id,intent_id) =
+    (SELECT s.tenant_id,s.intent_id FROM public.compute_pd_cleanup_worker_scope() s));
 CREATE POLICY pd_cleanup_promotion_read ON public.compute_pd_promotions FOR SELECT TO ccp_pd_cleanup_worker
-  USING (EXISTS (SELECT 1 FROM public.compute_pd_cleanup_worker_scope() s
-    WHERE s.tenant_id=compute_pd_promotions.tenant_id AND s.intent_id=compute_pd_promotions.intent_id));
+  USING (ROW(tenant_id,intent_id) =
+    (SELECT s.tenant_id,s.intent_id FROM public.compute_pd_cleanup_worker_scope() s));
 
 -- FOR SHARE / FOR UPDATE require a column UPDATE privilege and visible
 -- UPDATE policy even for read locks. WITH CHECK(false) rejects all actual
@@ -183,36 +189,30 @@ GRANT SELECT (allocation_id,tenant_id,workload_id,provider_id,desired_generation
 GRANT SELECT (workload_id,tenant_id,project_id,provider_id,target_generation,candidate,fence_version,revoked),
   UPDATE (fence_version) ON public.compute_pd_intent_fences TO ccp_pd_cleanup_worker;
 CREATE POLICY pd_cleanup_workload_read ON public.compute_workloads FOR SELECT TO ccp_pd_cleanup_worker
-  USING (EXISTS (SELECT 1 FROM public.compute_pd_cleanup_worker_scope() s
-    WHERE s.tenant_id=compute_workloads.tenant_id AND s.workload_id=compute_workloads.workload_id));
+  USING (ROW(tenant_id,workload_id) =
+    (SELECT s.tenant_id,s.workload_id FROM public.compute_pd_cleanup_worker_scope() s));
 CREATE POLICY pd_cleanup_workload_lock ON public.compute_workloads FOR UPDATE TO ccp_pd_cleanup_worker
-  USING (EXISTS (SELECT 1 FROM public.compute_pd_cleanup_worker_scope() s
-    WHERE s.tenant_id=compute_workloads.tenant_id AND s.workload_id=compute_workloads.workload_id)) WITH CHECK (false);
+  USING (ROW(tenant_id,workload_id) =
+    (SELECT s.tenant_id,s.workload_id FROM public.compute_pd_cleanup_worker_scope() s)) WITH CHECK (false);
 CREATE POLICY pd_cleanup_allocation_read ON public.compute_allocations FOR SELECT TO ccp_pd_cleanup_worker
-  USING (EXISTS (SELECT 1 FROM public.compute_pd_cleanup_worker_scope() s
-    WHERE s.tenant_id=compute_allocations.tenant_id AND s.allocation_id=compute_allocations.allocation_id));
+  USING (ROW(tenant_id,allocation_id) =
+    (SELECT s.tenant_id,s.allocation_id FROM public.compute_pd_cleanup_worker_scope() s));
 CREATE POLICY pd_cleanup_allocation_lock ON public.compute_allocations FOR UPDATE TO ccp_pd_cleanup_worker
-  USING (EXISTS (SELECT 1 FROM public.compute_pd_cleanup_worker_scope() s
-    WHERE s.tenant_id=compute_allocations.tenant_id AND s.allocation_id=compute_allocations.allocation_id)) WITH CHECK (false);
+  USING (ROW(tenant_id,allocation_id) =
+    (SELECT s.tenant_id,s.allocation_id FROM public.compute_pd_cleanup_worker_scope() s)) WITH CHECK (false);
 CREATE POLICY pd_cleanup_fence_read ON public.compute_pd_intent_fences FOR SELECT TO ccp_pd_cleanup_worker
-  USING (EXISTS (SELECT 1 FROM public.compute_pd_cleanup_worker_scope() s
-    WHERE s.tenant_id=compute_pd_intent_fences.tenant_id AND s.workload_id=compute_pd_intent_fences.workload_id
-    AND s.desired_generation=compute_pd_intent_fences.target_generation
-    AND s.intent_id=compute_pd_intent_fences.candidate->>'IntentID'));
+  USING (ROW(tenant_id,workload_id,target_generation,candidate->>'IntentID') =
+    (SELECT s.tenant_id,s.workload_id,s.desired_generation,s.intent_id FROM public.compute_pd_cleanup_worker_scope() s));
 CREATE POLICY pd_cleanup_fence_lock ON public.compute_pd_intent_fences FOR UPDATE TO ccp_pd_cleanup_worker
-  USING (EXISTS (SELECT 1 FROM public.compute_pd_cleanup_worker_scope() s
-    WHERE s.tenant_id=compute_pd_intent_fences.tenant_id AND s.workload_id=compute_pd_intent_fences.workload_id
-    AND s.desired_generation=compute_pd_intent_fences.target_generation
-    AND s.intent_id=compute_pd_intent_fences.candidate->>'IntentID')) WITH CHECK (false);
+  USING (ROW(tenant_id,workload_id,target_generation,candidate->>'IntentID') =
+    (SELECT s.tenant_id,s.workload_id,s.desired_generation,s.intent_id FROM public.compute_pd_cleanup_worker_scope() s)) WITH CHECK (false);
 
 GRANT SELECT (namespace,job_name,job_uid,tenant_id,operation_id,workload_id,provider_id,
   desired_generation,request_digest,idempotency_key,operation_kind,target_resource_id,target_resource_uid)
   ON public.kueue_job_create_pins TO ccp_pd_cleanup_worker;
 CREATE POLICY pd_cleanup_pin_read ON public.kueue_job_create_pins FOR SELECT TO ccp_pd_cleanup_worker
-  USING (EXISTS (SELECT 1 FROM public.compute_pd_cleanup_worker_scope() s
-    WHERE s.tenant_id=kueue_job_create_pins.tenant_id AND s.create_id=kueue_job_create_pins.operation_id
-      AND s.target_id=kueue_job_create_pins.namespace||'/'||kueue_job_create_pins.job_name
-      AND s.target_uid=kueue_job_create_pins.job_uid));
+  USING (ROW(tenant_id,operation_id,namespace||'/'||job_name,job_uid) =
+    (SELECT s.tenant_id,s.create_id,s.target_id,s.target_uid FROM public.compute_pd_cleanup_worker_scope() s));
 
 GRANT SELECT (compute_operation_id,tenant_id,workload_id,allocation_id,provider_id,idempotency_key,
   provider_request_digest,desired_generation,version,fence_token,operation_kind,status,lease_owner,
@@ -222,20 +222,22 @@ GRANT SELECT (compute_operation_id,tenant_id,workload_id,allocation_id,provider_
   error_code,manual_review_code,cleanup_required,reconcile_required,updated_at)
   ON public.compute_operations TO ccp_pd_cleanup_worker;
 CREATE POLICY pd_cleanup_operation_read ON public.compute_operations FOR SELECT TO ccp_pd_cleanup_worker
-  USING (EXISTS (SELECT 1 FROM public.compute_pd_cleanup_worker_scope() s
-    WHERE s.tenant_id=compute_operations.tenant_id AND compute_operations.compute_operation_id IN (s.create_id,s.cleanup_id)));
+  USING (ROW(tenant_id,compute_operation_id) IN
+    (SELECT s.tenant_id,v.id FROM public.compute_pd_cleanup_worker_scope() s
+     CROSS JOIN LATERAL (VALUES (s.create_id),(s.cleanup_id)) v(id)));
 -- CREATE is lock-only. Only nonterminal, accepted compensating DELETE is
 -- mutable; immutable request columns have no UPDATE grant. The trusted Go
 -- journal still enforces lease CAS and authoritative observation semantics.
 CREATE POLICY pd_cleanup_operation_update ON public.compute_operations FOR UPDATE TO ccp_pd_cleanup_worker
-  USING (EXISTS (SELECT 1 FROM public.compute_pd_cleanup_worker_scope() s
-    WHERE s.tenant_id=compute_operations.tenant_id AND (compute_operations.compute_operation_id=s.create_id
-      OR (compute_operations.compute_operation_id=s.cleanup_id
-          AND compute_operations.status IN ('PENDING','LEASED','IN_FLIGHT','UNKNOWN','RECONCILING')))))
+  USING (ROW(tenant_id,compute_operation_id) =
+      (SELECT s.tenant_id,s.create_id FROM public.compute_pd_cleanup_worker_scope() s)
+    OR (status IN ('PENDING','LEASED','IN_FLIGHT','UNKNOWN','RECONCILING') AND
+      ROW(tenant_id,compute_operation_id) =
+        (SELECT s.tenant_id,s.cleanup_id FROM public.compute_pd_cleanup_worker_scope() s)))
   WITH CHECK (operation_kind='DELETE' AND status IN ('PENDING','LEASED','IN_FLIGHT','UNKNOWN','RECONCILING',
     'SUCCEEDED','MANUAL_REVIEW','SUPERSEDED')
-    AND EXISTS (SELECT 1 FROM public.compute_pd_cleanup_worker_scope() s
-      WHERE s.tenant_id=compute_operations.tenant_id AND s.cleanup_id=compute_operations.compute_operation_id));
+    AND ROW(tenant_id,compute_operation_id) =
+      (SELECT s.tenant_id,s.cleanup_id FROM public.compute_pd_cleanup_worker_scope() s));
 
 GRANT SELECT (event_id,producer,event_type,schema_version,tenant_id,aggregate_type,aggregate_id,
   aggregate_version,causation_id,payload),
@@ -243,11 +245,12 @@ GRANT SELECT (event_id,producer,event_type,schema_version,tenant_id,aggregate_ty
   aggregate_version,occurred_at,correlation_id,causation_id,payload,delivery_state)
   ON public.compute_outbox_events TO ccp_pd_cleanup_worker;
 CREATE POLICY pd_cleanup_outbox_read ON public.compute_outbox_events FOR SELECT TO ccp_pd_cleanup_worker
-  USING (EXISTS (SELECT 1 FROM public.compute_pd_cleanup_worker_scope() s
-    WHERE s.tenant_id=compute_outbox_events.tenant_id AND
-      (compute_outbox_events.event_id IN (s.intent_event,s.workload_event,s.create_event,s.cleanup_event)
-       OR (compute_outbox_events.producer='compute-control-panel' AND compute_outbox_events.aggregate_type='compute_operation'
-           AND compute_outbox_events.aggregate_id=s.cleanup_id AND compute_outbox_events.event_type='compute.operation.reconciled.v1'))));
+  USING (ROW(tenant_id,event_id) IN
+      (SELECT s.tenant_id,v.id FROM public.compute_pd_cleanup_worker_scope() s
+       CROSS JOIN LATERAL (VALUES (s.intent_event),(s.workload_event),(s.create_event),(s.cleanup_event)) v(id))
+    OR (producer='compute-control-panel' AND aggregate_type='compute_operation'
+      AND event_type='compute.operation.reconciled.v1' AND ROW(tenant_id,aggregate_id) =
+      (SELECT s.tenant_id,s.cleanup_id FROM public.compute_pd_cleanup_worker_scope() s)));
 
 GRANT SELECT (observation_id,tenant_id,compute_operation_id),
   INSERT (observation_id,tenant_id,workload_id,compute_operation_id,provider_id,desired_generation,
@@ -255,8 +258,8 @@ GRANT SELECT (observation_id,tenant_id,compute_operation_id),
   operation_result,source,adapter_version,observed_at,source_timestamp,response_digest,details)
   ON public.compute_resource_observations TO ccp_pd_cleanup_worker;
 CREATE POLICY pd_cleanup_inspection_read ON public.compute_resource_observations FOR SELECT TO ccp_pd_cleanup_worker
-  USING (EXISTS (SELECT 1 FROM public.compute_pd_cleanup_worker_scope() s
-    WHERE s.tenant_id=compute_resource_observations.tenant_id AND s.cleanup_id=compute_resource_observations.compute_operation_id));
+  USING (ROW(tenant_id,compute_operation_id) =
+    (SELECT s.tenant_id,s.cleanup_id FROM public.compute_pd_cleanup_worker_scope() s));
 CREATE POLICY pd_cleanup_inspection_append ON public.compute_resource_observations FOR INSERT TO ccp_pd_cleanup_worker
   WITH CHECK (allocation_id IS NULL AND resource_kind='provider.operation' AND result='UNKNOWN'
     AND provider_resource_id IS NULL AND provider_resource_uid IS NULL

@@ -52,7 +52,7 @@ func readPDCleanupSource(ctx context.Context, tx *sql.Tx, owner PDIntentOwner, i
 		return PDCleanupLease{}, ErrPDCleanupBlocked
 	}
 	if err != nil {
-		return PDCleanupLease{}, err
+		return PDCleanupLease{}, fmt.Errorf("resolve cleanup intent: %w", err)
 	}
 	if authorize {
 		current, state, err := lockPDIntentWorkload(ctx, tx, owner, workload)
@@ -60,16 +60,16 @@ func readPDCleanupSource(ctx context.Context, tx *sql.Tx, owner PDIntentOwner, i
 			return PDCleanupLease{}, ErrPDCleanupBlocked
 		}
 		if err != nil {
-			return PDCleanupLease{}, err
+			return PDCleanupLease{}, fmt.Errorf("lock cleanup workload: %w", err)
 		}
 	}
 	intent, err := readPDIntent(ctx, tx, owner, workload, uint64(generation))
 	if err != nil {
-		return PDCleanupLease{}, err
+		return PDCleanupLease{}, fmt.Errorf("read cleanup intent: %w", err)
 	}
 	promotion, err := readPDPromotion(ctx, tx, owner, workload, intentID)
 	if err != nil {
-		return PDCleanupLease{}, err
+		return PDCleanupLease{}, fmt.Errorf("read cleanup promotion: %w", err)
 	}
 	if intent.Candidate.IntentID != intentID || !singleGPUStagingShape(intent.Candidate) ||
 		promotion.Generation != intent.Candidate.Generation || promotion.ProviderID != intent.ProviderID ||
@@ -96,14 +96,14 @@ func readPDCleanupSource(ctx context.Context, tx *sql.Tx, owner PDIntentOwner, i
 			return PDCleanupLease{}, ErrPDCleanupBlocked
 		}
 		if err != nil {
-			return PDCleanupLease{}, err
+			return PDCleanupLease{}, fmt.Errorf("lock cleanup source and allocation: %w", err)
 		}
 	}
 	create, err := scanOperation(tx.QueryRowContext(ctx, "SELECT "+operationColumns+
 		" FROM public.compute_operations WHERE tenant_id=$1 AND compute_operation_id=$2"+createLock,
 		owner.TenantID, promotion.OperationID))
 	if err != nil {
-		return PDCleanupLease{}, err
+		return PDCleanupLease{}, fmt.Errorf("read original CREATE: %w", err)
 	}
 	if create.Kind != operation.Create || create.Status != operation.Succeeded ||
 		create.AllocationID != allocation || create.Generation != promotion.Generation ||
@@ -125,7 +125,7 @@ func readPDCleanupSource(ctx context.Context, tx *sql.Tx, owner PDIntentOwner, i
 		ns, name, create.ProviderResourceUID, create.TenantID, create.ID, workload,
 		create.ProviderID, create.Generation, create.RequestDigest, create.IdempotencyKey).Scan(&pin)
 	if err != nil {
-		return PDCleanupLease{}, err
+		return PDCleanupLease{}, fmt.Errorf("read original CREATE pin: %w", err)
 	}
 	if !pin {
 		return PDCleanupLease{}, ErrPDCleanupBlocked
@@ -261,7 +261,7 @@ func (r *Repository) withPDCleanupLease(ctx context.Context, owner PDIntentOwner
 	}
 	s, err = readAcceptedPDCleanup(ctx, tx, s, true)
 	if err != nil {
-		return PDCleanupLease{}, err
+		return PDCleanupLease{}, fmt.Errorf("lock accepted cleanup: %w", err)
 	}
 	if s.Operation.Version != version {
 		return PDCleanupLease{}, operation.ErrStale
