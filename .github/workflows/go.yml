@@ -715,6 +715,21 @@ jobs:
             exit 1
           fi
           printf 'verified_dra_history_same_tx_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
+      - name: Require three-source DRA release evidence in one PostgreSQL transaction (no skip)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v -run '^TestDRAReleaseEvidenceSameTxPostgres$' ./internal/httpapi | tee dra-release-same-tx.log
+          for test in TestDRAReleaseEvidenceSameTxPostgres TestDRAReleaseEvidenceSameTxPostgres/independent_signers TestDRAReleaseEvidenceSameTxPostgres/reused_driver_key TestDRAReleaseEvidenceSameTxPostgres/history_expires_while_driver_locked TestDRAReleaseEvidenceSameTxPostgres/independent_signers/stale_operation TestDRAReleaseEvidenceSameTxPostgres/independent_signers/tampered_queue TestDRAReleaseEvidenceSameTxPostgres/independent_signers/tampered_driver TestDRAReleaseEvidenceSameTxPostgres/independent_signers/revoked_collector; do
+            grep -F -- "--- PASS: $test " dra-release-same-tx.log
+          done
+          if grep -F -- '--- SKIP:' dra-release-same-tx.log; then
+            echo 'three-source release evidence skipped' >&2
+            exit 1
+          fi
+          printf 'verified_dra_release_same_tx_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
       - name: Require scoped historical resolver and live observation correlation (no skip)
         shell: bash
         run: |
