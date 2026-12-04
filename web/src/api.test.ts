@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   fetchDemoSnapshot,
   fetchLiveSnapshot,
@@ -21,6 +21,10 @@ const session = {
   csrf_token: "csrf-token-a",
 };
 
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
 const liveSnapshot = {
   data_mode: "live",
   generated_at: "2026-12-04T00:00:00.000Z",
@@ -36,6 +40,8 @@ const liveSnapshot = {
 
 describe("Console API boundary", () => {
   it("fences a Live observation read with the same authenticated session and project", async () => {
+    const digest = vi.fn(async () => new Uint8Array(32).buffer);
+    vi.stubGlobal("crypto", { subtle: { digest } });
     const fetcher = vi.fn<FetchLike>()
       .mockResolvedValueOnce(response(session))
       .mockResolvedValueOnce(response(liveSnapshot))
@@ -45,6 +51,9 @@ describe("Console API boundary", () => {
 
     expect(result.snapshot.data_mode).toBe("live");
     expect(result.session.project_id).toBe("project-a");
+    expect(result.session.marker).toBe("00".repeat(32));
+    expect(result.session).not.toHaveProperty("csrf_token");
+    expect(digest).toHaveBeenCalledWith("SHA-256", expect.any(Uint8Array));
     expect(fetcher).toHaveBeenCalledTimes(3);
     for (const [path, options] of fetcher.mock.calls) {
       expect(path).toMatch(/^\/api\/v1\//);

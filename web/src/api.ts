@@ -12,7 +12,8 @@ export interface ConsoleSession {
 
 export interface LiveSnapshotResult {
   snapshot: ObservationSnapshot;
-  session: ConsoleSession;
+  // A one-way in-memory marker only. The raw CSRF token never enters query data.
+  session: { project_id: string; marker: string };
 }
 
 export type FetchLike = (
@@ -79,7 +80,9 @@ async function readSession(fetcher: FetchLike): Promise<ConsoleSession> {
   const value = await responseJSON<Partial<ConsoleSession>>(response);
   if (value.authenticated !== true ||
       typeof value.project_id !== "string" || !value.project_id ||
-      typeof value.csrf_token !== "string" || !value.csrf_token) {
+      value.project_id.trim() !== value.project_id ||
+      typeof value.csrf_token !== "string" || !value.csrf_token ||
+      value.csrf_token.trim() !== value.csrf_token) {
     throw new ConsoleAPIError("SESSION_UNVERIFIED");
   }
   return value as ConsoleSession;
@@ -119,6 +122,15 @@ export async function fetchDemoSnapshot(fetcher: FetchLike = fetch): Promise<Obs
   return readSnapshot("demo", fetcher);
 }
 
+async function sessionMarker(session: ConsoleSession): Promise<string> {
+  if (typeof globalThis.crypto?.subtle?.digest !== "function") {
+    throw new ConsoleAPIError("SESSION_FINGERPRINT_UNAVAILABLE");
+  }
+  const bytes = new TextEncoder().encode(JSON.stringify([session.project_id, session.csrf_token]));
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 export async function fetchLiveSnapshot(fetcher: FetchLike = fetch): Promise<LiveSnapshotResult> {
   const before = await readSession(fetcher);
   const snapshot = await readSnapshot("live", fetcher, before.project_id);
@@ -127,7 +139,8 @@ export async function fetchLiveSnapshot(fetcher: FetchLike = fetch): Promise<Liv
   if (before.project_id !== after.project_id || before.csrf_token !== after.csrf_token) {
     throw new ConsoleAPIError("SESSION_CHANGED");
   }
-  return { snapshot, session: before };
+  const marker = await sessionMarker(before);
+  return { snapshot, session: { project_id: before.project_id, marker } };
 }
 
 export async function loginConsole(

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ConsoleAPIError,
@@ -21,7 +21,7 @@ type Page = "dashboard" | "clusters" | "gpus";
 type ConsoleMode = "demo" | "live";
 interface SnapshotEnvelope {
   snapshot: ObservationSnapshot;
-  session?: { project_id: string };
+  session?: { project_id: string; marker: string };
 }
 interface LoginInput {
   username: string;
@@ -338,12 +338,30 @@ export function App() {
   const queryClient = useQueryClient();
   const [page, setPage] = useState<Page>("dashboard");
   const [signedOut, setSignedOut] = useState(false);
+  const lastSessionMarker = useRef<string | null>(null);
 
   const snapshotQuery = useQuery<SnapshotEnvelope, Error>({
     queryKey: ["observations", mode],
-    queryFn: async () => mode === "live"
-      ? await fetchLiveSnapshot()
-      : { snapshot: await fetchDemoSnapshot() },
+    queryFn: async () => {
+      if (mode === "demo") return { snapshot: await fetchDemoSnapshot() };
+      try {
+        const result = await fetchLiveSnapshot();
+        if (lastSessionMarker.current !== null &&
+            lastSessionMarker.current !== result.session.marker) {
+          lastSessionMarker.current = null;
+          setSignedOut(true);
+          throw new ConsoleAPIError("SESSION_CHANGED");
+        }
+        lastSessionMarker.current = result.session.marker;
+        return result;
+      } catch (error) {
+        if (error instanceof ConsoleAPIError && error.code === "SESSION_CHANGED") {
+          lastSessionMarker.current = null;
+          setSignedOut(true);
+        }
+        throw error;
+      }
+    },
     enabled: mode === "demo" || !signedOut,
     staleTime: 0,
     refetchInterval: 30_000,
@@ -355,6 +373,7 @@ export function App() {
   const loginMutation = useMutation({
     mutationFn: (input: LoginInput) => loginConsole(input.username, input.password),
     onSuccess: async () => {
+      lastSessionMarker.current = null;
       setSignedOut(false);
       await queryClient.invalidateQueries({ queryKey: ["observations", "live"] });
     },
@@ -363,7 +382,8 @@ export function App() {
   const logoutMutation = useMutation({
     mutationFn: () => logoutConsole(),
     onMutate: () => {
-      // Withdraw the rendered snapshot before attempting session revocation.
+      // Withdraw the rendered snapshot and in-memory continuity marker before revocation.
+      lastSessionMarker.current = null;
       setSignedOut(true);
       queryClient.removeQueries({ queryKey: ["observations", "live"] });
     },
