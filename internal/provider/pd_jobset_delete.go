@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
+	"time"
 
 	"github.com/avaargsh/compute-control-panel/internal/operation"
 )
@@ -359,7 +360,12 @@ func (a *PDJobSetAdapter) inspectDelete(ctx context.Context, req Request) (opera
 		return conflictObservation(req, "PD_JOBSET_DELETE_NOT_RECORDED"), nil
 	}
 	if obj.Metadata.DeletionTimestamp != nil {
-		return conflictObservation(req, "PD_JOBSET_DELETE_IN_PROGRESS"), nil
+		return operation.Observation{
+			OperationID: req.OperationID, TenantID: req.TenantID,
+			WorkloadID: req.WorkloadID, ProviderID: req.ProviderID,
+			DesiredGeneration: req.DesiredGeneration, Result: operation.OperationInProgress,
+			ResourceVersion: obj.Metadata.ResourceVersion, ObservedAt: time.Now().UTC(),
+		}, nil
 	}
 	return conflictObservation(req, "PD_JOBSET_DELETE_TARGET_STILL_PRESENT"), nil
 }
