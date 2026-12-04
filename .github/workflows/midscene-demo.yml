@@ -64,14 +64,27 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng
+          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng python3-pil
           sh loopback/run-local.sh | tee "$RUNNER_TEMP/ccp-midscene-loopback.jsonl"
           echo 'Local Midscene screenshot assertions: 2 accepted, 4 rejected. External vision model: NOT RUN.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Check mobile physical-device status pixels and negative fixtures
+        run: |
+          set -euo pipefail
+          tessdata="$RUNNER_TEMP/ccp-status-tessdata"
+          mkdir -p "$tessdata"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 45 \
+            'https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416418657359cb625c412a48b6e1d6d41c29bd/chi_sim.traineddata' \
+            -o "$tessdata/chi_sim.traineddata"
+          printf '%s  %s\n' a5fcb6f0db1e1d6d8522f39db4e848f05984669172e584e8d76b6b3141e1f730 "$tessdata/chi_sim.traineddata" | sha256sum -c -
+          /usr/bin/python3 loopback/check_status_fixtures.py --tessdata "$tessdata" | tee "$RUNNER_TEMP/ccp-mobile-status.jsonl"
+          echo 'Fixed mobile screenshot: physical-device state unverified; 4 negative fixtures rejected. Real GPU NOT RUN.' >> "$GITHUB_STEP_SUMMARY"
       - name: Archive synthetic loopback receipts
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # pinned v6
         with:
           name: midscene-loopback-ocr-${{ github.sha }}
-          path: ${{ runner.temp }}/ccp-midscene-loopback.jsonl
+          path: |
+            ${{ runner.temp }}/ccp-midscene-loopback.jsonl
+            ${{ runner.temp }}/ccp-mobile-status.jsonl
           if-no-files-found: error
           retention-days: 7
 
