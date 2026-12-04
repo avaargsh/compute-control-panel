@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"testing"
 	"time"
 
@@ -12,7 +13,7 @@ import (
 	"github.com/avaargsh/compute-control-panel/internal/store/postgres"
 )
 
-func testDRAReleaseCommit(t *testing.T, ctx context.Context, db *sql.DB, scope DRAHistoryScope, ids [2]DRAHistorySourceIdentity, verifier *provider.DRAUnprepareVerifier, c provider.ReleaseEvidenceCandidate, signed provider.SignedDRAUnprepare, asOf time.Time, ops postgres.HistoricalReleaseOperations) {
+func testDRAReleaseCommit(t *testing.T, ctx context.Context, db, receiptDB *sql.DB, dsn string, scope DRAHistoryScope, ids [2]DRAHistorySourceIdentity, verifier *provider.DRAUnprepareVerifier, c provider.ReleaseEvidenceCandidate, signed provider.SignedDRAUnprepare, asOf time.Time, ops postgres.HistoricalReleaseOperations) {
 	t.Helper()
 	allocation := c.Create.AllocationID
 	identity, err := json.Marshal([3]string{scope.TenantID, allocation, c.Delete.ID})
@@ -41,6 +42,71 @@ func testDRAReleaseCommit(t *testing.T, ctx context.Context, db *sql.DB, scope D
 	call := func(candidate provider.ReleaseEvidenceCandidate) (bool, error) {
 		return commitDRARelease(ctx, db, scope, ids, verifier, candidate, signed, asOf)
 	}
+	// These are the existing evidence-only roles, not release authorities.
+	// Use real LOGIN connections for the two runtime identities. The history
+	// role is NOLOGIN by contract, so assume it only on an isolated test pool.
+	t.Run("evidence_roles_cannot_release", func(t *testing.T) {
+		assertDenied := func(t *testing.T, role string, restricted *sql.DB) {
+			t.Helper()
+			var who string
+			if err := restricted.QueryRowContext(ctx, "SELECT current_user").Scan(&who); err != nil || who != role {
+				t.Fatalf("expected role %s, got %s: %v", role, who, err)
+			}
+			if fresh, err := commitDRARelease(ctx, restricted, scope, ids, verifier, c, signed, asOf); fresh || !errors.Is(err, postgres.ErrReleaseCommitFence) {
+				t.Fatalf("evidence role crossed release boundary: %v %v", fresh, err)
+			}
+			// Attempt to bypass the controller entirely. A denied UPDATE/INSERT
+			// must be a database privilege failure rather than a missing row.
+			for _, query := range []string{
+				"UPDATE public.compute_allocations SET phase='RELEASED' WHERE tenant_id=$1 AND allocation_id=$2",
+				"UPDATE public.compute_workloads SET observed_phase='RELEASED' WHERE tenant_id=$1 AND latest_allocation_id=$2",
+				"INSERT INTO public.compute_outbox_events(event_id,producer,event_type,schema_version,tenant_id,aggregate_type,aggregate_id,aggregate_version,occurred_at,correlation_id,payload) VALUES ('role-probe-' || $2,'compute-control-panel','compute.allocation.released.v1',1,$1,'compute_allocation',$2,1,clock_timestamp(),'fixture','{}')",
+			} {
+				tx, err := restricted.BeginTx(ctx, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = tx.ExecContext(ctx, query, scope.TenantID, allocation)
+				rollbackErr := tx.Rollback()
+				var sqlState interface{ SQLState() string }
+				if !errors.As(err, &sqlState) || sqlState.SQLState() != "42501" || rollbackErr != nil {
+					t.Fatalf("role %s bypass probe did not fail with insufficient privilege: %v, rollback=%v", role, err, rollbackErr)
+				}
+			}
+			if got := read(); got != before {
+				t.Fatalf("evidence role changed release state: %+v", got)
+			}
+		}
+		t.Run("receipt_ingest_login", func(t *testing.T) {
+			assertDenied(t, "ccp_dra_receipt_ingest", receiptDB)
+		})
+		t.Run("kueue_binding_login", func(t *testing.T) {
+			u, err := url.Parse(dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			u.User = url.UserPassword("ccp_kueue_job_binding", "kueue-binding-ci-only")
+			restricted, err := sql.Open("pgx", u.String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer restricted.Close()
+			assertDenied(t, "ccp_kueue_job_binding", restricted)
+		})
+		t.Run("history_reader_nologin", func(t *testing.T) {
+			restricted, err := sql.Open("pgx", dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer restricted.Close()
+			restricted.SetMaxOpenConns(1)
+			restricted.SetMaxIdleConns(1)
+			if _, err := restricted.ExecContext(ctx, "SET ROLE ccp_dra_history_reader"); err != nil {
+				t.Fatal(err)
+			}
+			assertDenied(t, "ccp_dra_history_reader", restricted)
+		})
+	})
 	t.Run("stale_evidence_no_write", func(t *testing.T) {
 		bad := c
 		bad.Create.Version--

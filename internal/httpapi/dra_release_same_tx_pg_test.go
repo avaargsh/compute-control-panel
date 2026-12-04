@@ -277,7 +277,7 @@ func testDRAReleaseEvidenceSameTxPostgres(t *testing.T, reuseDriver, expireHisto
 		t.Fatalf("three-source preflight: %v", err)
 	}
 	if commitRelease {
-		testDRAReleaseCommit(t, ctx, db, scope, ids, verifier, candidate, signed, now, ops)
+		testDRAReleaseCommit(t, ctx, db, writerDB, dsn, scope, ids, verifier, candidate, signed, now, ops)
 		return
 	}
 	t.Run("stale_operation", func(t *testing.T) {

@@ -737,7 +737,7 @@ jobs:
         run: |
           set -euo pipefail
           go test -race -count=1 -v -run '^TestDRAReleaseCommitPostgres$' ./internal/httpapi | tee dra-release-commit.log
-          for test in TestDRAReleaseCommitPostgres TestDRAReleaseCommitPostgres/stale_evidence_no_write TestDRAReleaseCommitPostgres/outbox_failure_rolls_back TestDRAReleaseCommitPostgres/concurrent_exact_replay TestDRAReleaseCommitPostgres/exact_replay_and_conflicting_evidence; do
+          for test in TestDRAReleaseCommitPostgres TestDRAReleaseCommitPostgres/evidence_roles_cannot_release TestDRAReleaseCommitPostgres/evidence_roles_cannot_release/receipt_ingest_login TestDRAReleaseCommitPostgres/evidence_roles_cannot_release/kueue_binding_login TestDRAReleaseCommitPostgres/evidence_roles_cannot_release/history_reader_nologin TestDRAReleaseCommitPostgres/stale_evidence_no_write TestDRAReleaseCommitPostgres/outbox_failure_rolls_back TestDRAReleaseCommitPostgres/concurrent_exact_replay TestDRAReleaseCommitPostgres/exact_replay_and_conflicting_evidence; do
             grep -F -- "--- PASS: $test " dra-release-commit.log
           done
           if grep -F -- '--- SKIP:' dra-release-commit.log; then
