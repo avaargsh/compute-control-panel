@@ -120,6 +120,17 @@ func (s *pdJobSetDeleteAPI) setExecutionAttempts(attempts int32) {
 	status["executionAttempts"] = float64(attempts)
 }
 
+func (s *pdJobSetDeleteAPI) setGeneration(generation int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	meta := s.obj["metadata"].(map[string]any)
+	if generation == 0 {
+		delete(meta, "generation")
+		return
+	}
+	meta["generation"] = float64(generation)
+}
+
 func (s *pdJobSetDeleteAPI) removeStatus() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -268,6 +279,8 @@ func TestPDJobSetDeleteRejectsMissingOrExecutedLifecycleEvidence(t *testing.T) {
 		name   string
 		mutate func(*pdJobSetDeleteAPI)
 	}{
+		{name: "missing-kubernetes-generation", mutate: func(api *pdJobSetDeleteAPI) { api.setGeneration(0) }},
+		{name: "spec-changed-and-restored-with-tracking-disabled", mutate: func(api *pdJobSetDeleteAPI) { api.setGeneration(3) }},
 		{name: "missing-controller-status", mutate: func(api *pdJobSetDeleteAPI) { api.removeStatus() }},
 		{name: "missing-replicated-job-status", mutate: func(api *pdJobSetDeleteAPI) { api.removeReplicatedJobStatus() }},
 		{name: "execution-attempt-recorded", mutate: func(api *pdJobSetDeleteAPI) { api.setExecutionAttempts(0) }},
