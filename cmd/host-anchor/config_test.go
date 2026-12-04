@@ -7,7 +7,7 @@ import (
 
 func TestLoadConfig(t *testing.T) {
 	values := map[string]string{
-		"CCP_HOST_ANCHOR_DATABASE_URL":   "postgres://ccp_host_crl_reader:secret@127.0.0.1:5432/postgres?sslmode=verify-full&sslrootcert=/etc/ccp/pg-ca.pem",
+		"CCP_HOST_ANCHOR_DATABASE_URL":   "postgres://ccp_host_crl_publisher:secret@127.0.0.1:5432/postgres?sslmode=verify-full&sslrootcert=/etc/ccp/pg-ca.pem",
 		"CCP_HOST_ANCHOR_CREDENTIAL_DIR": "/etc/ccp/host-anchor",
 		"CCP_HOST_ANCHOR_SCOPE":          "prod-host-crl",
 		"CCP_HOST_ANCHOR_LISTEN_ADDR":    "0.0.0.0:9443",
@@ -41,7 +41,8 @@ func TestLoadConfig(t *testing.T) {
 		{"dsn-missing-root-ca", "CCP_HOST_ANCHOR_DATABASE_URL", "postgres://user:secret@127.0.0.1:5432/postgres?sslmode=verify-full"},
 		{"dsn-relative-root-ca", "CCP_HOST_ANCHOR_DATABASE_URL", "postgres://user:secret@127.0.0.1:5432/postgres?sslmode=verify-full&sslrootcert=pg-ca.pem"},
 		{"dsn-without-login", "CCP_HOST_ANCHOR_DATABASE_URL", "postgres://127.0.0.1:5432/postgres"},
-		{"publisher-login", "CCP_HOST_ANCHOR_DATABASE_URL", "postgres://ccp_host_crl_publisher:secret@127.0.0.1:5432/postgres?sslmode=verify-full&sslrootcert=/etc/ccp/pg-ca.pem"},
+		{"reader-login", "CCP_HOST_ANCHOR_DATABASE_URL", "postgres://ccp_host_crl_reader:secret@127.0.0.1:5432/postgres?sslmode=verify-full&sslrootcert=/etc/ccp/pg-ca.pem"},
+		{"superuser-login", "CCP_HOST_ANCHOR_DATABASE_URL", "postgres://postgres:secret@127.0.0.1:5432/postgres?sslmode=verify-full&sslrootcert=/etc/ccp/pg-ca.pem"},
 		{"relative-credentials", "CCP_HOST_ANCHOR_CREDENTIAL_DIR", "etc/ccp/host-anchor"},
 		{"root-credentials", "CCP_HOST_ANCHOR_CREDENTIAL_DIR", "/"},
 		{"invalid-scope", "CCP_HOST_ANCHOR_SCOPE", "../prod"},

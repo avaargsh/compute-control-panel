@@ -53,6 +53,9 @@ func loadConfig(lookup func(string) string) (config, error) {
 		filepath.Clean(u.Path) == "." || filepath.Clean(u.Path) == "/" || u.Fragment != "" {
 		return config{}, errors.New("authority database URL must be an explicit PostgreSQL URL with a login and database")
 	}
+	if u.User.Username() != "ccp_host_crl_publisher" {
+		return config{}, errors.New("authority database URL requires the dedicated CRL publisher login")
+	}
 	query := u.Query()
 	rootCA := query.Get("sslrootcert")
 	if query.Get("sslmode") != "verify-full" || !filepath.IsAbs(rootCA) || filepath.Clean(rootCA) != rootCA {
