@@ -1,0 +1,148 @@
+export type ObservationMode = "demo" | "live";
+export type ObservationStatus = "AVAILABLE" | "DEGRADED" | "UNAVAILABLE" | "UNKNOWN" | "STALE";
+export type Freshness = "CURRENT" | "UNKNOWN" | "STALE";
+
+export interface ResourceRef {
+  cluster_id: string;
+  namespace?: string;
+  kind: "Node" | "NodeGPUResource";
+  name: string;
+  uid?: string;
+  node_uid?: string;
+  resource_version?: string;
+}
+
+export interface ReportedQuantity {
+  resource_name: string;
+  capacity: string;
+  allocatable: string;
+}
+
+export interface ObservationItem {
+  project_id: string;
+  resource: ResourceRef;
+  reported_quantity?: ReportedQuantity;
+  status: ObservationStatus;
+  reason_code?: string;
+  message?: string;
+  source: string;
+  source_revision?: string;
+  observed_at: string;
+  expires_at: string;
+}
+
+export interface ObservationSnapshot {
+  data_mode: ObservationMode;
+  generated_at: string;
+  items: ObservationItem[];
+}
+
+export class ObservationConflictError extends Error {
+  readonly code = "OBSERVATION_CONFLICT";
+
+  constructor(message = "duplicate logical observation identity") {
+    super(message);
+    this.name = "ObservationConflictError";
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+const statuses = new Set<ObservationStatus>([
+  "AVAILABLE",
+  "DEGRADED",
+  "UNAVAILABLE",
+  "UNKNOWN",
+  "STALE",
+]);
+
+// Validate the wire shape and reject duplicate logical resources. UID and
+// resourceVersion are evidence fields, not part of the logical identity.
+export function validateSnapshot(value: unknown): ObservationSnapshot {
+  if (!isRecord(value) ||
+      (value.data_mode !== "demo" && value.data_mode !== "live") ||
+      typeof value.generated_at !== "string" ||
+      !Array.isArray(value.items)) {
+    throw new Error("invalid observation snapshot");
+  }
+
+  const seen = new Set<string>();
+  for (const raw of value.items) {
+    if (!isRecord(raw) || !isRecord(raw.resource)) {
+      throw new Error("invalid observation item");
+    }
+    const resource = raw.resource;
+    if (typeof raw.project_id !== "string" || !raw.project_id ||
+        typeof resource.cluster_id !== "string" || !resource.cluster_id ||
+        (resource.kind !== "Node" && resource.kind !== "NodeGPUResource") ||
+        typeof resource.name !== "string" || !resource.name ||
+        typeof raw.status !== "string" || !statuses.has(raw.status as ObservationStatus) ||
+        typeof raw.source !== "string" ||
+        typeof raw.observed_at !== "string" ||
+        typeof raw.expires_at !== "string") {
+      throw new Error("invalid observation item");
+    }
+    const identity = JSON.stringify([
+      raw.project_id,
+      resource.cluster_id,
+      typeof resource.namespace === "string" ? resource.namespace : "",
+      resource.kind,
+      resource.name,
+    ]);
+    if (seen.has(identity)) throw new ObservationConflictError();
+    seen.add(identity);
+  }
+
+  return value as unknown as ObservationSnapshot;
+}
+
+export function deriveFreshness(item: ObservationItem, now: Date): Freshness {
+  const observed = Date.parse(item.observed_at);
+  const expires = Date.parse(item.expires_at);
+  const current = now.getTime();
+
+  if (!Number.isFinite(observed) || !Number.isFinite(expires) ||
+      expires <= observed || current < observed) {
+    return "UNKNOWN";
+  }
+  if (item.status === "STALE" || current >= expires) return "STALE";
+  return "CURRENT";
+}
+
+export function deriveDisplayStatus(item: ObservationItem, now: Date): ObservationStatus {
+  const freshness = deriveFreshness(item, now);
+  if (freshness === "STALE") return "STALE";
+  if (freshness === "UNKNOWN") return "UNKNOWN";
+  // Node.status extended-resource quantities are not physical device state.
+  if (item.resource.kind === "NodeGPUResource") return "UNKNOWN";
+  return statuses.has(item.status) ? item.status : "UNKNOWN";
+}
+
+export type QuantityState =
+  | { kind: "VALID"; capacity: string; allocatable: string }
+  | { kind: "UNVERIFIED"; reason: "MISSING_OR_INVALID_QUANTITY" }
+  | { kind: "CONFLICT"; reason: "ALLOCATABLE_EXCEEDS_CAPACITY" };
+
+export function formatQuantity(value: string | undefined): string {
+  return typeof value === "string" && /^[0-9]+$/.test(value) ? value : "未上报或无效";
+}
+
+export function deriveQuantityState(quantity: ReportedQuantity | undefined): QuantityState {
+  if (!quantity ||
+      !/^[A-Za-z0-9.-]+\/[A-Za-z0-9._-]+$/.test(quantity.resource_name) ||
+      !/^[0-9]+$/.test(quantity.capacity) ||
+      !/^[0-9]+$/.test(quantity.allocatable)) {
+    return { kind: "UNVERIFIED", reason: "MISSING_OR_INVALID_QUANTITY" };
+  }
+
+  if (BigInt(quantity.allocatable) > BigInt(quantity.capacity)) {
+    return { kind: "CONFLICT", reason: "ALLOCATABLE_EXCEEDS_CAPACITY" };
+  }
+  return {
+    kind: "VALID",
+    capacity: quantity.capacity,
+    allocatable: quantity.allocatable,
+  };
+}
