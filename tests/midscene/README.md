@@ -12,6 +12,7 @@ or release acceptance. Existing Chromium/CDP and API tests remain authoritative.
    package-lock.json artifact for review. Until a reviewed lockfile is committed,
    this is not a fully reproducible installation. To reproduce the candidate:
    `npm install --package-lock-only --ignore-scripts --no-audit --no-fund --engine-strict`.
+   Verify the reviewed candidate digest with `sha256sum -c package-lock.sha256`.
    Then run `npm ci --ignore-scripts --no-audit --no-fund --engine-strict` and
    `npm run nodes` to check SDK registration. Do not treat registration as execution.
 3. Run `npx playwright install chromium`. Export the four MIDSCENE_MODEL_*
@@ -39,6 +40,7 @@ The boundary tests verify exact local Demo GET URLs and reject unknown paths,
 other origins, query strings, mutations, credentials and malformed URLs.
 The visual cases also invoke `ccp.verifyPage` for independent DOM assertions
 of the active navigation, page title, data readiness and synthetic-only warning.
-The separate CI workflow checks syntax and boundary tests only, not the visual
-model or the actual browser. Browser-level network isolation is not a substitute
+The CI workflow checks syntax, request boundaries, SDK registration and real
+Chromium navigation against a freshly built synthetic Go Demo, including negative
+checks and per-step screenshot artifacts. It does not invoke the visual model. Browser-level network isolation is not a substitute
 for an isolated execution environment; never point the pilot at live services.
