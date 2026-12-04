@@ -24,20 +24,17 @@ import (
 	"github.com/avaargsh/compute-control-panel/internal/httpapi"
 )
 
-type blockingAnchorAuthority struct {
+type blockingAnchorReader struct {
 	started chan struct{}
 	once    sync.Once
 }
 
-func (a *blockingAnchorAuthority) Load(ctx context.Context) (hostidentity.HostRevocationCheckpoint, error) {
+func (a *blockingAnchorReader) Load(ctx context.Context) (hostidentity.HostRevocationCheckpoint, error) {
 	a.once.Do(func() { close(a.started) })
 	<-ctx.Done()
 	return hostidentity.HostRevocationCheckpoint{}, ctx.Err()
 }
 
-func (*blockingAnchorAuthority) CompareAndSwap(context.Context, hostidentity.HostRevocationCheckpointAnchor, hostidentity.HostRevocationCheckpoint) (bool, error) {
-	return false, errors.New("test authority is read-only")
-}
 
 func TestServeAuthorityListenersLifecycle(t *testing.T) {
 	_, _, hostCAPEM, _ := newAnchorProcessTestCA(t, "host issuer")
@@ -63,7 +60,7 @@ func TestServeAuthorityListenersLifecycle(t *testing.T) {
 	}
 
 	const scope = "standalone-authority-lifecycle-test"
-	authority := &blockingAnchorAuthority{started: make(chan struct{})}
+	reader := &blockingAnchorReader{started: make(chan struct{})}
 	service, err := httpapi.NewHostRevocationAnchorService(
 		httpapi.HostRevocationAnchorServiceConfig{
 			HostIssuerCAPEM:     hostCAPEM,
@@ -80,7 +77,7 @@ func TestServeAuthorityListenersLifecycle(t *testing.T) {
 			},
 		},
 		httpapi.HostRevocationAnchorServiceDependencies{
-			CheckpointAuthority: authority,
+			CheckpointReader: reader,
 			Now:                 time.Now,
 		},
 	)

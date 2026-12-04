@@ -249,7 +249,7 @@ func TestHostCRLAuthorityPostgresCAS(t *testing.T) {
 	if err := readerDB.QueryRowContext(ctx, "SELECT session_user,current_user").Scan(&login, &effective); err != nil || login != "ccp_host_crl_reader" || effective != login {
 		t.Fatalf("reader login not independent: %v", err)
 	}
-	reader, err := NewHostCRLReader(readerDB)
+	reader, err := NewCheckedHostCRLReader(ctx, readerDB)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -335,7 +335,7 @@ func TestHostCRLAuthorityPostgresCAS(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer anchorDB.Close()
-	anchorReader, err := NewHostCRLReader(anchorDB)
+	anchorReader, err := NewCheckedHostCRLReader(ctx, anchorDB)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -402,7 +402,7 @@ func TestHostCRLAuthorityPostgresCAS(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer anchorDB2.Close()
-	anchorReader2, err := NewHostCRLReader(anchorDB2)
+	anchorReader2, err := NewCheckedHostCRLReader(ctx, anchorDB2)
 	if err != nil {
 		t.Fatal(err)
 	}

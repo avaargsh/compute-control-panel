@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/pem"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -16,20 +15,17 @@ import (
 	"github.com/avaargsh/compute-control-panel/internal/hostidentity"
 )
 
-type hostAnchorServicePublisher struct {
+type hostAnchorServiceReader struct {
 	checkpoint hostidentity.HostRevocationCheckpoint
 }
 
-func (p *hostAnchorServicePublisher) Load(ctx context.Context) (hostidentity.HostRevocationCheckpoint, error) {
+func (p *hostAnchorServiceReader) Load(ctx context.Context) (hostidentity.HostRevocationCheckpoint, error) {
 	if p == nil || ctx == nil || ctx.Err() != nil {
 		return hostidentity.HostRevocationCheckpoint{}, hostidentity.ErrHostRevocationCheckpointAuthority
 	}
 	return p.checkpoint, nil
 }
 
-func (p *hostAnchorServicePublisher) CompareAndSwap(context.Context, hostidentity.HostRevocationCheckpointAnchor, hostidentity.HostRevocationCheckpoint) (bool, error) {
-	return false, errors.New("fixture publisher is read-only in this test")
-}
 
 func TestHostRevocationAnchorServiceConfig(t *testing.T) {
 	hostCA := newHostCredentialAuthority(t)
@@ -54,7 +50,7 @@ func TestHostRevocationAnchorServiceConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	publisher := &hostAnchorServicePublisher{checkpoint: checkpoint}
+	reader := &hostAnchorServiceReader{checkpoint: checkpoint}
 	cfg := HostRevocationAnchorServiceConfig{
 		HostIssuerCAPEM:     pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: hostCA.ca.Raw}),
 		AnchorPrivateKeyPEM: pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: anchorKeyDER}),
@@ -69,7 +65,7 @@ func TestHostRevocationAnchorServiceConfig(t *testing.T) {
 			ShutdownTimeout: 2 * time.Second,
 		},
 	}
-	deps := HostRevocationAnchorServiceDependencies{CheckpointAuthority: publisher, Now: time.Now}
+	deps := HostRevocationAnchorServiceDependencies{CheckpointReader: reader, Now: time.Now}
 	service, err := NewHostRevocationAnchorService(cfg, deps)
 	if err != nil || service == nil {
 		t.Fatalf("valid authority service configuration denied: %v", err)
@@ -114,8 +110,8 @@ func TestHostRevocationAnchorServiceConfig(t *testing.T) {
 		{"missing-tls-key", func(c *HostRevocationAnchorServiceConfig, _ *HostRevocationAnchorServiceDependencies) {
 			c.Listener.PrivateKeyPEM = nil
 		}},
-		{"nil-publisher", func(_ *HostRevocationAnchorServiceConfig, d *HostRevocationAnchorServiceDependencies) {
-			d.CheckpointAuthority = nil
+		{"nil-reader", func(_ *HostRevocationAnchorServiceConfig, d *HostRevocationAnchorServiceDependencies) {
+			d.CheckpointReader = nil
 		}},
 		{"nil-clock", func(_ *HostRevocationAnchorServiceConfig, d *HostRevocationAnchorServiceDependencies) { d.Now = nil }},
 	} {
