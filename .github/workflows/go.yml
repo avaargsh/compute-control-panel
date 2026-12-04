@@ -596,6 +596,9 @@ jobs:
             echo 'historical release evidence PostgreSQL acceptance was skipped' >&2
             exit 1
           fi
+          for test in TestReadHistoricalReleaseOperations/fenced_same_transaction TestReadHistoricalReleaseOperations/fixed_snapshot_rejected TestReadHistoricalReleaseOperations/fixed_snapshot_rejected/Repeatable_Read TestReadHistoricalReleaseOperations/fixed_snapshot_rejected/Serializable TestReadHistoricalReleaseOperations/stale_delete_version_rejected; do
+            grep -F -- "--- PASS: $test " release-history-pg.log
+          done
           printf 'verified_release_history_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
       - name: Require real PostgreSQL correlated release bridge acceptance (no skip)
         shell: bash
@@ -704,7 +707,7 @@ jobs:
         run: |
           set -euo pipefail
           go test -race -count=1 -v -run '^TestDRAHistorySameTxPostgres$' ./internal/httpapi | tee dra-history-same-tx.log
-          for test in TestDRAHistorySameTxPostgres TestDRAHistorySameTxPostgres/holds_both_locks TestDRAHistorySameTxPostgres/collector_revoked_first TestDRAHistorySameTxPostgres/provider_revoked_first TestDRAHistorySameTxPostgres/repeatable_read TestDRAHistorySameTxPostgres/serializable TestDRAHistorySameTxPostgres/reader_denied TestDRAHistorySameTxPostgres/lock_only_role; do
+          for test in TestDRAHistorySameTxPostgres TestDRAHistorySameTxPostgres/holds_both_locks TestDRAHistorySameTxPostgres/collector_revoked_first TestDRAHistorySameTxPostgres/provider_revoked_first TestDRAHistorySameTxPostgres/repeatable_read TestDRAHistorySameTxPostgres/serializable TestDRAHistorySameTxPostgres/reader_denied TestDRAHistorySameTxPostgres/lock_only_role TestDRAHistorySameTxPostgres/stored_pair; do
             grep -F -- "--- PASS: $test " dra-history-same-tx.log
           done
           if grep -F -- '--- SKIP:' dra-history-same-tx.log; then

@@ -26,7 +26,7 @@ func TestDRAHistorySameTxPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	for _, name := range []string{"holds_both_locks", "collector_revoked_first", "provider_revoked_first", "repeatable_read", "serializable", "reader_denied", "lock_only_role"} {
+	for _, name := range []string{"holds_both_locks", "collector_revoked_first", "provider_revoked_first", "repeatable_read", "serializable", "reader_denied", "lock_only_role", "stored_pair"} {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
@@ -43,6 +43,8 @@ func TestDRAHistorySameTxPostgres(t *testing.T) {
 			var queue provider.KueueQueueBindingEvidence
 			queue.LocalQueue.UID = "local-a"
 			var ops postgres.HistoricalReleaseOperations
+			pin.DeleteOperationID = "delete-" + suffix
+			ops.Delete.ID = pin.DeleteOperationID
 			ops.Delete.Version = 4
 			ops.Absence.Observation.ObservedAt = now.Add(-time.Second).UTC()
 			digests, err := draHistoryContentDigests(scope, pin, queue, ops)
@@ -112,6 +114,50 @@ func TestDRAHistorySameTxPostgres(t *testing.T) {
 					}
 				} else if err := verify(tx); !errors.Is(err, provider.ErrDRAReceiptSourceUntrusted) {
 					t.Fatalf("fixed-snapshot transaction accepted: %v", err)
+				}
+				return
+			}
+			if name == "stored_pair" {
+				tx := begin(sql.LevelReadCommitted)
+				defer tx.Rollback()
+				check := func() error {
+					return verifyStoredDRAHistoryRecordsSameTx(ctx, tx, scope, identities, pin, queue, ops)
+				}
+				if err := check(); !errors.Is(err, provider.ErrDRAReceiptSourceUntrusted) {
+					t.Fatalf("missing stored pair accepted: %v", err)
+				}
+				for i, a := range attestations {
+					st := a.Statement
+					if _, err := tx.ExecContext(ctx, `INSERT INTO public.dra_history_attestations
+						(tenant_id,provider_id,cluster_id,namespace,delete_operation_id,source_role,source_id,key_id,content_digest,observed_at,signature)
+						VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+						scope.TenantID, scope.ProviderID, scope.ClusterID, scope.Namespace, pin.DeleteOperationID,
+						st.Role, st.SourceID, st.KeyID, st.ContentDigest, st.ObservedAt, a.Signature); err != nil {
+						t.Fatal(err)
+					}
+					if i == 0 {
+						if err := check(); !errors.Is(err, provider.ErrDRAReceiptSourceUntrusted) {
+							t.Fatalf("one stored signature accepted: %v", err)
+						}
+					}
+				}
+				if err := check(); err != nil {
+					t.Fatalf("exact durable pair rejected: %v", err)
+				}
+				changed := pin
+				changed.DeleteOperationID += "-other"
+				if err := verifyStoredDRAHistoryRecordsSameTx(ctx, tx, scope, identities, changed, queue, ops); !errors.Is(err, provider.ErrDRAReceiptSourceUntrusted) {
+					t.Fatalf("different DELETE accepted: %v", err)
+				}
+				changedQueue := queue
+				changedQueue.LocalQueue.UID = "successor"
+				if err := verifyStoredDRAHistoryRecordsSameTx(ctx, tx, scope, identities, pin, changedQueue, ops); !errors.Is(err, provider.ErrDRAReceiptSourceUntrusted) {
+					t.Fatalf("changed stored payload accepted: %v", err)
+				}
+				changedIDs := identities
+				changedIDs[0].KeyID = "untrusted"
+				if err := verifyStoredDRAHistoryRecordsSameTx(ctx, tx, scope, changedIDs, pin, queue, ops); !errors.Is(err, provider.ErrDRAReceiptSourceUntrusted) {
+					t.Fatalf("different policy identity accepted: %v", err)
 				}
 				return
 			}
