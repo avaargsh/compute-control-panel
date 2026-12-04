@@ -11,6 +11,8 @@ on:
       - '.github/workflows/kueue-kind-smoke.yml'
       - 'scripts/kueue_kind_smoke.sh'
       - 'scripts/kueue_relist_kind_smoke.sh'
+      - 'scripts/kueue_relist_quota_snapshot.jq'
+      - '.github/scripts/test_kueue_relist_quota.py'
       - 'migrations/candidates/delete_worker_role.sql'
       - 'scripts/dra_example_kind_smoke.sh'
       - 'scripts/kueue_dra_quota_kind_smoke.sh'
@@ -110,6 +112,8 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: Verify PD smoke source paths and invocation contract
         run: python3 .github/scripts/test_pd_kind_source_paths.py
+      - name: Verify exact quota snapshot regression (jq fixtures)
+        run: python3 .github/scripts/test_kueue_relist_quota.py
       - name: Check shell syntax before starting Docker
         run: |
           bash -n scripts/kueue_kind_smoke.sh

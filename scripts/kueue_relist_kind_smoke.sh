@@ -109,26 +109,8 @@ relist_quota_snapshot() {
   w="$(kubectl --request-timeout=10s get workloads -A -o json)" || return 1
   q2="$(kubectl --request-timeout=10s get clusterqueue ccp-smoke -o json)" || return 1
   jq -nce --argjson q "$q" --argjson w "$w" --argjson q2 "$q2" \
-    --arg uid "$workload_uid" --arg job "$job_uid" --arg ns "$ns" --arg phase "$phase" '
-    def reserved: any(.status.conditions[]?; .type == "QuotaReserved" and .status == "True");
-    def admitted: any(.status.conditions[]?; .type == "Admitted" and .status == "True");
-    ($w.items | map(select(.metadata.uid == $uid))) as $target |
-    ($w.items | map(select(.status.admission.clusterQueue == $q.metadata.name and .metadata.uid != $uid) |
-      select(reserved or admitted) | {uid:.metadata.uid,reserved:reserved,admitted:admitted}) | sort_by(.uid)) as $others |
-    select($q.metadata.uid == $q2.metadata.uid and $q.metadata.resourceVersion == $q2.metadata.resourceVersion and
-      ($q.metadata.uid | type == "string" and length > 0) and
-      ($q.metadata.resourceVersion | type == "string" and length > 0) and
-      ($w.metadata.resourceVersion | type == "string" and length > 0) and
-      ($q.status.admittedWorkloads | type == "number") and ($q.status.reservingWorkloads | type == "number")) |
-    select(if $phase == "before" then
-      ($target | length == 1 and .[0].metadata.namespace == $ns and
-       .[0].status.admission.clusterQueue == $q.metadata.name and (.[0] | reserved and admitted) and
-       any(.[0].metadata.ownerReferences[]?; .kind == "Job" and .uid == $job) and
-       any(.[0].status.admission.podSetAssignments[]?; (.resourceUsage | type == "object" and length > 0)))
-      else ($target | length == 0) end) |
-    {queue_uid:$q.metadata.uid,queue_rv:$q.metadata.resourceVersion,workload_list_rv:$w.metadata.resourceVersion,
-     workload_uid:$uid,job_uid:$job,admitted_workloads:$q.status.admittedWorkloads,
-     reserving_workloads:$q.status.reservingWorkloads,other_reservations:$others,phase:$phase}'
+    --arg uid "$workload_uid" --arg job "$job_uid" --arg ns "$ns" --arg phase "$phase" \
+    -f scripts/kueue_relist_quota_snapshot.jq
 }
 relist_quota_converged() {
   jq -se '
