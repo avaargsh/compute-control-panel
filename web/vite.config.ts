@@ -56,6 +56,9 @@ export default defineConfig({
   build: {
     outDir: "dist",
     emptyOutDir: true,
+    // Vite reports actual third-party modules present in the production chunks.
+    // The root-level evidence file is not served or embedded by Go.
+    license: { fileName: "third-party-licenses.json" },
     rollupOptions: {
       input: {
         demo: resolve(root, "index.html"),

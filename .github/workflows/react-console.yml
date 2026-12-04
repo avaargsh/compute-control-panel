@@ -14,6 +14,18 @@ on:
       - 'internal/observation/**'
       - 'Makefile'
       - '.gitignore'
+      - 'scripts/package-react-preview.sh'
+      - 'scripts/collect-react-preview.py'
+      - 'scripts/verify-react-preview.py'
+      - 'scripts/test-react-preview.py'
+      - 'scripts/collect-release-licenses.py'
+      - 'scripts/collect-candidate-sbom.py'
+      - 'scripts/verify-candidate.py'
+      - 'scripts/release-sbom-schema-ci.sh'
+      - 'scripts/validate-sbom-schema.py'
+      - 'docs/operations/REACT-PREVIEW-BUNDLE.md'
+      - 'LICENSE'
+      - 'NOTICE'
       - 'go.mod'
       - 'go.sum'
       - '.github/workflows/react-console.yml'
@@ -65,13 +77,25 @@ jobs:
           GOTOOLCHAIN=local go test -mod=readonly ./cmd/ccp-demo ./cmd/migrate -run '^(TestDocumentedQuickstartDoesNotDrift|TestReadmeInstallSectionsNameRealCommands)$'
           GOTOOLCHAIN=local go build -mod=readonly -o "$RUNNER_TEMP/ccp-plain-demo" ./cmd/ccp-demo
           GOTOOLCHAIN=local go build -mod=readonly -o "$RUNNER_TEMP/ccp-plain-live" ./cmd/ccp-console
-      - name: Build opt-in embedded Demo and Live binaries
+      - name: Build unsigned opt-in installation candidate and verify its archive
         working-directory: .
         run: |
           set -euo pipefail
-          make build-react
+          bash scripts/package-react-preview.sh
+          python3 -B scripts/test-react-preview.py
+          python3 -B scripts/test-collect-candidate-sbom.py
+          python3 -B scripts/test_verify_candidate.py
+          archive="dist/ccp-react-preview-$GITHUB_SHA-linux-$(go env GOARCH).tar.gz"
+          digest="$(sha256sum "$archive" | cut -d ' ' -f1)"
+          mkdir "$RUNNER_TEMP/ccp-react-installed"
+          python3 -B scripts/verify-react-preview.py "$archive" --expect-source "$GITHUB_SHA" --expect-digest "$digest" --extract-to "$RUNNER_TEMP/ccp-react-installed"
+          installed="$RUNNER_TEMP/ccp-react-installed/$(basename "$archive" .tar.gz)"
+          (cd "$installed" && sha256sum -c SHA256SUMS)
+          bash scripts/release-sbom-schema-ci.sh "$installed/SBOM.cdx.json"
+          printf 'react_preview_archive_sha256=%s source_sha=%s\n' "$digest" "$GITHUB_SHA"
+          echo "CCP_REACT_INSTALLED=$installed" >> "$GITHUB_ENV"
           for binary in ccp-demo ccp-console; do
-            "bin/react/$binary" -version | grep -F "(commit $GITHUB_SHA,"
+            "$installed/bin/$binary" -version | grep -F "(commit $GITHUB_SHA,"
           done
           GOTOOLCHAIN=local go test -mod=readonly -tags ccp_react -race -count=1 ./internal/consoleui -run '^TestEmbeddedReactAssets$'
       - name: Exercise React with the HTTPS fixture and actual Go Live process
@@ -106,10 +130,21 @@ jobs:
           mv web/dist "$RUNNER_TEMP/ccp-built-react"
           trap 'mv "$RUNNER_TEMP/ccp-built-react" web/dist' EXIT
           log="$(mktemp)"
-          timeout 120s node web/tests/embedded-smoke.mjs "$chrome" bin/react/ccp-demo bin/react/ccp-console "$RUNNER_TEMP/ccp-plain-demo" "$RUNNER_TEMP/ccp-plain-live" | tee "$log"
+          timeout 120s node web/tests/embedded-smoke.mjs "$chrome" "$CCP_REACT_INSTALLED/bin/ccp-demo" "$CCP_REACT_INSTALLED/bin/ccp-console" "$RUNNER_TEMP/ccp-plain-demo" "$RUNNER_TEMP/ccp-plain-live" | tee "$log"
           grep -F 'react_embedded_demo=PASS source=synthetic physical_gpu=false' "$log"
           grep -F 'react_embedded_live=PASS auth=actual inventory=https-fixture logout=401 physical_gpu=false' "$log"
           grep -F 'react_embedded_binaries=PASS assets_at_runtime=false node_at_runtime=false legacy_defaults=verified preflight=verified physical_gpu=false' "$log"
           rm -f "$log"
       - name: Verify dependency lock did not change
         run: git diff --exit-code -- package-lock.json
+
+      - name: Store verified unsigned React preview (not a release)
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 immutable commit
+        with:
+          name: ccp-react-preview-${{ github.sha }}-linux
+          path: |
+            dist/ccp-react-preview-*.tar.gz
+            dist/ccp-react-preview-*.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

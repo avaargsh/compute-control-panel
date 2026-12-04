@@ -63,13 +63,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin-dir", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--react-preview", action="store_true", help="collect only the two opt-in Console commands")
     args = parser.parse_args()
     go_version = go("env", "GOVERSION").strip()
     if not re.fullmatch(r"go[0-9]+\.[0-9]+(?:\.[0-9]+)?", go_version):
         raise ValueError("unsupported Go version")
     sums = set(Path("go.sum").read_text().splitlines())
     modules = {}
-    for binary in BINARIES:
+    for binary in (("ccp-demo", "ccp-console") if args.react_preview else BINARIES):
         path = args.bin_dir / binary
         if path.is_symlink() or not path.is_file():
             raise ValueError("missing built binary: " + binary)

@@ -95,7 +95,8 @@ def collect_release(installed, revision, version, sums):
     return collect_tree(installed, revision, arch, sums, root)
 
 
-def collect_tree(installed, revision, arch, sums, root, **binding):
+def collect_tree(installed, revision, arch, sums, root, *, binary_names=licenses.BINARIES,
+                 scope="linked Go binaries only", **binding):
     components, edges, linked = [], [], {}
     info = dict(line.split("=", 1) for line in (installed / "BUILD-INFO.txt").read_text().splitlines())
     if any(info.get(key) != value for key, value in {
@@ -109,7 +110,7 @@ def collect_tree(installed, revision, arch, sums, root, **binding):
     components.append({"type": "platform", "bom-ref": go_ref, "name": "Go",
                        "version": go_version, "properties": properties(scope="linked standard library/toolchain")})
     binaries = []
-    for name in sorted(licenses.BINARIES):
+    for name in sorted(binary_names):
         file = installed / "bin" / name
         if file.is_symlink() or not file.is_file():
             raise ValueError("missing built binary: " + name)
@@ -142,7 +143,7 @@ def collect_tree(installed, revision, arch, sums, root, **binding):
     return {"bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
             "metadata": {"component": root,
                 "properties": properties(source_sha=revision,
-                    scope="linked Go binaries only", graph="flattened linked modules",
+                    scope=scope, graph="flattened linked modules",
                     production="false", **binding)},
             "components": components, "dependencies": edges,
             "compositions": [{"aggregate": "incomplete", "assemblies": [root_ref],

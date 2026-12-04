@@ -89,3 +89,16 @@ The Go Demo test uses the existing synthetic reader. The Go Live test uses the r
 1. Integrate the opt-in React binaries with the candidate bundle and Docker build, including third-party license/SBOM evidence.
 2. Extend Helm installation and upgrade smoke to verify the packaged React assets and existing read-only ServiceAccount scope.
 3. Complete feature parity (including GPU references) and an independent security review before promoting the UI from preview to a packaged product.
+
+## Unsigned standalone installation candidate
+
+From a clean native Linux checkout with no `bin/react` or `web/dist`:
+
+    bash scripts/package-react-preview.sh
+
+This opt-in packager reinstalls the npm lock, builds the two tagged commands,
+collects Go and Vite-observed npm legal texts and scoped CycloneDX evidence,
+then creates the preview archive and outer checksum under `dist/`. Verify using
+the independent SHA and digest from CI as described in
+[React preview bundle](../operations/REACT-PREVIEW-BUNDLE.md). This is separate
+from the existing five-command candidate and signed-release pipeline.
