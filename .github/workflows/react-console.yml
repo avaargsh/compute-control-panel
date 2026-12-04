@@ -4,9 +4,16 @@ on:
   pull_request:
     paths:
       - 'web/**'
+      - 'cmd/ccp-demo/**'
       - 'cmd/ccp-console/**'
+      - 'internal/consoleui/**'
       - 'internal/consoleauth/**'
+      - 'internal/demoinventory/**'
       - 'internal/kubeinventory/**'
+      - 'internal/httpapi/**'
+      - 'internal/observation/**'
+      - 'go.mod'
+      - 'go.sum'
       - '.github/workflows/react-console.yml'
 
 permissions:
@@ -42,12 +49,30 @@ jobs:
         run: npm run typecheck
       - name: Build Demo and Live entry points
         run: npm run build
-      - name: Exercise React with the HTTPS fixture and actual Go Live Console
+      - name: Exercise React with the HTTPS fixture and actual Go Live process
         run: |
           set -euo pipefail
           chrome="$(command -v google-chrome || command -v chromium)"
           "$chrome" --version
-          GOTOOLCHAIN=local go build -o "$RUNNER_TEMP/ccp-react-live" ../cmd/ccp-console
+          GOTOOLCHAIN=local go build -mod=readonly -o "$RUNNER_TEMP/ccp-react-live" ../cmd/ccp-console
           timeout 120s node tests/browser-smoke.mjs "$chrome" "$RUNNER_TEMP/ccp-react-live"
+      - name: Exercise built React assets with the actual Go Demo and Live handlers
+        working-directory: .
+        env:
+          GOTOOLCHAIN: local
+          CCP_TEST_REACT_BROWSER: '1'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(go env GOVERSION)" = go1.27.4
+          export CCP_TEST_CHROME="$(command -v google-chrome || command -v chromium)"
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          go test -mod=readonly -race -count=1 -v ./internal/consoleui -run '^TestReactHandler'
+          go test -mod=readonly -race -p 1 -count=1 -timeout=120s -v ./cmd/ccp-demo ./cmd/ccp-console -run '^TestReact(Demo|Live)ConsoleChromium$' | tee "$log"
+          grep -Eq '^--- PASS: TestReactDemoConsoleChromium ' "$log"
+          grep -Eq '^--- PASS: TestReactLiveConsoleChromium ' "$log"
+          grep -Fq 'react_go_demo=PASS source=synthetic handler=actual physical_gpu=false' "$log"
+          grep -Fq 'react_go_live=PASS handler=actual auth=actual inventory=https-fixture expiry=verified physical_gpu=false' "$log"
       - name: Verify dependency lock did not change
         run: git diff --exit-code -- package-lock.json

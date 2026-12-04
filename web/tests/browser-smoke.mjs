@@ -11,6 +11,7 @@ import { createServer as createPortProbe } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { launchChromium, sleep, until } from "./chromium.mjs";
 
 const [chrome, goConsole] = process.argv.slice(2);
 const goPassword = "ccp-consumer-test-only";
@@ -22,7 +23,6 @@ const dist = resolve(dirname(fileURLToPath(import.meta.url)), "../dist");
 const profile = await mkdtemp(join(tmpdir(), "ccp-react-browser-"));
 const key = join(profile, "key.pem");
 const cert = join(profile, "cert.pem");
-const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const session = { authenticated: true, project_id: "fixture-project", csrf_token: "fixture-csrf" };
 const cookie = "ccp_fixture=fixture-session";
 let mode = "demo";
@@ -31,7 +31,7 @@ let forbidden = false;
 let duplicate = false;
 let hold;
 let logoutAccepted = false;
-let child, ws, server, vite, go, goVite;
+let browser, server, vite, go, goVite;
 let origin;
 
 function snapshot() {
@@ -58,14 +58,6 @@ function json(res, status, data, headers = {}) {
   res.end(JSON.stringify(data));
 }
 
-async function until(fn, label, timeout = 12_000) {
-  const end = Date.now() + timeout;
-  while (Date.now() < end) {
-    if (await fn()) return;
-    await sleep(50);
-  }
-  throw new Error("Browser condition not met: " + label);
-}
 
 try {
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
@@ -135,64 +127,9 @@ try {
   await once(server, "listening");
   origin = "https://127.0.0.1:" + server.address().port;
 
-  child = spawn(chrome, ["--headless=new", "--no-first-run", "--disable-background-networking",
-    "--disable-component-update", "--disable-dev-shm-usage", "--remote-debugging-address=127.0.0.1",
-    "--remote-debugging-port=0", "--user-data-dir=" + profile,
-    "--ignore-certificate-errors-spki-list=" + pin, "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
-  let stderr = "";
-  child.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-4000); });
-  let launchError;
-  child.on("error", (error) => { launchError = error; });
-  let endpoint;
-  await until(async () => {
-    if (launchError) throw launchError;
-    assert.equal(child.exitCode, null, "Chromium exited: " + stderr);
-    try {
-      const port = Number((await readFile(join(profile, "DevToolsActivePort"), "utf8")).split("\n")[0]);
-      const pages = await (await fetch("http://127.0.0.1:" + port + "/json/list")).json();
-      endpoint = pages.find((page) => page.type === "page")?.webSocketDebuggerUrl;
-      return endpoint && new URL(endpoint).hostname === "127.0.0.1";
-    } catch { return false; }
-  }, "Chromium ready", 25_000);
-  ws = new WebSocket(endpoint);
-  await once(ws, "open");
-  let id = 0;
-  const pending = new Map();
-  const exceptions = [];
-  ws.addEventListener("message", ({ data }) => {
-    const result = JSON.parse(data);
-    if (result.method === "Runtime.exceptionThrown") exceptions.push(result.method);
-    const reply = pending.get(result.id);
-    if (!reply) return;
-    pending.delete(result.id);
-    if (result.error) reply.reject(Error("CDP command failed"));
-    else reply.resolve(result.result);
-  });
-  const send = (method, params = {}) => new Promise((resolve, reject) => {
-    const requestID = ++id;
-    pending.set(requestID, { resolve, reject });
-    ws.send(JSON.stringify({ id: requestID, method, params }));
-  });
-  async function evaluate(expression) {
-    const result = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
-    assert.ok(!result.exceptionDetails, "browser evaluation failed");
-    return result.result.value;
-  }
-  const body = () => evaluate("document.body?.innerText || ''");
-  const contains = (text) => until(async () => (await body()).includes(text), text);
-  const absent = async (text) => assert.ok(!(await body()).includes(text), "unexpected " + text);
-  const click = async (label) => assert.equal(await evaluate(`(() => {
-    const button = [...document.querySelectorAll("button")].find(b => b.textContent.includes(${JSON.stringify(label)}));
-    if (!button || button.disabled) return false;
-    button.click(); return true;
-  })()`), true, "click " + label);
-  async function navigate(path, base = origin) {
-    const result = await send("Page.navigate", { url: base + path });
-    assert.equal(result.errorText, undefined);
-  }
-
-  await send("Runtime.enable");
-  await send("Page.enable");
+  browser = await launchChromium(chrome, pin);
+  const { send, evaluate, contains, absent, click, exceptions } = browser;
+  const navigate = (path, base = origin) => browser.navigate(base + path);
   await navigate("/");
   await contains("Demo 数据已加载");
   await click("Clusters");
@@ -211,16 +148,7 @@ try {
   await navigate("/live.html");
   await contains("管理员登录");
   await absent("fixture-worker");
-  async function fillLogin(username = "fixture-admin", password = "fixture-password") {
-    await evaluate(`(() => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
-      for (const [input, value] of [[document.querySelector('input[autocomplete=username]'), ${JSON.stringify(username)}],
-        [document.querySelector('input[type=password]'), ${JSON.stringify(password)}]]) {
-        setter.call(input, value); input.dispatchEvent(new Event("input", { bubbles: true }));
-      }
-    })()`);
-    await click("登录并读取授权资源");
-  }
+  const fillLogin = (username = "fixture-admin", password = "fixture-password") => browser.fillLogin(username, password);
   await fillLogin();
   await contains("Live 会话与项目范围已验证");
   assert.equal(await evaluate("document.cookie.includes('ccp_fixture') || localStorage.length || sessionStorage.length"), 0);
@@ -361,6 +289,9 @@ try {
     await contains("Live 会话与项目范围已验证");
     await click("退出登录");
     await contains("管理员登录");
+    // UI withdrawal precedes the asynchronous server-side CSRF revocation.
+    // Verify the server session is actually gone before testing observations.
+    await until(async () => (await evaluate("fetch('/api/v1/console/session', {cache:'no-store'}).then(r => r.status)")) === 401, "Go server-side logout");
     assert.equal(await status(), 401);
     assert.ok(kubeReads > 0);
     console.log("react_console_go_live=PASS anonymous=401 login=verified denied_upstream=403 withdrawal=verified recovery=verified logout=401 kubernetes=fixture physical_gpu=false production_package=false");
@@ -368,7 +299,7 @@ try {
   assert.deepEqual(exceptions, [], "uncaught browser exceptions");
   console.log("react_console_chromium=PASS backend=https-fixture dev_proxy=PASS physical_gpu=false production_package=false");
 } finally {
-  ws?.close();
+  await browser?.close();
   for (const handle of [goVite, go, vite]) {
     if (handle && handle.exitCode === null && handle.signalCode === null) {
       const closed = once(handle, "close");
@@ -376,10 +307,6 @@ try {
       await Promise.race([closed, sleep(3000)]);
       if (handle.exitCode === null && handle.signalCode === null) handle.kill("SIGKILL");
     }
-  }
-  if (child && child.exitCode === null && child.signalCode === null) {
-    child.kill("SIGTERM");
-    await Promise.race([once(child, "close"), sleep(3000)]);
   }
   server?.closeAllConnections();
   if (server) await new Promise((done) => server.close(done));
