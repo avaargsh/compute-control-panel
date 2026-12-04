@@ -69,3 +69,86 @@ func TestDisposablePDStageProcess(t *testing.T) {
 	time.Sleep(time.Minute)
 	t.Fatal("parent did not kill staging process")
 }
+
+// TestDisposablePDCleanupProcess invokes the actual worker's durable scan.
+// The first process is killed after ACK; a fresh process then scans and
+// reconciles from the historical accepted event, with no direct Apply call.
+func TestDisposablePDCleanupProcess(t *testing.T) {
+	if os.Getenv("CCP_PD_KIND_CLEANUP_CHILD") != "1" {
+		t.Skip("requires disposable cleanup test parent")
+	}
+	if os.Getenv("CCP_DISPOSABLE_KIND_SMOKE") != "1" ||
+		os.Getenv("CCP_PD_KIND_NAMESPACE") != "ccp-pd-paired-smoke" {
+		t.Fatal("requires explicit disposable kind fixture")
+	}
+	var input struct {
+		Owner                                              postgres.PDIntentOwner
+		IntentID, Worker, ProviderID, PoolID, Marker, Mode string
+	}
+	decoder := json.NewDecoder(os.Stdin)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&input); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("pgx", os.Getenv("DATABASE_URL"))
+	if err != nil {
+		t.Fatal("could not open fixture database")
+	}
+	defer db.Close()
+	repo, err := postgres.NewRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns := os.Getenv("CCP_PD_KIND_NAMESPACE")
+	cfg := Config{
+		APIURL: os.Getenv("CCP_PD_KIND_API_URL"), CAPath: os.Getenv("CCP_PD_KIND_CA_PATH"),
+		TokenPath: os.Getenv("CCP_PD_KIND_CLEANUP_TOKEN_PATH"), BindingDSN: os.Getenv("CCP_PD_KIND_BINDING_DSN"),
+		Namespace: ns, LocalQueue: ns, ResourceClaimTemplateName: "pd-gpu",
+		TenantID: input.Owner.TenantID, ProjectID: input.Owner.ProjectID,
+		ProviderID: input.ProviderID, PoolID: input.PoolID,
+	}
+	worker, err := NewCleanupWorker(repo, input.Owner, cfg, input.Worker, os.Getenv("CCP_PD_KIND_JOBSET_NAME"), 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	switch input.Mode {
+	case "dispatch":
+		page, err := worker.SweepPage(ctx, "", 10)
+		if err != nil || len(page) != 1 || page[0].EventID != "pd-cleanup-event-"+input.IntentID ||
+			page[0].Err != nil || page[0].Operation.Status != operation.InFlight {
+			t.Fatalf("canonical dispatch sweep: %+v %v", page, err)
+		}
+		if err := os.WriteFile(input.Marker, []byte("deleted\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Minute)
+		t.Fatal("parent did not kill cleanup process")
+	case "recover":
+		runCtx, stop := context.WithCancel(ctx)
+		defer stop()
+		var recovered bool
+		err := worker.RunSweep(runCtx, 10, 10*time.Second, 200*time.Millisecond, func(page []CleanupWakeupResult, err error) {
+			if err != nil || len(page) != 1 || page[0].EventID != "pd-cleanup-event-"+input.IntentID || page[0].Err != nil {
+				t.Fatalf("cleanup recovery sweep: %+v %v", page, err)
+			}
+			if page[0].Operation.Status == operation.Succeeded {
+				recovered = true
+				stop()
+				return
+			}
+			if page[0].Operation.Status != operation.Unknown {
+				t.Fatalf("unexpected cleanup recovery state: %+v", page[0].Operation)
+			}
+		})
+		if !recovered || err != context.Canceled {
+			t.Fatalf("foreground deletion did not converge: %v", err)
+		}
+		if err := os.WriteFile(input.Marker, []byte("reconciled\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	default:
+		t.Fatal("unknown cleanup child mode")
+	}
+}

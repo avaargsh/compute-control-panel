@@ -31,6 +31,13 @@ PD_SOURCE_PATHS = (
     "internal/httpapi/gpu_reference_read.go",
     "scripts/podresources_identity_kind_smoke.sh",
     "internal/provider/pd_jobset_adapter.go",
+    "internal/provider/pd_jobset_delete.go",
+    "internal/pdstaging/cleanup.go",
+    "internal/pdstaging/cleanup_worker.go",
+    "internal/store/postgres/pd_cleanup_dispatch.go",
+    "internal/provider/pd_jobset_serviceaccount.go",
+    "internal/store/postgres/pd_cleanup.go",
+    "internal/store/postgres/pd_jobset_kind_cleanup_test.go",
     "internal/store/postgres/pd_staging_write_fence.go",
     "cmd/pd-jobset-provider-smoke/main.go",
     "scripts/pd_jobset_provider_kind_smoke.sh",
@@ -111,6 +118,28 @@ class PDKueueKindSourceCoverageTests(unittest.TestCase):
                            text.index("bash scripts/pd_jobset_activation_gate_kind_smoke.sh"))
         self.assertGreater(text.index("bash scripts/pd_jobset_pg_kind_golden_smoke.sh"),
                            text.index("bash scripts/pd_jobset_provider_kind_smoke.sh"))
+
+    def test_real_cleanup_is_required_after_canonical_staging(self):
+        runner = WORKFLOW.parents[2] / "scripts" / "pd_jobset_pg_kind_golden_smoke.sh"
+        source = runner.read_text(encoding="utf-8")
+        for required in (
+            'resourceNames: ["$jsname"]',
+            'verbs: ["get", "delete"]',
+            'create token ccp-pd-cleanup',
+            'TestPDPostgresKubeJobSetCleanup$',
+            'run_cleanup delete',
+            'run_cleanup replay',
+            'pd_pg_kube_inert_cleanup=PASS',
+            'canonical_cleanup=true actual_cleanup_sigkill=true worker_sweep=true historical_recovery=true',
+            '.cleanup_operation_status=="SUCCEEDED"',
+            '[[ -s "$result_file" ]]',
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required, source)
+        self.assertLess(source.index("TestPDPostgresKubeJobSetGolden$"),
+                        source.index("run_cleanup delete"))
+        self.assertLess(source.index("run_cleanup delete"),
+                        source.index("run_cleanup replay"))
 
     def test_installed_console_smoke_is_built_invoked_and_required(self):
         runner = WORKFLOW.parents[2] / "scripts" / "podresources_identity_kind_smoke.sh"

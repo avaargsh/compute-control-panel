@@ -1,5 +1,12 @@
 package provider
 
+import (
+	"context"
+	"net/http"
+	"sync"
+	"time"
+)
+
 // NewServiceAccountPDJobSetAdapter is the in-cluster bootstrap for the
 // deliberately inert JobSet CREATE adapter. It reuses the existing pinned
 // Kubernetes CA/rotating ServiceAccount token client and the independently
@@ -38,6 +45,59 @@ func NewServiceAccountPDJobSetAdapter(
 		localQueue: localQueue,
 		plan:       plan,
 	}, nil
+}
+
+// NewServiceAccountPDJobSetDeleteAdapter is the production bootstrap for a
+// separately authorized, delete-only JobSet cleanup identity. Its token must
+// belong to a dedicated ServiceAccount with GET/DELETE scoped to the exact
+// JobSet name; it must not reuse the staging ServiceAccount. The same durable
+// PostgreSQL binding journal used by CREATE is mandatory for UID pin lookup
+// and monotonic DELETE tombstones.
+func NewServiceAccountPDJobSetDeleteAdapter(
+	apiURL, caPath, tokenPath, namespace, localQueue, bindingDSN string,
+	plan PDJobSetPlan,
+) (*PDJobSetAdapter, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return OpenServiceAccountPDJobSetDeleteAdapter(ctx, apiURL, caPath, tokenPath, namespace, localQueue, bindingDSN, plan)
+}
+
+// OpenServiceAccountPDJobSetDeleteAdapter uses the caller's lease/page context
+// for durable binding startup. Call Close after each bounded Apply or Inspect;
+// the adapter owns its database pool and idle HTTP transport.
+func OpenServiceAccountPDJobSetDeleteAdapter(
+	ctx context.Context, apiURL, caPath, tokenPath, namespace, localQueue, bindingDSN string,
+	plan PDJobSetPlan,
+) (*PDJobSetAdapter, error) {
+	if ctx == nil || !validKubeName(namespace) || !validKubeName(localQueue) || !validPDJobSetPlan(plan) {
+		return nil, ErrInvalidRequest
+	}
+	if _, err := NewKubernetesObservationReader(apiURL, &http.Client{Timeout: 15 * time.Second}); err != nil {
+		return nil, err
+	}
+	store, db, err := OpenDurablePostgresKueueJobBindingStore(ctx, bindingDSN)
+	if err != nil {
+		return nil, err
+	}
+	client, closeIdle, err := newServiceAccountHTTPClient(caPath, tokenPath)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	adapter, err := NewPDJobSetDeleteAdapterWithBindings(apiURL, namespace, localQueue, client, store, plan)
+	if err != nil {
+		closeIdle()
+		_ = db.Close()
+		return nil, err
+	}
+	var once sync.Once
+	adapter.closeOwned = func() {
+		once.Do(func() {
+			closeIdle()
+			_ = db.Close()
+		})
+	}
+	return adapter, nil
 }
 
 // NewServiceAccountPDJobSetAdapterWithBindings is the explicit test/integration
