@@ -24,3 +24,18 @@ or release acceptance. Existing Chromium/CDP and API tests remain authoritative.
 Screenshots contain synthetic data but review reports before sharing.
 No external hardware or production credentials should be connected.
 See https://www.midscenejs.com/midscene-test/overview .
+
+## Model-independent verification
+
+From the repository root:
+
+    node --check tests/midscene/midscene.config.mjs
+    node --test tests/midscene/demo-boundary.test.mjs
+
+The boundary tests verify exact local Demo GET URLs and reject unknown paths,
+other origins, query strings, mutations, credentials and malformed URLs.
+The visual cases also invoke `ccp.verifyPage` for independent DOM assertions
+of the active navigation, page title, data readiness and synthetic-only warning.
+The separate CI workflow checks syntax and boundary tests only, not the visual
+model or the actual browser. Browser-level network isolation is not a substitute
+for an isolated execution environment; never point the pilot at live services.
