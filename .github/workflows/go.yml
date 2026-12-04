@@ -776,6 +776,21 @@ jobs:
             echo 'signed/current same-transaction PG test was skipped: no acceptance evidence' >&2
             exit 1
           fi
+      - name: Require revocation-first DRA receipt PostgreSQL race (no skip)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v -run '^TestDRAReceiptRevocationWinsBeforeSourceLock$' ./internal/provider | tee dra-revocation-first-pg.log
+          for test in TestDRAReceiptRevocationWinsBeforeSourceLock TestDRAReceiptRevocationWinsBeforeSourceLock/journal_append TestDRAReceiptRevocationWinsBeforeSourceLock/recorded_preflight TestDRAReceiptRevocationWinsBeforeSourceLock/repeatable_read TestDRAReceiptRevocationWinsBeforeSourceLock/serializable; do
+            grep -F -- "--- PASS: $test " dra-revocation-first-pg.log
+          done
+          if grep -F -- '--- SKIP:' dra-revocation-first-pg.log; then
+            echo 'revocation-first race test skipped: no evidence' >&2
+            exit 1
+          fi
+          printf 'verified_dra_revocation_first_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
       - name: Require tenant and Provider scoped receipt snapshot lookup (no skip)
         shell: bash
         env:
