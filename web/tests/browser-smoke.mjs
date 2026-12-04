@@ -1,16 +1,22 @@
 // Built assets + real Chromium + disposable HTTPS session fixture.
-// No production credentials, external network, Go handler, or physical GPU claim.
+// Optional real Go Console phase; only the Kubernetes upstream is replaced.
+// No production credentials, external network, or physical GPU claim.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { X509Certificate, createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, request } from "node:https";
+import { createServer as createPortProbe } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const chrome = process.argv[2];
+const [chrome, goConsole] = process.argv.slice(2);
+const goPassword = "ccp-consumer-test-only";
+const goToken = "react-kubernetes-fixture";
+let kubeDenied = false;
+let kubeReads = 0;
 assert.ok(chrome, "pass the Chromium executable");
 const dist = resolve(dirname(fileURLToPath(import.meta.url)), "../dist");
 const profile = await mkdtemp(join(tmpdir(), "ccp-react-browser-"));
@@ -25,7 +31,7 @@ let forbidden = false;
 let duplicate = false;
 let hold;
 let logoutAccepted = false;
-let child, ws, server, vite;
+let child, ws, server, vite, go, goVite;
 let origin;
 
 function snapshot() {
@@ -71,6 +77,17 @@ try {
     try {
       const path = new URL(req.url, origin).pathname;
       if (path.startsWith("/api/") && req.headers.host !== new URL(origin).host) return json(res, 421, {});
+      if (goConsole && path === "/api/v1/nodes" && req.method === "GET") {
+        kubeReads++;
+        if (req.url !== "/api/v1/nodes?limit=100" || req.headers.authorization !== "Bearer " + goToken || kubeDenied) {
+          return json(res, 403, { message: "PRIVATE_KUBE_FIXTURE" });
+        }
+        return json(res, 200, { metadata: { resourceVersion: "42" }, items: [{
+          metadata: { name: "go-live-fixture-node", uid: "go-live-fixture-uid", resourceVersion: "42" },
+          status: { conditions: [{ type: "Ready", status: "True" }],
+            capacity: { "nvidia.com/gpu": "2" }, allocatable: { "nvidia.com/gpu": "0" } },
+        }] });
+      }
       const allowed = authenticated && req.headers.cookie === cookie;
       const sameOriginMutation = req.headers.origin === origin &&
         (req.headers["sec-fetch-site"] === undefined || req.headers["sec-fetch-site"] === "same-origin");
@@ -194,11 +211,11 @@ try {
   await navigate("/live.html");
   await contains("管理员登录");
   await absent("fixture-worker");
-  async function fillLogin() {
+  async function fillLogin(username = "fixture-admin", password = "fixture-password") {
     await evaluate(`(() => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
-      for (const [input, value] of [[document.querySelector('input[autocomplete=username]'), "fixture-admin"],
-        [document.querySelector('input[type=password]'), "fixture-password"]]) {
+      for (const [input, value] of [[document.querySelector('input[autocomplete=username]'), ${JSON.stringify(username)}],
+        [document.querySelector('input[type=password]'), ${JSON.stringify(password)}]]) {
         setter.call(input, value); input.dispatchEvent(new Event("input", { bubbles: true }));
       }
     })()`);
@@ -244,20 +261,38 @@ try {
   await absent("fixture-project");
   // Run the real Vite HTTPS development proxy, trusting only this fixture CA.
   const root = resolve(dist, "..");
-  vite = spawn(process.execPath, [join(root, "node_modules/vite/bin/vite.js"), "--host", "127.0.0.1", "--port", "0", "--strictPort"], {
-    cwd: root,
-    env: { ...process.env, CCP_CONSOLE_MODE: "live", CCP_API_TARGET: origin,
-      CCP_DEV_TLS_CERT: cert, CCP_DEV_TLS_KEY: key, NODE_EXTRA_CA_CERTS: cert, NO_COLOR: "1" },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  let viteOutput = "";
-  for (const stream of [vite.stdout, vite.stderr]) stream.on("data", (chunk) => { viteOutput += chunk; });
-  let proxyOrigin;
-  await until(() => {
-    assert.equal(vite.exitCode, null, "Vite failed to start");
-    proxyOrigin = viteOutput.match(/https:\/\/127\.0\.0\.1:\d+/)?.[0];
-    return Boolean(proxyOrigin);
-  }, "Vite HTTPS proxy", 15_000);
+  async function loopbackPort() {
+    const portProbe = createPortProbe().listen(0, "127.0.0.1");
+    await once(portProbe, "listening");
+    const port = portProbe.address().port;
+    await new Promise((done) => portProbe.close(done));
+    return port;
+  }
+  async function proxyFor(target, track) {
+    const listenPort = String(await loopbackPort());
+    const processHandle = spawn(process.execPath, [join(root, "node_modules/vite/bin/vite.js"), "--host", "127.0.0.1", "--port", listenPort, "--strictPort"], {
+      cwd: root,
+      env: { ...process.env, CCP_CONSOLE_MODE: "live", CCP_API_TARGET: target,
+        CCP_DEV_TLS_CERT: cert, CCP_DEV_TLS_KEY: key, NODE_EXTRA_CA_CERTS: cert, NO_COLOR: "1" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    track(processHandle);
+    let output = "";
+    let proxyOrigin;
+    let startError;
+    processHandle.on("error", (error) => { startError = error; });
+    for (const stream of [processHandle.stdout, processHandle.stderr]) {
+      stream.on("data", (chunk) => { output = (output + chunk).slice(-4000); });
+    }
+    await until(() => {
+      if (startError) throw startError;
+      assert.equal(processHandle.exitCode, null, "Vite failed to start: " + output);
+      proxyOrigin = output.match(/https:\/\/127\.0\.0\.1:\d+/)?.[0];
+      return Boolean(proxyOrigin);
+    }, "Vite HTTPS proxy", 15_000);
+    return proxyOrigin;
+  }
+  const proxyOrigin = await proxyFor(origin, (value) => { vite = value; });
   // Valid fixture credentials cannot repair a hostile/missing Origin.
   for (const headers of [{ Origin: "https://example.invalid" }, {}, { Origin: origin },
     { Origin: proxyOrigin, "Sec-Fetch-Site": "same-site" }]) {
@@ -279,13 +314,68 @@ try {
   await click("退出登录");
   await contains("管理员登录");
   await until(() => logoutAccepted, "proxied CSRF-protected logout");
+  if (goConsole) {
+    const tokenFile = join(profile, "go-kube.token"), verifier = join(profile, "go-admin.hash");
+    await Promise.all([
+      writeFile(tokenFile, goToken + "\n", { mode: 0o600 }),
+      // Public test-only bcrypt hash. Not a deployment credential.
+      writeFile(verifier, "$2b$10$w64uM29GvAguxtq4nQ0.MuJBL21L7TZtfweGLrB07cEnfC2.y1ag6\n", { mode: 0o600 }),
+    ]);
+    // Go requires an explicit valid port. Ask the OS instead of assuming a free port.
+    const address = "127.0.0.1:" + await loopbackPort();
+    go = spawn(resolve(goConsole), ["-addr", address, "-tls-cert", cert, "-tls-key", key,
+      "-admin-user", "admin", "-admin-bcrypt-file", verifier, "-tenant", "tenant-fixture",
+      "-project", "project-go-fixture", "-cluster", "cluster-go-fixture", "-kube-api", origin,
+      "-kube-ca", cert, "-kube-token-file", tokenFile, "-gpu-resources", "nvidia.com/gpu"],
+      { stdio: ["ignore", "ignore", "pipe"] });
+    let goLog = "";
+    let goError;
+    go.on("error", (error) => { goError = error; });
+    go.stderr.on("data", (chunk) => { goLog = (goLog + chunk).slice(-2000); });
+    await until(() => {
+      if (goError) throw goError;
+      assert.equal(go.exitCode, null, "Go Console failed to start");
+      return goLog.includes("console HTTPS listener bound");
+    }, "Go HTTPS Console", 15_000);
+    const live = await proxyFor("https://" + address, (value) => { goVite = value; });
+    await navigate("/live.html", live);
+    await contains("管理员登录");
+    const status = () => evaluate("fetch('/api/v1/observations', {cache:'no-store'}).then(r => r.status)");
+    assert.equal(await status(), 401);
+    assert.equal(kubeReads, 0);
+    await fillLogin("admin", goPassword);
+    await contains("Live 会话与项目范围已验证");
+    await contains("project-go-fixture");
+    await click("Clusters");
+    await contains("go-live-fixture-node");
+    await click("GPUs");
+    await contains("nvidia.com/gpu");
+    kubeDenied = true;
+    await click("刷新观察");
+    await contains("当前数据不可用");
+    await absent("nvidia.com/gpu");
+    await absent("project-go-fixture");
+    await absent("PRIVATE_KUBE_FIXTURE");
+    kubeDenied = false;
+    await click("重新验证");
+    await contains("Live 会话与项目范围已验证");
+    await click("退出登录");
+    await contains("管理员登录");
+    assert.equal(await status(), 401);
+    assert.ok(kubeReads > 0);
+    console.log("react_console_go_live=PASS anonymous=401 login=verified denied_upstream=403 withdrawal=verified recovery=verified logout=401 kubernetes=fixture physical_gpu=false production_package=false");
+  }
   assert.deepEqual(exceptions, [], "uncaught browser exceptions");
   console.log("react_console_chromium=PASS backend=https-fixture dev_proxy=PASS physical_gpu=false production_package=false");
 } finally {
   ws?.close();
-  if (vite && vite.exitCode === null && vite.signalCode === null) {
-    vite.kill("SIGTERM");
-    await Promise.race([once(vite, "close"), sleep(3000)]);
+  for (const handle of [goVite, go, vite]) {
+    if (handle && handle.exitCode === null && handle.signalCode === null) {
+      const closed = once(handle, "close");
+      handle.kill("SIGTERM");
+      await Promise.race([closed, sleep(3000)]);
+      if (handle.exitCode === null && handle.signalCode === null) handle.kill("SIGKILL");
+    }
   }
   if (child && child.exitCode === null && child.signalCode === null) {
     child.kill("SIGTERM");
