@@ -90,13 +90,18 @@ func TestReadmeInstallSectionsNameRealCommands(t *testing.T) {
 			t.Fatalf("candidate section missing %q", phrase)
 		}
 	}
+	if strings.Contains(migrate, "--auth-local=trust") || strings.Contains(migrate, "--auth-host=trust") || strings.Contains(migrate, "--auth=trust") {
+		t.Fatal("README migration rehearsal must require authentication")
+	}
 	for _, phrase := range []string{
 		`export MIGRATIONS_DIR="$ccp_checkout/migrations"`,
 		`export DATABASE_URL="postgres://postgres@127.0.0.1:54329/postgres?sslmode=disable"`,
 		`"$ccp_checkout/bin/migrate"`,
 		"SELECT count(*) FROM schema_migrations;",
 		"INFO migrations complete applied=[]",
-		"sudo pg_dropcluster --stop 16 ccpdispose",
+		`--auth=scram-sha-256 --username=postgres`,
+		`-h 127.0.0.1 -p 54329`,
+		`pg_ctl -D "${ccp_db:?missing temporary cluster path}/data" -m fast -w stop`,
 	} {
 		if !strings.Contains(migrate, phrase) {
 			t.Fatalf("migration section missing %q", phrase)

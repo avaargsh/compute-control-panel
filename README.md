@@ -102,16 +102,21 @@ The installed `migrate` binary requires **PostgreSQL 16 or newer** and rejects o
 
 For a first run on a **fresh, disposable PostgreSQL instance**, provision the six restricted roles separately as a database administrator. PostgreSQL roles are cluster-wide; do not run these statements against a shared instance. These examples set no passwords or memberships and do not configure runtime service authentication. For an existing instance, ask its DBA to check any existing roles against the migration requirements rather than recreating or changing them.
 
-On Ubuntu 24.04 the PostgreSQL 16 packages and a second, localhost-only cluster are:
+Use a PostgreSQL 16 or newer installation that provides `initdb`, `pg_ctl`, and `psql` on `PATH`, plus OpenSSL. Run this as a normal OS user in a fresh Bash shell. It creates a private, disposable database and listens only on loopback. Do not reuse a shared server. Stop if any startup command fails or if port 54329 is occupied.
 
 ```bash
-sudo apt-get install -y postgresql-16 postgresql-client-16
-sudo pg_createcluster 16 ccpdispose --port=54329 --locale=C.UTF-8 -- --auth-local=trust --auth-host=trust --username=postgres
-sudo pg_ctlcluster 16 ccpdispose start
-pg_lsclusters
+ccp_db="$(mktemp -d)"
+export PGPASSWORD="$(openssl rand -hex 24)"
+test -n "$PGPASSWORD"
+( umask 077; printf '%s\n' "$PGPASSWORD" > "$ccp_db/init-password" )
+initdb -D "$ccp_db/data" --no-locale --encoding=UTF8 \
+  --auth=scram-sha-256 --username=postgres --pwfile="$ccp_db/init-password"
+rm -f "$ccp_db/init-password"
+pg_ctl -D "$ccp_db/data" -l "$ccp_db/server.log" \
+  -o "-h 127.0.0.1 -p 54329 -c unix_socket_directories=" -w start
 ```
 
-Package installation may also create the default `16/main` cluster on port 5432. Do not create roles there. The `ccpdispose` row must show port `54329` and status `online`. Trust authentication is only for this disposable localhost cluster, so the administrator URL below has no password. Do not use that authentication, that port, or these role statements on a shared or remote instance.
+Keep using the same shell. The local administrator password is random and comes from `PGPASSWORD`, not the URL. Do not print it or reuse it. These commands are only for the temporary database; they do not configure a production deployment.
 
 `bin/migrate` does not run the role statements. Apply them with `psql`:
 
@@ -159,16 +164,18 @@ The two lines are the same integer. A mismatch means the ledger and this checkou
 
 With an absolute `MIGRATIONS_DIR` you can invoke the installed binary from any working directory. If unset, it looks for `./migrations` relative to your working directory. A missing directory, or one without SQL migrations, fails before contacting PostgreSQL. There is no dry-run or rollback command; help and version do not validate database connectivity.
 
-Remove the disposable cluster and the local build outputs when finished. Dropping the cluster removes its databases and the six roles:
+Remove the disposable cluster and the local build outputs when finished. Only remove the temporary directory created by this procedure:
 
 ```bash
-sudo pg_dropcluster --stop 16 ccpdispose
+pg_ctl -D "${ccp_db:?missing temporary cluster path}/data" -m fast -w stop
+rm -rf -- "$ccp_db"
+unset PGPASSWORD DATABASE_URL MIGRATIONS_DIR ccp_db
 make clean
 rm -f "dist/ccp-candidate-$(git rev-parse HEAD)-linux-$(go env GOARCH).tar.gz" \
   "dist/ccp-candidate-$(git rev-parse HEAD)-linux-$(go env GOARCH).tar.gz.sha256"
 ```
 
-`pg_lsclusters` no longer lists `ccpdispose`. `bin/` is gone. The two `dist/` files named above are gone. The package-created `16/main` cluster and the PostgreSQL packages remain; this teardown does not remove them.
+The private temporary database, `bin/`, and the two listed artifacts are removed. Database installations and other clusters are unchanged.
 
 ## Interview highlights
 
