@@ -41,7 +41,9 @@ func validPDJobSetDeleteRequest(req Request, plan PDJobSetPlan, namespace string
 	return validPDJobSetPlan(plan) && validPDJobSetCreateRequest(create, plan) &&
 		validKubeName(namespace) && req.Validate() == nil && req.Kind == operation.Delete &&
 		req.TenantID == plan.TenantID && req.WorkloadID == plan.WorkloadID &&
-		req.ProviderID == plan.ProviderID && req.DesiredGeneration > plan.Generation &&
+		req.ProviderID == plan.ProviderID && req.OperationID != create.OperationID &&
+		req.IdempotencyKey != create.IdempotencyKey &&
+		req.RequestDigest == create.RequestDigest && req.DesiredGeneration == plan.Generation &&
 		req.TargetResourceID == namespace+"/"+pdJobSetName(create) &&
 		acceptableJobUID(req.TargetResourceUID)
 }
