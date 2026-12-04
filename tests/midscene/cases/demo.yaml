@@ -5,15 +5,23 @@ cases:
     steps:
       - aiAssert: The Compute Control Panel dashboard visibly identifies itself as a demo with simulated data, not real GPU monitoring.
       - aiAssert: The workspace has Dashboard, Clusters, and GPUs navigation.
+      - ccp.verifyPage:
+          page: Dashboard
   - name: Find GPU inventory from the dashboard
     steps:
       - aiAct: Click the GPUs navigation button in the sidebar.
       - aiAssert: The workspace breadcrumb shows GPUs and the synthetic-data warning remains visible.
+      - ccp.verifyPage:
+          page: GPUs
   - name: Navigate to clusters
     steps:
       - aiAct: Click the Clusters navigation button in the sidebar.
       - aiAssert: The workspace breadcrumb shows Clusters and the synthetic-data warning remains visible.
+      - ccp.verifyPage:
+          page: Clusters
   - name: Return to the dashboard
     steps:
       - aiAct: Click GPUs in the sidebar, then click Dashboard in the sidebar.
       - aiAssert: The workspace breadcrumb shows Dashboard and the resource overview heading is visible.
+      - ccp.verifyPage:
+          page: Dashboard
