@@ -54,8 +54,10 @@ class WorkflowTriggerTest(unittest.TestCase):
             "types: [opened, synchronize, reopened, ready_for_review, edited]",
             source,
         )
-        self.assertIn("BASE_REF_CHANGED: ${{ github.event.changes.base.ref != null }}", source)
-        self.assertIn('"$EVENT_ACTION" "$BASE_REF_CHANGED"', source)
+        invocation = next(line for line in source.splitlines() if "kueue_kind_gate.py scope" in line)
+        self.assertTrue(invocation.rstrip().endswith('"$HEAD_SHA" >> "$GITHUB_OUTPUT"'))
+        self.assertNotIn("EVENT_ACTION:", source)
+        self.assertNotIn("BASE_REF_CHANGED:", source)
 
     def test_same_head_kind_runs_are_serialized_and_superseded(self):
         source = WORKFLOW.read_text(encoding="utf-8")
@@ -64,18 +66,6 @@ class WorkflowTriggerTest(unittest.TestCase):
         self.assertIn("github.event.changes.base.ref", group)
         self.assertNotIn("head.sha", group)
         self.assertIn("cancel-in-progress: true", source)
-
-    def test_metadata_only_edit_does_not_require_kind(self):
-        with patch.object(kueue_kind_gate, "git", return_value=HEAD.encode()) as git:
-            self.assertEqual(kueue_kind_gate.scope("pull_request", BASE, HEAD, "edited", False), "unrelated")
-        self.assertEqual(git.call_count, 1)
-
-    def test_base_ref_edit_still_requires_kind(self):
-        with patch.object(kueue_kind_gate, "git", side_effect=[
-            HEAD.encode(), BASE.encode(), b"internal/provider/kueue_adapter.go\0"
-        ]):
-            self.assertEqual(kueue_kind_gate.scope("pull_request", BASE, HEAD, "edited", True), "required")
-
 
     def test_stacked_identity_console_and_pool_targets_without_widening_push(self):
         source = WORKFLOW.read_text(encoding="utf-8")
