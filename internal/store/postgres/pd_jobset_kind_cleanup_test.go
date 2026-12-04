@@ -1,10 +1,14 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -15,8 +19,8 @@ import (
 // The runner starts this test in a different process from canonical staging,
 // with a separate name-scoped ServiceAccount. It reads the original CREATE
 // pin from PostgreSQL; no in-memory binding or caller-supplied UID adoption.
-// The DELETE request is a disposable fixture, not an authorized product
-// cleanup Operation or a physical GPU release receipt.
+// Fixture-only source revocation authorizes the canonical cleanup Operation.
+// The real worker is killed before reconciliation; no GPU release is inferred.
 func TestPDPostgresKubeJobSetCleanup(t *testing.T) {
 	if os.Getenv("CCP_PD_KIND_CLEANUP_MODE") == "" {
 		t.Skip("requires disposable Kind cleanup harness")
@@ -32,7 +36,7 @@ func TestPDPostgresKubeJobSetCleanup(t *testing.T) {
 		"DATABASE_URL", "CCP_PD_KIND_BINDING_DSN", "CCP_PD_KIND_API_URL",
 		"CCP_PD_KIND_CA_PATH", "CCP_PD_KIND_CLEANUP_TOKEN_PATH",
 		"CCP_PD_KIND_RECEIPT_PATH", "CCP_PD_KIND_CLEANUP_RECEIPT_PATH",
-		"CCP_PD_KIND_JOBSET_NAME",
+		"CCP_PD_KIND_JOBSET_NAME", "CCP_PD_KIND_STAGE_BINARY",
 	} {
 		if os.Getenv(key) == "" {
 			t.Fatalf("missing cleanup fixture field %s", key)
@@ -70,7 +74,7 @@ func TestPDPostgresKubeJobSetCleanup(t *testing.T) {
 		t.Fatalf("original CREATE pin not recovered: %v", err)
 	}
 	req := provider.Request{
-		OperationID: "pd-delete-operation-" + plan.IntentID,
+		OperationID: pdCleanupID(plan.IntentID),
 		TenantID:    plan.TenantID, WorkloadID: plan.WorkloadID, ProviderID: plan.ProviderID,
 		IdempotencyKey: "pd-delete-" + plan.IntentID, RequestDigest: "sha256:" + plan.IntentID,
 		DesiredGeneration: plan.Generation, Kind: operation.Delete,
@@ -84,6 +88,19 @@ func TestPDPostgresKubeJobSetCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dedicated cleanup adapter: %v", err)
 	}
+	repo, err := NewRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := PDIntentOwner{TenantID: plan.TenantID}
+	var poolID string
+	if err := db.QueryRowContext(ctx, `SELECT i.project_id,i.owner_service,i.owner_resource_type,i.owner_resource_id,p.pool_id
+		FROM public.compute_pd_intents i JOIN public.compute_pd_promotions p ON p.intent_id=i.intent_id
+		WHERE i.intent_id=$1 AND i.tenant_id=$2`, plan.IntentID, plan.TenantID).
+		Scan(&owner.ProjectID, &owner.Service, &owner.ResourceType, &owner.ResourceID, &poolID); err != nil {
+		t.Fatal(err)
+	}
+	var cleanup operation.Operation
 	var result operation.Observation
 	if mode == "delete" {
 		// Inspect may not claim absence (or success) before a DELETE intent.
@@ -103,9 +120,135 @@ func TestPDPostgresKubeJobSetCleanup(t *testing.T) {
 			ns, req.TenantID, req.OperationID).Scan(&count); err != nil || count != 0 {
 			t.Fatalf("wrong UID wrote DELETE intent: count=%d err=%v", count, err)
 		}
-		ack, err := writer.Apply(ctx, req)
-		if err != nil || ack.OperationID != req.OperationID || ack.RequestDigest != req.RequestDigest {
-			t.Fatalf("real foreground DELETE: %+v %v", ack, err)
+		// Cleanup requires an explicit independent revocation, not mere expiry
+		// or a request from a mismatched owner.
+		if _, _, err := repo.AcceptPDCleanupOperation(ctx, owner, plan.IntentID, "cleanup-kind"); !errors.Is(err, ErrPDCleanupBlocked) {
+			t.Fatalf("unrevoked source accepted cleanup: %v", err)
+		}
+		setRevoked := func(revoked bool) {
+			t.Helper()
+			if _, err := db.ExecContext(ctx, `UPDATE public.compute_pd_intent_fences SET revoked=$2,fence_version=fence_version+1
+				WHERE tenant_id=$1 AND workload_id=$3`, plan.TenantID, revoked, plan.WorkloadID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		setRevoked(true)
+		wrongOwner := owner
+		wrongOwner.ResourceID += "wrong"
+		if _, _, err := repo.AcceptPDCleanupOperation(ctx, wrongOwner, plan.IntentID, "cleanup-kind"); !errors.Is(err, ErrPDCleanupBlocked) {
+			t.Fatalf("wrong owner accepted cleanup: %v", err)
+		}
+		accepted, created, err := repo.AcceptPDCleanupOperation(ctx, owner, plan.IntentID, "cleanup-kind")
+		if err != nil || !created || accepted.Operation.ID != req.OperationID ||
+			accepted.Operation.TargetResourceUID != req.TargetResourceUID || accepted.Operation.TargetResourceID != req.TargetResourceID ||
+			accepted.Operation.Status != operation.Pending {
+			t.Fatalf("canonical cleanup acceptance: %+v %t %v", accepted, created, err)
+		}
+		again, created, err := repo.AcceptPDCleanupOperation(ctx, owner, plan.IntentID, "cleanup-kind-replay")
+		if err != nil || created || again != accepted {
+			t.Fatalf("cleanup acceptance replay: %+v %t %v", again, created, err)
+		}
+		if _, err := repo.ClaimOperation(ctx, owner.TenantID, req.OperationID, 1, "generic-worker", time.Minute); !errors.Is(err, operation.ErrTransition) {
+			t.Fatalf("generic worker acquired PD cleanup: %v", err)
+		}
+		const worker = "pd-cleanup-kind-worker"
+		claimed, err := repo.ClaimPDCleanupOperation(ctx, owner, plan.IntentID, accepted.Operation.Version, worker, 10*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		setRevoked(false)
+		if _, err := repo.StartPDCleanupOperation(ctx, owner, plan.IntentID, claimed.Operation.Version, worker, claimed.Operation.FenceToken); !errors.Is(err, ErrPDCleanupBlocked) {
+			t.Fatalf("restored source crossed start fence: %v", err)
+		}
+		setRevoked(true)
+		started, err := repo.StartPDCleanupOperation(ctx, owner, plan.IntentID, claimed.Operation.Version, worker, claimed.Operation.FenceToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		calls := 0
+		probe := func(context.Context, PDCleanupLease) error { calls++; return nil }
+		setRevoked(false)
+		if _, err := repo.WithCurrentPDCleanupFence(ctx, owner, plan.IntentID, started.Operation.Version, worker, started.Operation.FenceToken, probe); !errors.Is(err, ErrPDCleanupBlocked) || calls != 0 {
+			t.Fatalf("restored source crossed actual effect fence: %v calls=%d", err, calls)
+		}
+		setRevoked(true)
+		if _, err := repo.WithCurrentPDCleanupFence(ctx, owner, plan.IntentID, started.Operation.Version, worker, started.Operation.FenceToken+1, probe); !errors.Is(err, operation.ErrStaleLease) || calls != 0 {
+			t.Fatalf("stale token crossed effect fence: %v calls=%d", err, calls)
+		}
+		marker := filepath.Join(t.TempDir(), "deleted")
+		input, err := json.Marshal(map[string]any{"Owner": owner, "IntentID": plan.IntentID,
+			"Worker": worker, "ProviderID": plan.ProviderID, "PoolID": poolID,
+			"Version": started.Operation.Version, "Token": started.Operation.FenceToken, "Marker": marker})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(ctx, os.Getenv("CCP_PD_KIND_STAGE_BINARY"), "-test.run=^TestDisposablePDCleanupProcess$", "-test.v")
+		cmd.Env = append(os.Environ(), "CCP_PD_KIND_CLEANUP_CHILD=1")
+		cmd.Stdin = bytes.NewReader(input)
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		finished := make(chan error, 1)
+		go func() { finished <- cmd.Wait() }()
+		waited := false
+		defer func() {
+			if !waited {
+				_ = cmd.Process.Kill()
+				<-finished
+			}
+		}()
+		for {
+			if raw, err := os.ReadFile(marker); err == nil && string(raw) == "deleted\n" {
+				break
+			}
+			select {
+			case err := <-finished:
+				waited = true
+				t.Fatalf("cleanup child exited before ACK marker: %v", err)
+			case <-ctx.Done():
+				t.Fatal("cleanup ACK marker timeout")
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+		if err := cmd.Process.Kill(); err != nil {
+			t.Fatal(err)
+		}
+		err = <-finished
+		waited = true
+		var exited *exec.ExitError
+		if !errors.As(err, &exited) {
+			t.Fatalf("expected killed cleanup child: %v", err)
+		}
+		status, ok := exited.Sys().(syscall.WaitStatus)
+		if !ok || !status.Signaled() || status.Signal() != syscall.SIGKILL {
+			t.Fatal("cleanup process did not receive SIGKILL")
+		}
+		for {
+			var expired bool
+			if err := db.QueryRowContext(ctx, "SELECT clock_timestamp()>=$1::timestamptz", started.Operation.LeaseExpiresAt).Scan(&expired); err != nil {
+				t.Fatal(err)
+			}
+			if expired {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatal("cleanup lease expiry timeout")
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+		unknown, err := repo.ExpireOperationLease(ctx, owner.TenantID, req.OperationID, started.Operation.Version)
+		if err != nil || unknown.Status != operation.Unknown || unknown.FenceToken <= started.Operation.FenceToken {
+			t.Fatalf("cleanup lease not fenced UNKNOWN: %+v %v", unknown, err)
+		}
+		if _, err := repo.WithCurrentPDCleanupFence(ctx, owner, plan.IntentID, unknown.Version, worker, unknown.FenceToken, probe); err == nil || calls != 0 {
+			t.Fatalf("UNKNOWN cleanup was able to repeat Apply: %v", err)
+		}
+		lease, err := repo.BeginOperationReconciliation(ctx, owner.TenantID, req.OperationID, unknown.Version, "", 0, "pd-cleanup-inspector", 10*time.Second)
+		if err != nil {
+			t.Fatal(err)
 		}
 		for {
 			result, err = writer.Inspect(ctx, req)
@@ -129,11 +272,20 @@ func TestPDPostgresKubeJobSetCleanup(t *testing.T) {
 		}
 		// An acknowledged tombstone plus actual absence makes replay
 		// idempotent; no new object is synthesized to satisfy the request.
-		replay, err := writer.Apply(ctx, req)
-		if err != nil || replay != ack {
-			t.Fatalf("already-absent DELETE replay: %+v %v", replay, err)
+		cleanup, err = repo.ReconcileOperation(ctx, owner.TenantID, req.OperationID, lease.Version, "pd-cleanup-inspector", lease.FenceToken,
+			InspectionEvidence{ObservationID: "pd-cleanup-inspect-" + randomSuffix(t), EventID: "pd-cleanup-reconcile-" + randomSuffix(t),
+				CorrelationID: "pd-cleanup-corr-" + randomSuffix(t), Source: "jobset-controller-kind", AdapterVersion: "pd-jobset-v1alpha2", Observation: result})
+		if err != nil || cleanup.Status != operation.Succeeded {
+			t.Fatalf("cleanup failed independent reconciliation: %+v %v", cleanup, err)
 		}
 	} else {
+		cleanup, err = repo.GetOperation(ctx, owner.TenantID, req.OperationID)
+		if err != nil || cleanup.Status != operation.Succeeded {
+			t.Fatalf("missing canonical cleanup history: %+v %v", cleanup, err)
+		}
+		if _, err := repo.ClaimPDCleanupOperation(ctx, owner, plan.IntentID, cleanup.Version, "replay-worker", time.Minute); !errors.Is(err, operation.ErrTransition) {
+			t.Fatalf("terminal cleanup entered another lease: %v", err)
+		}
 		// Runner has created a same-name successor with a new UID after
 		// foreground GC. A fresh process must neither adopt nor delete it.
 		result, err = writer.Inspect(ctx, req)
@@ -166,6 +318,7 @@ func TestPDPostgresKubeJobSetCleanup(t *testing.T) {
 		"mode": mode, "uid": pinnedUID, "result": result.Result,
 		"reason": result.ReasonCode, "durable_tombstone": acknowledged,
 		"allocation_phase": allocationPhase, "physical_gpu_verified": false,
+		"cleanup_operation_status": cleanup.Status, "canonical_cleanup": true, "cleanup_sigkill": mode == "delete",
 		"released": false, "driver_unprepared": false, "cost_final": false,
 	})
 	if err != nil {
