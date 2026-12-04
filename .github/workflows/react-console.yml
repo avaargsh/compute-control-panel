@@ -23,18 +23,13 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0 immutable commit
         with:
           node-version: '22'
-      - name: Install pinned direct dependencies and resolve lockfile
-        run: npm install --no-audit --no-fund
+      - name: Install exact locked dependencies
+        run: npm ci --no-audit --no-fund
       - name: Run frontend contract tests
         run: npm test
       - name: Type-check React Console
         run: npm run typecheck
       - name: Build Demo and Live entry points
         run: npm run build
-      - name: Retain generated dependency lock for review
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 immutable commit
-        with:
-          name: ccp-react-console-package-lock
-          path: web/package-lock.json
-          if-no-files-found: error
-          retention-days: 7
+      - name: Verify dependency lock did not change
+        run: git diff --exit-code -- package-lock.json
