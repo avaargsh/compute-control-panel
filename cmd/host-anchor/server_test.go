@@ -35,7 +35,6 @@ func (a *blockingAnchorReader) Load(ctx context.Context) (hostidentity.HostRevoc
 	return hostidentity.HostRevocationCheckpoint{}, ctx.Err()
 }
 
-
 func TestServeAuthorityListenersLifecycle(t *testing.T) {
 	_, _, hostCAPEM, _ := newAnchorProcessTestCA(t, "host issuer")
 	clientCA, clientCAKey, _, clientRoots := newAnchorProcessTestCA(t, "runtime client")
