@@ -12,6 +12,8 @@ on:
       - 'internal/kubeinventory/**'
       - 'internal/httpapi/**'
       - 'internal/observation/**'
+      - 'Makefile'
+      - '.gitignore'
       - 'go.mod'
       - 'go.sum'
       - '.github/workflows/react-console.yml'
@@ -47,15 +49,36 @@ jobs:
         run: npm test
       - name: Type-check React Console
         run: npm run typecheck
-      - name: Build Demo and Live entry points
-        run: npm run build
+      - name: Require explicit assets for React-tagged build and preserve untagged builds
+        working-directory: .
+        run: |
+          set -euo pipefail
+          test ! -e web/dist
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          if GOTOOLCHAIN=local go build -mod=readonly -tags ccp_react -o "$RUNNER_TEMP/ccp-invalid" ./cmd/ccp-demo >"$log" 2>&1; then
+            echo "React build unexpectedly succeeded without assets" >&2
+            exit 1
+          fi
+          grep -F 'no matching files found' "$log"
+          GOTOOLCHAIN=local go test -mod=readonly ./internal/consoleui -run '^TestEmbeddedReactAssets$'
+          GOTOOLCHAIN=local go build -mod=readonly -o "$RUNNER_TEMP/ccp-plain-demo" ./cmd/ccp-demo
+          GOTOOLCHAIN=local go build -mod=readonly -o "$RUNNER_TEMP/ccp-plain-live" ./cmd/ccp-console
+      - name: Build opt-in embedded Demo and Live binaries
+        working-directory: .
+        run: |
+          set -euo pipefail
+          make build-react
+          for binary in ccp-demo ccp-console; do
+            "bin/react/$binary" -version | grep -F "(commit $GITHUB_SHA,"
+          done
+          GOTOOLCHAIN=local go test -mod=readonly -tags ccp_react -race -count=1 ./internal/consoleui -run '^TestEmbeddedReactAssets$'
       - name: Exercise React with the HTTPS fixture and actual Go Live process
         run: |
           set -euo pipefail
           chrome="$(command -v google-chrome || command -v chromium)"
           "$chrome" --version
-          GOTOOLCHAIN=local go build -mod=readonly -o "$RUNNER_TEMP/ccp-react-live" ../cmd/ccp-console
-          timeout 120s node tests/browser-smoke.mjs "$chrome" "$RUNNER_TEMP/ccp-react-live"
+          timeout 120s node tests/browser-smoke.mjs "$chrome" "$RUNNER_TEMP/ccp-plain-live"
       - name: Exercise built React assets with the actual Go Demo and Live handlers
         working-directory: .
         env:
@@ -74,5 +97,18 @@ jobs:
           grep -Eq '^--- PASS: TestReactLiveConsoleChromium ' "$log"
           grep -Fq 'react_go_demo=PASS source=synthetic handler=actual physical_gpu=false' "$log"
           grep -Fq 'react_go_live=PASS handler=actual auth=actual inventory=https-fixture expiry=verified physical_gpu=false' "$log"
+      - name: Exercise standalone embedded binaries without the generated frontend on disk
+        working-directory: .
+        run: |
+          set -euo pipefail
+          chrome="$(command -v google-chrome || command -v chromium)"
+          mv web/dist "$RUNNER_TEMP/ccp-built-react"
+          trap 'mv "$RUNNER_TEMP/ccp-built-react" web/dist' EXIT
+          log="$(mktemp)"
+          timeout 120s node web/tests/embedded-smoke.mjs "$chrome" bin/react/ccp-demo bin/react/ccp-console "$RUNNER_TEMP/ccp-plain-demo" "$RUNNER_TEMP/ccp-plain-live" | tee "$log"
+          grep -F 'react_embedded_demo=PASS source=synthetic physical_gpu=false' "$log"
+          grep -F 'react_embedded_live=PASS auth=actual inventory=https-fixture logout=401 physical_gpu=false' "$log"
+          grep -F 'react_embedded_binaries=PASS assets_at_runtime=false node_at_runtime=false legacy_defaults=verified preflight=verified physical_gpu=false' "$log"
+          rm -f "$log"
       - name: Verify dependency lock did not change
         run: git diff --exit-code -- package-lock.json

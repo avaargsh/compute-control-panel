@@ -1,3 +1,7 @@
 # Local Makefile outputs. Do not commit compiled binaries.
 /bin/
 /dist/
+
+# React assets are generated from the pinned npm lock; never commit them.
+/web/dist/
+/web/node_modules/

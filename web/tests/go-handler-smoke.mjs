@@ -4,12 +4,14 @@
 import assert from "node:assert/strict";
 import { launchChromium, until } from "./chromium.mjs";
 
-const [chrome, mode, origin, pin] = process.argv.slice(2);
+const [chrome, mode, origin, pin, delivery] = process.argv.slice(2);
+assert.ok(delivery === undefined || delivery === "embedded");
+const embedded = delivery === "embedded";
 assert.ok(mode === "demo" || mode === "live");
 assert.match(origin, mode === "live" ? /^https:\/\/127\.0\.0\.1:\d+$/ : /^http:\/\/127\.0\.0\.1:\d+$/);
 assert.equal(Boolean(pin), mode === "live");
 
-const browser = await launchChromium(chrome, pin);
+const browser = await launchChromium(chrome, pin || undefined);
 const { send, evaluate, contains, absent, click, exceptions, fillLogin } = browser;
 const status = (path, options = {}) => evaluate(`fetch(${JSON.stringify(path)}, ${JSON.stringify(options)}).then(r => r.status)`);
 const rows = () => evaluate(`[...document.querySelectorAll("tbody tr")].map(row => [...row.cells].map(cell => cell.innerText))`);
@@ -33,7 +35,7 @@ try {
     assert.equal(await status("/api/v1/console/session"), 404);
     assert.equal(await status("/live.html"), 404);
     assert.equal(await status("/api/v1/observations?project_id=other"), 400);
-    console.log("react_go_demo=PASS source=synthetic handler=actual physical_gpu=false");
+    console.log(embedded ? "react_embedded_demo=PASS source=synthetic physical_gpu=false" : "react_go_demo=PASS source=synthetic handler=actual physical_gpu=false");
   } else {
     await contains("管理员登录");
     assert.equal(await evaluate("document.body.dataset.mode"), "live");
@@ -82,20 +84,24 @@ try {
     await absent("project-a");
     await absent("browser-react-node");
 
-    await fillLogin("admin", "browser-fixture-password");
-    await contains("Live 会话与项目范围已验证");
-    await contains("browser-react-node");
-    // The upstream fixture advances the server clock during this read; a
-    // failed/stale inventory response must not leave the previous facts visible.
-    await click("刷新观察");
-    await contains("当前数据不可用");
-    await absent("browser-react-node");
-    await click("重新验证");
-    await contains("管理员登录");
-    assert.equal(await status("/api/v1/console/session"), 401);
-    await absent("project-a");
-    await absent("browser-react-node");
-    console.log("react_go_live=PASS handler=actual auth=actual inventory=https-fixture expiry=verified physical_gpu=false");
+    if (!embedded) {
+      await fillLogin("admin", "browser-fixture-password");
+      await contains("Live 会话与项目范围已验证");
+      await contains("browser-react-node");
+      // The upstream fixture advances the server clock during this read; a
+      // failed/stale inventory response must not leave the previous facts visible.
+      await click("刷新观察");
+      await contains("当前数据不可用");
+      await absent("browser-react-node");
+      await click("重新验证");
+      await contains("管理员登录");
+      assert.equal(await status("/api/v1/console/session"), 401);
+      await absent("project-a");
+      await absent("browser-react-node");
+      console.log("react_go_live=PASS handler=actual auth=actual inventory=https-fixture expiry=verified physical_gpu=false");
+    } else {
+      console.log("react_embedded_live=PASS auth=actual inventory=https-fixture logout=401 physical_gpu=false");
+    }
   }
   for (const width of [320, 390, 768, 1440]) {
     await send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });

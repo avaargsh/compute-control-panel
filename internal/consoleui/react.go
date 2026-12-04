@@ -17,7 +17,7 @@ var reactAssetName = regexp.MustCompile(`^[A-Za-z0-9_-]+\.(js|css)$`)
 // ReactHandler composes a built React entry with an existing read-only API on
 // the same loopback origin. It neither authenticates nor creates a listener.
 // The caller explicitly selects the mode and supplies trusted build assets.
-// The legacy packaged UI does not call this handler yet.
+// The legacy packaged UI is selected independently.
 func ReactHandler(originHost, mode string, assets fs.FS, api http.Handler) (http.Handler, error) {
 	host, port, err := net.SplitHostPort(originHost)
 	n, portErr := strconv.Atoi(port)

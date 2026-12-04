@@ -4,7 +4,7 @@
 
 This workspace starts the React + TypeScript + Vite implementation for the three read-only product pages: Dashboard, Clusters and GPUs. Demo and Live use the same observation view model and components, but separate entry points and source checks.
 
-The existing Go-embedded Console remains the packaged UI in this increment. The built React assets now have a tested same-origin Go handler, but they are not yet embedded in the Go binary or selected by the Helm chart.
+The existing Go-embedded Console remains the default UI. The React preview can now be built into separate opt-in Go binaries; it is not selected by Docker, the candidate bundle, or the Helm chart.
 
 ## Development
 
@@ -40,6 +40,23 @@ Run Vite with a certificate valid for 127.0.0.1:
 
 The development proxy forwards only /api/v1 to the configured loopback API and translates an exact same-origin loopback HTTPS mutation to the configured upstream Host/Origin. Requests with missing or hostile Origin, non-same-origin Fetch Metadata, or conflicting HTTP/1 Host and HTTP/2 authority are never translated into trusted mutations. The proxy rejects non-loopback targets, mismatched HTTP/HTTPS modes, URL credentials and non-root paths; upstream TLS verification stays enabled. If the local API certificate uses a private CA, set NODE_EXTRA_CA_CERTS before starting Node. Live mode refuses to start without a local TLS certificate and key. Do not expose the Vite development server to a network.
 
+## Standalone opt-in binaries
+
+With Go 1.27.4 and Node 22, install the exact lock once and build from the repository root:
+
+    (cd web && npm ci && npm audit --audit-level=high)
+    make build-react
+
+This produces `bin/react/ccp-demo` and `bin/react/ccp-console` with the build identity and compiled frontend captured by `go:embed`. The generated `web/dist/` is not checked into source. A direct `go build -tags ccp_react` requires the built entry points and assets; a normal Go build does not require Node or the generated files. No Node, Vite server, runtime frontend directory, or external CDN is needed to run the binaries.
+
+Start the Demo preview (synthetic, loopback-only):
+
+    bin/react/ccp-demo -addr 127.0.0.1:8081 -ui-react
+
+For Live, follow the [Live Console local quickstart](LIVE-CONSOLE-LOCAL-QUICKSTART.md) with the same TLS credentials, bcrypt verifier, read-only Kubernetes configuration and exact origin. Use `bin/react/ccp-console` and replace `-ui-enable` with `-ui-react`. Use `-check-config` first; the offline preflight validates the embedded handler without listening or contacting Kubernetes. The React UI cannot be combined with `-ui-enable` or `-gpu-reference-enable`, since the preview does not implement the GPU-reference view. No fallback to another mode or UI is allowed if React is selected in an untagged binary.
+
+Omit `-ui-react` to keep the legacy Demo behavior or the Live API-only behavior; the Live legacy `-ui-enable` remains available in both builds. Regular `make build`, existing release packaging and chart defaults are unchanged. These are source-built previews, not signed release artifacts.
+
 ## Security and data semantics
 
 - Browser requests use same-origin credentials, cache no-store and redirect error.
@@ -63,12 +80,12 @@ The same workflow also runs Chromium against the built assets mounted through `c
       go test -p 1 -count=1 -timeout=120s -v ./cmd/ccp-demo ./cmd/ccp-console \
       -run '^TestReact(Demo|Live)ConsoleChromium$'
 
-The static adapter selects only the Demo or Live entry at `/`, only approved built JavaScript/CSS assets, and delegates only the existing observation/login/session/logout endpoints as appropriate. Live requires the exact loopback TLS origin; static routes have the legacy CSP/no-store/nosniff/frame protection. No default listener or packaged UI changes.
+The static adapter selects only the Demo or Live entry at `/`, only approved built JavaScript/CSS assets, and delegates only the existing observation/login/session/logout endpoints as appropriate. Live requires the exact loopback TLS origin; static routes have the legacy CSP/no-store/nosniff/frame protection. No default listener or legacy UI changes.
 
-The Go Demo test uses the existing synthetic reader. The Go Live test uses the real bcrypt administrator verification, HttpOnly Secure SameSite=Strict cookie, project-bound session, CSRF logout, observation projection and Kubernetes TLS/token adapter. The upstream Nodes remain a disposable HTTPS fixture. It verifies denied login, explicit zero, real dual-resource quantities, upstream denial and recovery without stale data, server-side logout, and expiration with a controlled server clock. No physical GPU, real cluster, installed Helm, or production package acceptance is claimed.
+The Go Demo test uses the existing synthetic reader. The Go Live test uses the real bcrypt administrator verification, HttpOnly Secure SameSite=Strict cookie, project-bound session, CSRF logout, observation projection and Kubernetes TLS/token adapter. The upstream Nodes remain a disposable HTTPS fixture. It verifies denied login, explicit zero, real dual-resource quantities, upstream denial and recovery without stale data, server-side logout, and expiration with a controlled server clock. The standalone binary gate runs both built commands in a disposable working directory with an empty PATH after moving `web/dist` away. It verifies untagged rejection, tagged default legacy Demo and API-only/legacy Live, config-only preflight, direct same-origin Demo and authenticated HTTPS Live in Chromium, upstream 403/recovery and server-confirmed logout. Server-clock expiry remains covered by the handler-level test, not the standalone process. No physical GPU, real cluster, installed Helm, or signed production package acceptance is claimed.
 
 ## Remaining delivery work
 
-1. Build the Vite assets into the Go embedded asset pipeline without exposing a second listener or changing the default service route boundary.
-2. Extend the Helm installation and upgrade smoke to verify the packaged React assets and the existing read-only ServiceAccount scope.
-3. Complete a security review before promoting this UI from development preview to a packaged product.
+1. Integrate the opt-in React binaries with the candidate bundle and Docker build, including third-party license/SBOM evidence.
+2. Extend Helm installation and upgrade smoke to verify the packaged React assets and existing read-only ServiceAccount scope.
+3. Complete feature parity (including GPU references) and an independent security review before promoting the UI from preview to a packaged product.
