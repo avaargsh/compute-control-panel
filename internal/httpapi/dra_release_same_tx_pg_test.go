@@ -277,6 +277,27 @@ func testDRAReleaseEvidenceSameTxPostgres(t *testing.T, reuseDriver, expireHisto
 		t.Fatalf("three-source preflight: %v", err)
 	}
 	if commitRelease {
+		// Rehydrate the exact immutable receipt through a fresh restricted
+		// connection, as a restarted controller must do. The final writer
+		// still correlates and independently checks all sources in its tx.
+		if !t.Run("restart_receipt_readback", func(t *testing.T) {
+			reopened, readDB, err := provider.OpenRestrictedDRAUnprepareReceiptJournal(ctx, u.String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer readDB.Close()
+			ref := provider.DRARecordedReceiptReference{
+				TenantID: scope.TenantID, ProviderID: scope.ProviderID, AllocationID: allocation,
+				ClusterID: scope.ClusterID, Namespace: scope.Namespace, SourceID: event.SourceID, EventID: event.EventID,
+			}
+			recovered, registered, dbTime, err := reopened.RecoverRecordedDRAUnprepare(ctx, ref)
+			if err != nil {
+				t.Fatal(err)
+			}
+			signed, verifier, now = recovered, registered, dbTime
+		}) {
+			t.FailNow()
+		}
 		testDRAReleaseCommit(t, ctx, db, writerDB, dsn, scope, ids, verifier, candidate, signed, now, ops)
 		return
 	}

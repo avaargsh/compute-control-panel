@@ -626,6 +626,24 @@ jobs:
             echo 'real PostgreSQL recorded receipt reader acceptance was skipped' >&2
             exit 1
           fi
+      - name: Require immutable DRA receipt restart recovery (no skip)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v -run '^TestRecoverRecordedDRAUnpreparePostgres$' ./internal/provider | tee dra-receipt-recovery-pg.log
+          for test in TestRecoverRecordedDRAUnpreparePostgres TestRecoverRecordedDRAUnpreparePostgres/missing_receipt TestRecoverRecordedDRAUnpreparePostgres/unchecked_role_denied TestRecoverRecordedDRAUnpreparePostgres/restart_exact_receipt TestRecoverRecordedDRAUnpreparePostgres/wrong_route_scope TestRecoverRecordedDRAUnpreparePostgres/forged_record_payload TestRecoverRecordedDRAUnpreparePostgres/revoked_signer; do
+            grep -F -- "--- PASS: $test " dra-receipt-recovery-pg.log
+          done
+          for field in tenant provider allocation cluster namespace source event; do
+            grep -F -- "--- PASS: TestRecoverRecordedDRAUnpreparePostgres/wrong_route_scope/$field " dra-receipt-recovery-pg.log
+          done
+          if grep -F -- '--- SKIP:' dra-receipt-recovery-pg.log; then
+            echo 'recorded receipt recovery skipped: no evidence' >&2
+            exit 1
+          fi
+          printf 'verified_dra_receipt_recovery_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
       - name: Require authenticated DRA receipt tenant isolation (no skip)
         shell: bash
         run: |
@@ -737,7 +755,7 @@ jobs:
         run: |
           set -euo pipefail
           go test -race -count=1 -v -run '^TestDRAReleaseCommitPostgres$' ./internal/httpapi | tee dra-release-commit.log
-          for test in TestDRAReleaseCommitPostgres TestDRAReleaseCommitPostgres/evidence_roles_cannot_release TestDRAReleaseCommitPostgres/evidence_roles_cannot_release/receipt_ingest_login TestDRAReleaseCommitPostgres/evidence_roles_cannot_release/kueue_binding_login TestDRAReleaseCommitPostgres/evidence_roles_cannot_release/history_reader_nologin TestDRAReleaseCommitPostgres/stale_evidence_no_write TestDRAReleaseCommitPostgres/outbox_failure_rolls_back TestDRAReleaseCommitPostgres/concurrent_exact_replay TestDRAReleaseCommitPostgres/exact_replay_and_conflicting_evidence; do
+          for test in TestDRAReleaseCommitPostgres TestDRAReleaseCommitPostgres/restart_receipt_readback TestDRAReleaseCommitPostgres/evidence_roles_cannot_release TestDRAReleaseCommitPostgres/evidence_roles_cannot_release/receipt_ingest_login TestDRAReleaseCommitPostgres/evidence_roles_cannot_release/kueue_binding_login TestDRAReleaseCommitPostgres/evidence_roles_cannot_release/history_reader_nologin TestDRAReleaseCommitPostgres/stale_evidence_no_write TestDRAReleaseCommitPostgres/outbox_failure_rolls_back TestDRAReleaseCommitPostgres/concurrent_exact_replay TestDRAReleaseCommitPostgres/exact_replay_and_conflicting_evidence; do
             grep -F -- "--- PASS: $test " dra-release-commit.log
           done
           if grep -F -- '--- SKIP:' dra-release-commit.log; then
