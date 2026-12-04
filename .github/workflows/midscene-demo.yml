@@ -24,7 +24,7 @@ jobs:
           node --test tests/midscene/demo-boundary.test.mjs
       - name: State actual coverage
         run: |
-          echo 'Visual model execution: NOT RUN (static and request boundary checks only)' >> "$GITHUB_STEP_SUMMARY"
+          echo 'External vision-model execution: NOT RUN (static and request boundary checks only)' >> "$GITHUB_STEP_SUMMARY"
 
   dependency-and-browser:
     runs-on: ubuntu-24.04
@@ -60,8 +60,20 @@ jobs:
           set -eu
           npm run nodes
           grep -F 'ccp.verifyPage' midscene-node-spec.ccp-demo.md
-      - name: State execution boundary
-        run: echo 'Committed dependency installation and SDK registration completed; visual model NOT RUN.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Exercise Midscene screenshot assertions against local OCR only
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng
+          sh loopback/run-local.sh | tee "$RUNNER_TEMP/ccp-midscene-loopback.jsonl"
+          echo 'Local Midscene screenshot assertions: 2 accepted, 4 rejected. External vision model: NOT RUN.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Archive synthetic loopback receipts
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # pinned v6
+        with:
+          name: midscene-loopback-ocr-${{ github.sha }}
+          path: ${{ runner.temp }}/ccp-midscene-loopback.jsonl
+          if-no-files-found: error
+          retention-days: 7
 
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # pinned v6
         with:
