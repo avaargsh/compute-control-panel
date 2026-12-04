@@ -6,7 +6,9 @@ def assignments: .status.admission.podSetAssignments | sort_by(.name);
 ($w.items | map(select(.status.admission.clusterQueue == $q.metadata.name and .metadata.uid != $uid) |
   select(reserved or admitted) |
   {uid:.metadata.uid,reserved:reserved,admitted:admitted,assignments:assignments}) | sort_by(.uid)) as $others |
-select($q.metadata.uid == $q2.metadata.uid and $q.metadata.resourceVersion == $q2.metadata.resourceVersion and
+select($w.kind == "WorkloadList" and $w.apiVersion == "kueue.x-k8s.io/v1beta1" and
+  ($w.metadata.continue // "") == "" and ($w.items | type == "array") and
+  $q.metadata.uid == $q2.metadata.uid and $q.metadata.resourceVersion == $q2.metadata.resourceVersion and
   ($q.metadata.uid | type == "string" and length > 0) and
   ($q.metadata.resourceVersion | type == "string" and length > 0) and
   ($w.metadata.resourceVersion | type == "string" and length > 0) and
