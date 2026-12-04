@@ -76,7 +76,7 @@ func (s *pdJobSetDeleteAPI) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		var options struct {
 			PropagationPolicy string `json:"propagationPolicy"`
-			Preconditions struct {
+			Preconditions     struct {
 				UID             string `json:"uid"`
 				ResourceVersion string `json:"resourceVersion"`
 			} `json:"preconditions"`
