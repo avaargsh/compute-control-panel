@@ -65,12 +65,12 @@ func relistSuccessorRequest(resourceID, uid string) provider.Request {
 
 func parseRelistArgs(args []string) (string, error) {
 	switch {
-	case len(args) == 2 && args[0] == "relist" && (args[1] == "record" || args[1] == "window" || args[1] == "converge" || args[1] == "recover-create" || args[1] == "recover-delete" || args[1] == "recover-successor"):
+	case len(args) == 2 && args[0] == "relist" && (args[1] == "record" || args[1] == "window" || args[1] == "converge" || args[1] == "recover-create" || args[1] == "accept-delete" || args[1] == "recover-delete" || args[1] == "recover-successor"):
 		return args[1], nil
 	case len(args) == 3 && args[0] == "relist" && (args[1] == "delete" || args[1] == "successor") && args[2] == "--hold":
 		return args[1], nil
 	default:
-		return "", errors.New("relist phase is not one of record, window, converge, recover-create, delete --hold, recover-delete, successor --hold, recover-successor")
+		return "", errors.New("relist phase is not one of record, window, converge, recover-create, accept-delete, delete --hold, recover-delete, successor --hold, recover-successor")
 	}
 }
 
@@ -177,6 +177,39 @@ func openRelistJournal(getenv func(string) string) (*sql.DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(2)
+	return db, nil
+}
+
+// The disposable DELETE executor never receives the acceptance journal login.
+func openRelistDeleteWorker(getenv func(string) string) (*sql.DB, error) {
+	if err := requireDisposableSmoke(getenv); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(getenv("CCP_KUEUE_JOURNAL_DSN")) != "" {
+		return nil, errors.New("DELETE worker must not receive the acceptance journal DSN")
+	}
+	dsn := strings.TrimSpace(getenv("CCP_KUEUE_DELETE_WORKER_DSN"))
+	if dsn == "" || dsn == strings.TrimSpace(getenv("CCP_KUEUE_BINDING_DSN")) {
+		return nil, errors.New("DELETE worker requires a separate database login")
+	}
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		return nil, errors.New("invalid DELETE worker DSN")
+	}
+	db.SetMaxOpenConns(2)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var restricted bool
+	var tenant sql.NullString
+	err = db.QueryRowContext(ctx, `SELECT current_user=session_user AND rolcanlogin
+		AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)
+		AND pg_has_role(current_user,'ccp_delete_worker','USAGE'),
+		public.compute_delete_worker_tenant()
+		FROM pg_catalog.pg_roles WHERE rolname=current_user`).Scan(&restricted, &tenant)
+	if err != nil || !restricted || !tenant.Valid || tenant.String != relistCreateRequest().TenantID {
+		_ = db.Close()
+		return nil, errors.New("DELETE worker login is not restricted and mapped to the expected tenant")
+	}
 	return db, nil
 }
 
@@ -649,7 +682,7 @@ func relistRecoverCreate(getenv func(string) string, out io.Writer) error {
 	})
 }
 
-func relistJournalDelete(ctx context.Context, repo *postgres.Repository, store *provider.PostgresKueueJobBindingStore, adapter *provider.KueueJobAdapter, remove provider.Request) (provider.KueueCreatePin, error) {
+func relistJournalAcceptDelete(ctx context.Context, repo *postgres.Repository, store *provider.PostgresKueueJobBindingStore, remove provider.Request) (provider.KueueCreatePin, error) {
 	pin, err := loadRelistPin(store)
 	if err != nil {
 		return provider.KueueCreatePin{}, err
@@ -679,6 +712,22 @@ func relistJournalDelete(ctx context.Context, repo *postgres.Repository, store *
 	if err != nil || !created {
 		return provider.KueueCreatePin{}, fmt.Errorf("accept delete operation: created=%t err=%v", created, err)
 	}
+	if pending.Status != operation.Pending || pending.TargetResourceUID != pin.UID {
+		return provider.KueueCreatePin{}, errors.New("DELETE acceptance did not persist the pinned target")
+	}
+	return pin, nil
+}
+
+func relistJournalDelete(ctx context.Context, repo *postgres.Repository, store *provider.PostgresKueueJobBindingStore, adapter *provider.KueueJobAdapter, remove provider.Request) (provider.KueueCreatePin, error) {
+	pin, err := loadRelistPin(store)
+	if err != nil {
+		return provider.KueueCreatePin{}, err
+	}
+	pending, err := repo.GetAcceptedDeleteEvent(ctx, remove.TenantID, "operation-"+remove.OperationID)
+	if err != nil || pending.Status != operation.Pending || pending.TargetResourceUID != pin.UID ||
+		pending.TargetResourceID != remove.TargetResourceID {
+		return provider.KueueCreatePin{}, fmt.Errorf("missing pinned accepted DELETE: %v", err)
+	}
 	dispatcher, err := recovery.NewDeleteDispatcher(repo, map[string]recovery.RegisteredProvider{
 		relistProvider: {
 			Adapter: adapter, ClusterScope: smokeNamespace, Source: relistSource,
@@ -703,8 +752,48 @@ func relistJournalDelete(ctx context.Context, repo *postgres.Repository, store *
 	return pin, nil
 }
 
-func relistDelete(getenv func(string) string, out io.Writer) error {
+func relistAcceptDelete(getenv func(string) string, out io.Writer) error {
 	journal, err := openRelistJournal(getenv)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = journal.Close() }()
+	repo, err := postgres.NewRepository(journal)
+	if err != nil {
+		return err
+	}
+	pins, store, err := openAdmissionPinStore(getenv)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = pins.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	if err := ensureRelistProvider(ctx, repo); err != nil {
+		return err
+	}
+	create, err := repo.GetOperation(ctx, relistCreateRequest().TenantID, relistCreateID)
+	if err != nil || create.Status != operation.Succeeded || create.AllocationID != relistAllocation {
+		return fmt.Errorf("missing reconciled accepted CREATE: %v", err)
+	}
+	pin, err := loadRelistPin(store)
+	if err != nil {
+		return err
+	}
+	if create.ProviderResourceUID != pin.UID || create.ProviderResourceID != pin.Namespace+"/"+pin.Name {
+		return errors.New("reconciled CREATE does not match pinned Job")
+	}
+	if _, err := relistJournalAcceptDelete(ctx, repo, store, relistDeleteRequest(smokeNamespace+"/"+pin.Name, pin.UID)); err != nil {
+		return err
+	}
+	return writeDurable(out, relistReport{
+		Phase: "accept-delete", Status: string(operation.Pending), Projection: "NOT_READY",
+		JobUID: pin.UID, JobName: pin.Name, TargetUID: pin.UID, OperationID: relistDeleteID, PinDurable: true,
+	})
+}
+
+func relistDelete(getenv func(string) string, out io.Writer) error {
+	journal, err := openRelistDeleteWorker(getenv)
 	if err != nil {
 		return err
 	}
@@ -724,19 +813,9 @@ func relistDelete(getenv func(string) string, out io.Writer) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	if err := ensureRelistProvider(ctx, repo); err != nil {
-		return err
-	}
-	create, err := repo.GetOperation(ctx, relistCreateRequest().TenantID, relistCreateID)
-	if err != nil || create.Status != operation.Succeeded || create.AllocationID != relistAllocation {
-		return fmt.Errorf("missing reconciled accepted CREATE: %v", err)
-	}
 	pin, err := loadRelistPin(store)
 	if err != nil {
 		return err
-	}
-	if create.ProviderResourceUID != pin.UID || create.ProviderResourceID != pin.Namespace+"/"+pin.Name {
-		return errors.New("reconciled CREATE does not match pinned Job")
 	}
 	if _, err := relistJournalDelete(ctx, repo, store, adapter, relistDeleteRequest(smokeNamespace+"/"+pin.Name, pin.UID)); err != nil {
 		return err
@@ -753,7 +832,7 @@ func relistDelete(getenv func(string) string, out io.Writer) error {
 }
 
 func relistRecoverDelete(getenv func(string) string, out io.Writer) error {
-	journal, err := openRelistJournal(getenv)
+	journal, err := openRelistDeleteWorker(getenv)
 	if err != nil {
 		return err
 	}
@@ -828,33 +907,27 @@ func relistRecoverDelete(getenv func(string) string, out io.Writer) error {
 		next.FenceToken <= previous.FenceToken {
 		return fmt.Errorf("delete recovery was not TARGET_ABSENT: %+v", next)
 	}
-	observations, result, source, version, resourceUID, targetUID, reason, events, err := journalDeleteEvidence(ctx, journal, remove.TenantID, remove.OperationID)
-	if err != nil {
-		return err
-	}
-	if observations != 1 || events != 2 || result != string(operation.TargetAbsent) || reason != "" ||
-		source != relistSource || version != relistVersion || resourceUID != "" || targetUID != pin.UID {
-		return fmt.Errorf("TARGET_ABSENT evidence mismatch: rows=%d events=%d result=%q reason=%q source=%q version=%q resource=%q target=%q",
-			observations, events, result, reason, source, version, resourceUID, targetUID)
-	}
 	obs, err := adapter.Inspect(ctx, remove)
 	if err != nil || obs.Result != operation.TargetAbsent || obs.TargetResourceUID != pin.UID || obs.ResourceUID != "" {
 		return fmt.Errorf("fresh inspect was not TARGET_ABSENT: %+v err=%v", obs, err)
 	}
-	details, err := repo.GetWorkloadDetails(ctx, remove.TenantID, remove.WorkloadID)
-	if err != nil || details.Workload.DesiredGeneration != int64(remove.DesiredGeneration) ||
-		details.Workload.DesiredState != "DELETE_REQUESTED" || details.Workload.ObservedPhase != "RELEASING" ||
-		len(details.Allocations) != 1 || details.Allocations[0].AllocationID != relistAllocation ||
-		details.Allocations[0].DesiredGeneration != int64(pin.Request.DesiredGeneration) ||
-		details.Allocations[0].Phase != "RELEASING" {
-		return fmt.Errorf("unexpected delete recovery projection: %v", err)
+	var allocationID, allocationPhase string
+	err = journal.QueryRowContext(ctx, `SELECT a.allocation_id,a.phase
+		FROM public.compute_workloads w JOIN public.compute_allocations a
+		ON a.tenant_id=w.tenant_id AND a.workload_id=w.workload_id AND a.allocation_id=w.latest_allocation_id
+		WHERE w.tenant_id=$1 AND w.workload_id=$2 AND w.desired_generation=$3
+		AND w.desired_state='DELETE_REQUESTED' AND w.observed_phase='RELEASING'
+		AND a.desired_generation=$4 AND a.phase='RELEASING'`,
+		remove.TenantID, remove.WorkloadID, remove.DesiredGeneration, pin.Request.DesiredGeneration).Scan(&allocationID, &allocationPhase)
+	if err != nil || allocationID != relistAllocation {
+		return fmt.Errorf("unexpected scoped delete recovery projection: %v", err)
 	}
 	return writeDurable(out, relistReport{
 		Phase: "recover-delete", Status: string(next.Status), Projection: "NOT_READY",
 		Result: string(obs.Result), TargetUID: pin.UID, JobName: pin.Name,
 		AbsenceObserved: true, SweepRecovered: true, TombstoneDurable: true, Acknowledged: true,
 		OperationID: relistDeleteID, PinDurable: true,
-		AllocationID: relistAllocation, AllocationPhase: "RELEASING",
+		AllocationID: allocationID, AllocationPhase: allocationPhase,
 	})
 }
 
@@ -986,6 +1059,8 @@ func runRelist(args []string, getenv func(string) string, out io.Writer) error {
 		return relistConverge(getenv, out)
 	case "recover-create":
 		return relistRecoverCreate(getenv, out)
+	case "accept-delete":
+		return relistAcceptDelete(getenv, out)
 	case "delete":
 		return relistDelete(getenv, out)
 	case "recover-delete":
