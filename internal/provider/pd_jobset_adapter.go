@@ -90,11 +90,24 @@ type pdJobSetSpec struct {
 	ReplicatedJobs []pdJobSetReplicatedJob `json:"replicatedJobs"`
 }
 
+type pdJobSetReplicatedJobStatus struct {
+	Name   string `json:"name"`
+	Active *int32 `json:"active"`
+}
+
+type pdJobSetStatus struct {
+	// JobSet documents nil executionAttempts as a JobSet that has never
+	// executed (for example, a newly created suspended JobSet).
+	ExecutionAttempts    *int32                         `json:"executionAttempts,omitempty"`
+	ReplicatedJobsStatus []pdJobSetReplicatedJobStatus `json:"replicatedJobsStatus,omitempty"`
+}
+
 type pdJobSetObject struct {
-	APIVersion string       `json:"apiVersion"`
-	Kind       string       `json:"kind"`
-	Metadata   pdJobSetMeta `json:"metadata"`
-	Spec       pdJobSetSpec `json:"spec"`
+	APIVersion string         `json:"apiVersion"`
+	Kind       string         `json:"kind"`
+	Metadata   pdJobSetMeta   `json:"metadata"`
+	Spec       pdJobSetSpec   `json:"spec"`
+	Status     *pdJobSetStatus `json:"status,omitempty"`
 }
 
 func (a *PDJobSetAdapter) expected(req Request) pdJobSetObject {
@@ -144,8 +157,9 @@ func (a *PDJobSetAdapter) expected(req Request) pdJobSetObject {
 
 // PDJobSetAdapter creates a single inert, suspended JobSet and binds its
 // actual Kubernetes UID using the existing durable binding-store contract.
-// It is NOT a live PD deployment writer. In particular, it never unsuspends
-// the JobSet or claims GPU readiness, and DELETE is not implemented here.
+// It is NOT a live PD deployment writer. It never unsuspends the JobSet or
+// claims GPU readiness. DELETE is limited to a controller-observed, never-
+// executed inert staging JobSet; live PD teardown requires DRA/driver evidence.
 // Production requires a restricted durable store and trusted Intent loader.
 type PDJobSetAdapter struct {
 	wire       *KueueJobAdapter
@@ -233,11 +247,20 @@ func (a *PDJobSetAdapter) get(ctx context.Context, req Request) (pdJobSetObject,
 }
 
 func (a *PDJobSetAdapter) Apply(ctx context.Context, req Request) (Acknowledgement, error) {
-	if a == nil || a.wire == nil || !validPDJobSetCreateRequest(req, a.plan) {
+	if a == nil || a.wire == nil {
 		return Acknowledgement{}, ErrInvalidRequest
 	}
 	if err := ctx.Err(); err != nil {
 		return Acknowledgement{}, err
+	}
+	if req.Kind == operation.Delete {
+		if !validPDJobSetDeleteRequest(req, a.plan, a.wire.namespace) {
+			return Acknowledgement{}, ErrInvalidRequest
+		}
+		return a.applyDelete(ctx, req)
+	}
+	if !validPDJobSetCreateRequest(req, a.plan) {
+		return Acknowledgement{}, ErrInvalidRequest
 	}
 	pin, pinned, err := a.wire.lookupPin(req)
 	if err != nil {
@@ -296,16 +319,23 @@ func (a *PDJobSetAdapter) Apply(ctx context.Context, req Request) (Acknowledgeme
 	return Acknowledgement{OperationID: req.OperationID, RequestDigest: req.RequestDigest}, nil
 }
 
-// Inspect resolves only UID-pinned JobSet creation. Unpinned presence is
-// OPERATION_IN_PROGRESS (persistent UNKNOWN), not RESOURCE_PRESENT. Absence
-// cannot prove OPERATION_NOT_APPLIED_FINAL. Quota and DRA observations remain
-// independent and the provider never infers Allocation READY.
+// Inspect resolves only UID-pinned JobSet creation or a UID-fenced staging
+// DELETE. Neither result proves GPU readiness, DRA release or Allocation state.
 func (a *PDJobSetAdapter) Inspect(ctx context.Context, req Request) (operation.Observation, error) {
-	if a == nil || a.wire == nil || !validPDJobSetCreateRequest(req, a.plan) {
+	if a == nil || a.wire == nil {
 		return operation.Observation{}, ErrInvalidRequest
 	}
 	if err := ctx.Err(); err != nil {
 		return operation.Observation{}, err
+	}
+	if req.Kind == operation.Delete {
+		if !validPDJobSetDeleteRequest(req, a.plan, a.wire.namespace) {
+			return operation.Observation{}, ErrInvalidRequest
+		}
+		return a.inspectDelete(ctx, req)
+	}
+	if !validPDJobSetCreateRequest(req, a.plan) {
+		return operation.Observation{}, ErrInvalidRequest
 	}
 	pin, pinned, err := a.wire.lookupPin(req)
 	if err != nil {
