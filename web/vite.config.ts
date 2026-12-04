@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
-import { validateLocalAPITarget } from "./src/proxyTarget";
+import { liveProxyOrigin, validateLocalAPITarget } from "./src/proxyTarget";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const configuredMode = process.env.CCP_CONSOLE_MODE ?? "demo";
@@ -35,13 +35,19 @@ export default defineConfig({
     proxy: {
       "/api/v1": {
         target,
-        changeOrigin: true,
+        // Keep the incoming Host intact until the browser Origin is checked.
+        changeOrigin: consoleMode === "demo",
         secure: true,
         configure(proxy) {
-          proxy.on("proxyReq", (proxyRequest) => {
-            // The API accepts only its configured HTTPS origin. The local
-            // development proxy is the trusted same-origin browser boundary.
-            if (consoleMode === "live") proxyRequest.setHeader("Origin", target);
+          proxy.on("proxyReq", (proxyRequest, request) => {
+            // Preserve the Go API's exact-origin mutation boundary. Never
+            // translate a cross-site or missing Origin into an allowed one.
+            if (consoleMode === "live") {
+              if (request.method === "POST") {
+                proxyRequest.setHeader("Origin", liveProxyOrigin(request.headers, target));
+              }
+              proxyRequest.setHeader("Host", new URL(target).host);
+            }
           });
         },
       },

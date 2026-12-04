@@ -5,7 +5,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { X509Certificate, createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { createServer } from "node:https";
+import { createServer, request } from "node:https";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,7 +25,7 @@ let forbidden = false;
 let duplicate = false;
 let hold;
 let logoutAccepted = false;
-let child, ws, server;
+let child, ws, server, vite;
 let origin;
 
 function snapshot() {
@@ -70,12 +70,15 @@ try {
   server = createServer({ key: await readFile(key), cert: certificate }, async (req, res) => {
     try {
       const path = new URL(req.url, origin).pathname;
+      if (path.startsWith("/api/") && req.headers.host !== new URL(origin).host) return json(res, 421, {});
       const allowed = authenticated && req.headers.cookie === cookie;
+      const sameOriginMutation = req.headers.origin === origin &&
+        (req.headers["sec-fetch-site"] === undefined || req.headers["sec-fetch-site"] === "same-origin");
       if (path === "/api/v1/console/login" && req.method === "POST") {
         let body = "";
         for await (const chunk of req) body += chunk;
         const input = JSON.parse(body);
-        if (req.headers.origin !== origin || input.username !== "fixture-admin" || input.password !== "fixture-password") {
+        if (!sameOriginMutation || input.username !== "fixture-admin" || input.password !== "fixture-password") {
           return json(res, 401, {});
         }
         authenticated = true;
@@ -86,7 +89,7 @@ try {
         return allowed && authenticated ? json(res, 200, session) : json(res, 401, {});
       }
       if (path === "/api/v1/console/logout" && req.method === "POST") {
-        if (!allowed || req.headers.origin !== origin || req.headers["x-ccp-csrf"] !== session.csrf_token) {
+        if (!allowed || !sameOriginMutation || req.headers["x-ccp-csrf"] !== session.csrf_token) {
           return json(res, 403, {});
         }
         logoutAccepted = true;
@@ -166,8 +169,8 @@ try {
     if (!button || button.disabled) return false;
     button.click(); return true;
   })()`), true, "click " + label);
-  async function navigate(path) {
-    const result = await send("Page.navigate", { url: origin + path });
+  async function navigate(path, base = origin) {
+    const result = await send("Page.navigate", { url: base + path });
     assert.equal(result.errorText, undefined);
   }
 
@@ -191,14 +194,17 @@ try {
   await navigate("/live.html");
   await contains("管理员登录");
   await absent("fixture-worker");
-  await evaluate(`(() => {
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
-    for (const [input, value] of [[document.querySelector('input[autocomplete=username]'), "fixture-admin"],
-      [document.querySelector('input[type=password]'), "fixture-password"]]) {
-      setter.call(input, value); input.dispatchEvent(new Event("input", { bubbles: true }));
-    }
-  })()`);
-  await click("登录并读取授权资源");
+  async function fillLogin() {
+    await evaluate(`(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+      for (const [input, value] of [[document.querySelector('input[autocomplete=username]'), "fixture-admin"],
+        [document.querySelector('input[type=password]'), "fixture-password"]]) {
+        setter.call(input, value); input.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    })()`);
+    await click("登录并读取授权资源");
+  }
+  await fillLogin();
   await contains("Live 会话与项目范围已验证");
   assert.equal(await evaluate("document.cookie.includes('ccp_fixture') || localStorage.length || sessionStorage.length"), 0);
   await click("Clusters");
@@ -236,10 +242,51 @@ try {
   await contains("管理员登录");
   await until(() => logoutAccepted, "CSRF-protected fixture logout");
   await absent("fixture-project");
+  // Run the real Vite HTTPS development proxy, trusting only this fixture CA.
+  const root = resolve(dist, "..");
+  vite = spawn(process.execPath, [join(root, "node_modules/vite/bin/vite.js"), "--host", "127.0.0.1", "--port", "0", "--strictPort"], {
+    cwd: root,
+    env: { ...process.env, CCP_CONSOLE_MODE: "live", CCP_API_TARGET: origin,
+      CCP_DEV_TLS_CERT: cert, CCP_DEV_TLS_KEY: key, NODE_EXTRA_CA_CERTS: cert, NO_COLOR: "1" },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let viteOutput = "";
+  for (const stream of [vite.stdout, vite.stderr]) stream.on("data", (chunk) => { viteOutput += chunk; });
+  let proxyOrigin;
+  await until(() => {
+    assert.equal(vite.exitCode, null, "Vite failed to start");
+    proxyOrigin = viteOutput.match(/https:\/\/127\.0\.0\.1:\d+/)?.[0];
+    return Boolean(proxyOrigin);
+  }, "Vite HTTPS proxy", 15_000);
+  // Valid fixture credentials cannot repair a hostile/missing Origin.
+  for (const headers of [{ Origin: "https://example.invalid" }, {}, { Origin: origin },
+    { Origin: proxyOrigin, "Sec-Fetch-Site": "same-site" }]) {
+    const status = await new Promise((resolve, reject) => {
+      const req = request(proxyOrigin + "/api/v1/console/login", {
+        method: "POST", ca: certificate, headers: { ...headers, "Content-Type": "application/json" },
+      }, (res) => { res.resume(); res.on("end", () => resolve(res.statusCode)); });
+      req.on("error", reject);
+      req.end(JSON.stringify({ username: "fixture-admin", password: "fixture-password" }));
+    });
+    assert.equal(status, 401);
+    assert.equal(authenticated, false);
+  }
+  logoutAccepted = false;
+  await navigate("/live.html", proxyOrigin);
+  await contains("管理员登录");
+  await fillLogin();
+  await contains("Live 会话与项目范围已验证");
+  await click("退出登录");
+  await contains("管理员登录");
+  await until(() => logoutAccepted, "proxied CSRF-protected logout");
   assert.deepEqual(exceptions, [], "uncaught browser exceptions");
-  console.log("react_console_chromium=PASS backend=https-fixture physical_gpu=false production_package=false");
+  console.log("react_console_chromium=PASS backend=https-fixture dev_proxy=PASS physical_gpu=false production_package=false");
 } finally {
   ws?.close();
+  if (vite && vite.exitCode === null && vite.signalCode === null) {
+    vite.kill("SIGTERM");
+    await Promise.race([once(vite, "close"), sleep(3000)]);
+  }
   if (child && child.exitCode === null && child.signalCode === null) {
     child.kill("SIGTERM");
     await Promise.race([once(child, "close"), sleep(3000)]);

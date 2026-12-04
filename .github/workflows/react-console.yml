@@ -38,6 +38,6 @@ jobs:
           set -euo pipefail
           chrome="$(command -v google-chrome || command -v chromium)"
           "$chrome" --version
-          timeout 75s node tests/browser-smoke.mjs "$chrome"
+          timeout 90s node tests/browser-smoke.mjs "$chrome"
       - name: Verify dependency lock did not change
         run: git diff --exit-code -- package-lock.json
