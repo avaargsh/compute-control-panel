@@ -23,6 +23,25 @@ type pdJobSetDeleteOptions struct {
 	Preconditions     pdJobSetDeletePreconditions `json:"preconditions"`
 }
 
+
+// NewPDJobSetDeleteAdapterWithBindings creates the narrowly scoped adapter
+// used by a dedicated JobSet cleanup identity. The supplied client must not
+// be the staging ServiceAccount client: staging remains GET/CREATE-only.
+// The binding store must be the same durable store used to pin CREATE UIDs.
+func NewPDJobSetDeleteAdapterWithBindings(
+	apiURL, namespace, queueName string,
+	client *http.Client,
+	bindings KueueJobBindingStore,
+	plan PDJobSetPlan,
+) (*PDJobSetAdapter, error) {
+	adapter, err := NewPDJobSetAdapterWithBindings(apiURL, namespace, queueName, client, bindings, plan)
+	if err != nil {
+		return nil, err
+	}
+	adapter.deleteEnabled = true
+	return adapter, nil
+}
+
 func pdJobSetCreateRequest(plan PDJobSetPlan) Request {
 	return Request{
 		OperationID:       "pd-operation-" + plan.IntentID,

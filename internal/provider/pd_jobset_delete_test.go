@@ -177,17 +177,22 @@ func newPDJobSetDeleteAdapter(
 	api *pdJobSetDeleteAPI,
 	bindings KueueJobBindingStore,
 	plan PDJobSetPlan,
-) (*PDJobSetAdapter, *httptest.Server) {
+) (*PDJobSetAdapter, *PDJobSetAdapter, *httptest.Server) {
 	t.Helper()
 	server := httptest.NewTLSServer(http.HandlerFunc(api.serve))
 	client := server.Client()
 	client.Timeout = 3 * time.Second
-	adapter, err := NewPDJobSetAdapterWithBindings(server.URL, "tenant-a", "local-a", client, bindings, plan)
+	createAdapter, err := NewPDJobSetAdapterWithBindings(server.URL, "tenant-a", "local-a", client, bindings, plan)
 	if err != nil {
 		server.Close()
 		t.Fatal(err)
 	}
-	return adapter, server
+	deleteAdapter, err := NewPDJobSetDeleteAdapterWithBindings(server.URL, "tenant-a", "local-a", client, bindings, plan)
+	if err != nil {
+		server.Close()
+		t.Fatal(err)
+	}
+	return createAdapter, deleteAdapter, server
 }
 
 func pdJobSetDeleteTestRequest(plan PDJobSetPlan, create Request, uid string) Request {
@@ -218,13 +223,13 @@ func TestPDJobSetDeleteUsesPinnedUIDAndForegroundPreconditions(t *testing.T) {
 	plan := pdJobSetTestConfig()
 	api := &pdJobSetDeleteAPI{}
 	bindings := NewMemoryKueueJobBindingStore()
-	adapter, server := newPDJobSetDeleteAdapter(t, api, bindings, plan)
+	createAdapter, deleteAdapter, server := newPDJobSetDeleteAdapter(t, api, bindings, plan)
 	defer server.Close()
 
-	create := createPDJobSetForDeleteTest(t, adapter, plan)
+	create := createPDJobSetForDeleteTest(t, createAdapter, plan)
 	api.setSuspendedJobs(2, 3)
 	remove := pdJobSetDeleteTestRequest(plan, create, "real-uid")
-	ack, err := adapter.Apply(context.Background(), remove)
+	ack, err := deleteAdapter.Apply(context.Background(), remove)
 	if err != nil || ack.OperationID != remove.OperationID || ack.RequestDigest != remove.RequestDigest {
 		t.Fatalf("delete acknowledgement: %+v %v", ack, err)
 	}
@@ -238,12 +243,12 @@ func TestPDJobSetDeleteUsesPinnedUIDAndForegroundPreconditions(t *testing.T) {
 	if err != nil || !ok || !tombstone.Acknowledged || tombstone.UID != "real-uid" {
 		t.Fatalf("acknowledged delete tombstone: %+v ok=%v err=%v", tombstone, ok, err)
 	}
-	observed, err := adapter.Inspect(context.Background(), remove)
+	observed, err := deleteAdapter.Inspect(context.Background(), remove)
 	if err != nil || observed.Result != operation.TargetAbsent ||
 		observed.TargetResourceID != remove.TargetResourceID || observed.TargetResourceUID != remove.TargetResourceUID {
 		t.Fatalf("delete inspection: %+v %v", observed, err)
 	}
-	if _, err := adapter.Apply(context.Background(), remove); err != nil {
+	if _, err := deleteAdapter.Apply(context.Background(), remove); err != nil {
 		t.Fatalf("idempotent delete replay: %v", err)
 	}
 	if calls, _, _, _ := api.snapshot(); calls != 1 {
@@ -265,12 +270,12 @@ func TestPDJobSetDeleteRejectsMissingOrExecutedLifecycleEvidence(t *testing.T) {
 			plan := pdJobSetTestConfig()
 			api := &pdJobSetDeleteAPI{}
 			bindings := NewMemoryKueueJobBindingStore()
-			adapter, server := newPDJobSetDeleteAdapter(t, api, bindings, plan)
+			createAdapter, deleteAdapter, server := newPDJobSetDeleteAdapter(t, api, bindings, plan)
 			defer server.Close()
-			create := createPDJobSetForDeleteTest(t, adapter, plan)
+			create := createPDJobSetForDeleteTest(t, createAdapter, plan)
 			tc.mutate(api)
 			remove := pdJobSetDeleteTestRequest(plan, create, "real-uid")
-			if _, err := adapter.Apply(context.Background(), remove); !errors.Is(err, ErrOperationConflict) {
+			if _, err := deleteAdapter.Apply(context.Background(), remove); !errors.Is(err, ErrOperationConflict) {
 				t.Fatalf("unsafe JobSet deletion was not rejected: %v", err)
 			}
 			if calls, _, _, _ := api.snapshot(); calls != 0 {
@@ -287,11 +292,11 @@ func TestPDJobSetDeleteRequiresOriginalCreatePinAndRejectsSuccessor(t *testing.T
 	t.Run("missing-create-pin", func(t *testing.T) {
 		plan := pdJobSetTestConfig()
 		api := &pdJobSetDeleteAPI{}
-		adapter, server := newPDJobSetDeleteAdapter(t, api, NewMemoryKueueJobBindingStore(), plan)
+		_, deleteAdapter, server := newPDJobSetDeleteAdapter(t, api, NewMemoryKueueJobBindingStore(), plan)
 		defer server.Close()
 		create := pdJobSetTestRequest(plan)
 		remove := pdJobSetDeleteTestRequest(plan, create, "untrusted-uid")
-		if _, err := adapter.Apply(context.Background(), remove); !errors.Is(err, ErrOperationConflict) {
+		if _, err := deleteAdapter.Apply(context.Background(), remove); !errors.Is(err, ErrOperationConflict) {
 			t.Fatalf("delete without original CREATE pin was accepted: %v", err)
 		}
 		if calls, _, _, _ := api.snapshot(); calls != 0 {
@@ -303,16 +308,16 @@ func TestPDJobSetDeleteRequiresOriginalCreatePinAndRejectsSuccessor(t *testing.T
 		plan := pdJobSetTestConfig()
 		api := &pdJobSetDeleteAPI{}
 		bindings := NewMemoryKueueJobBindingStore()
-		adapter, server := newPDJobSetDeleteAdapter(t, api, bindings, plan)
+		createAdapter, deleteAdapter, server := newPDJobSetDeleteAdapter(t, api, bindings, plan)
 		defer server.Close()
-		create := createPDJobSetForDeleteTest(t, adapter, plan)
+		create := createPDJobSetForDeleteTest(t, createAdapter, plan)
 		api.mu.Lock()
 		meta := api.obj["metadata"].(map[string]any)
 		meta["uid"] = "successor-uid"
 		meta["resourceVersion"] = "58"
 		api.mu.Unlock()
 		remove := pdJobSetDeleteTestRequest(plan, create, "real-uid")
-		if _, err := adapter.Apply(context.Background(), remove); !errors.Is(err, ErrOperationConflict) {
+		if _, err := deleteAdapter.Apply(context.Background(), remove); !errors.Is(err, ErrOperationConflict) {
 			t.Fatalf("same-name successor was accepted: %v", err)
 		}
 		if calls, _, _, _ := api.snapshot(); calls != 0 {
@@ -325,12 +330,12 @@ func TestPDJobSetDeleteLostAckRecoversAndNeverDeletesSuccessor(t *testing.T) {
 	plan := pdJobSetTestConfig()
 	api := &pdJobSetDeleteAPI{loseDeleteReply: true}
 	bindings := NewMemoryKueueJobBindingStore()
-	adapter, server := newPDJobSetDeleteAdapter(t, api, bindings, plan)
+	createAdapter, deleteAdapter, server := newPDJobSetDeleteAdapter(t, api, bindings, plan)
 	defer server.Close()
 
-	create := createPDJobSetForDeleteTest(t, adapter, plan)
+	create := createPDJobSetForDeleteTest(t, createAdapter, plan)
 	remove := pdJobSetDeleteTestRequest(plan, create, "real-uid")
-	if _, err := adapter.Apply(context.Background(), remove); !errors.Is(err, ErrAcknowledgementLost) {
+	if _, err := deleteAdapter.Apply(context.Background(), remove); !errors.Is(err, ErrAcknowledgementLost) {
 		t.Fatalf("lost DELETE acknowledgement was not kept UNKNOWN: %v", err)
 	}
 	if calls, _, _, _ := api.snapshot(); calls != 1 {
@@ -341,8 +346,10 @@ func TestPDJobSetDeleteLostAckRecoversAndNeverDeletesSuccessor(t *testing.T) {
 		t.Fatalf("lost acknowledgement tombstone: %+v ok=%v err=%v", tombstone, ok, err)
 	}
 
-	restarted, restartServer := newPDJobSetDeleteAdapter(t, api, bindings, plan)
-	defer restartServer.Close()
+	restarted, err := NewPDJobSetDeleteAdapterWithBindings(server.URL, "tenant-a", "local-a", server.Client(), bindings, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
 	observed, err := restarted.Inspect(context.Background(), remove)
 	if err != nil || observed.Result != operation.TargetAbsent ||
 		observed.TargetResourceUID != "real-uid" {
@@ -369,12 +376,12 @@ func TestPDJobSetDeleteTombstoneMustPersistBeforeSideEffect(t *testing.T) {
 	api := &pdJobSetDeleteAPI{}
 	base := NewMemoryKueueJobBindingStore()
 	bindings := pdJobSetDeleteFailingStore{KueueJobBindingStore: base}
-	adapter, server := newPDJobSetDeleteAdapter(t, api, bindings, plan)
+	createAdapter, deleteAdapter, server := newPDJobSetDeleteAdapter(t, api, bindings, plan)
 	defer server.Close()
 
-	create := createPDJobSetForDeleteTest(t, adapter, plan)
+	create := createPDJobSetForDeleteTest(t, createAdapter, plan)
 	remove := pdJobSetDeleteTestRequest(plan, create, "real-uid")
-	if _, err := adapter.Apply(context.Background(), remove); !errors.Is(err, ErrAcknowledgementLost) {
+	if _, err := deleteAdapter.Apply(context.Background(), remove); !errors.Is(err, ErrAcknowledgementLost) {
 		t.Fatalf("tombstone write failure was not fail-closed: %v", err)
 	}
 	if calls, _, _, _ := api.snapshot(); calls != 0 {

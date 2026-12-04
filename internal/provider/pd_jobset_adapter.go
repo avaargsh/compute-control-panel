@@ -255,7 +255,7 @@ func (a *PDJobSetAdapter) Apply(ctx context.Context, req Request) (Acknowledgeme
 		return Acknowledgement{}, err
 	}
 	if req.Kind == operation.Delete {
-		if !validPDJobSetDeleteRequest(req, a.plan, a.wire.namespace) {
+		if !a.deleteEnabled || !validPDJobSetDeleteRequest(req, a.plan, a.wire.namespace) {
 			return Acknowledgement{}, ErrInvalidRequest
 		}
 		return a.applyDelete(ctx, req)
@@ -330,7 +330,7 @@ func (a *PDJobSetAdapter) Inspect(ctx context.Context, req Request) (operation.O
 		return operation.Observation{}, err
 	}
 	if req.Kind == operation.Delete {
-		if !validPDJobSetDeleteRequest(req, a.plan, a.wire.namespace) {
+		if !a.deleteEnabled || !validPDJobSetDeleteRequest(req, a.plan, a.wire.namespace) {
 			return operation.Observation{}, ErrInvalidRequest
 		}
 		return a.inspectDelete(ctx, req)
