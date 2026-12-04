@@ -3,12 +3,15 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
+import { validateLocalAPITarget } from "./src/proxyTarget";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const consoleMode = process.env.CCP_CONSOLE_MODE ?? "demo";
-const target =
+const target = validateLocalAPITarget(
+  consoleMode,
   process.env.CCP_API_TARGET ??
-  (consoleMode === "live" ? "https://127.0.0.1:8443" : "http://127.0.0.1:8081");
+    (consoleMode === "live" ? "https://127.0.0.1:8443" : "http://127.0.0.1:8081"),
+);
 
 if (consoleMode !== "demo" && consoleMode !== "live") {
   throw new Error("CCP_CONSOLE_MODE must be demo or live");
@@ -33,7 +36,7 @@ export default defineConfig({
       "/api/v1": {
         target,
         changeOrigin: true,
-        secure: false,
+        secure: true,
         configure(proxy) {
           proxy.on("proxyReq", (proxyRequest) => {
             // The API accepts only its configured HTTPS origin. The local

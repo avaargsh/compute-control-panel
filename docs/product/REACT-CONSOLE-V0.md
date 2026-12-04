@@ -38,7 +38,7 @@ Run Vite with a certificate valid for 127.0.0.1:
     CCP_DEV_TLS_KEY=/path/to/127.0.0.1.key \
     npm run dev -- --open /live.html
 
-The development proxy forwards only /api/v1 to the configured local API and rewrites the upstream Origin to that exact HTTPS origin. Live mode refuses to start without a local TLS certificate and key. Do not expose the Vite development server to a network.
+The development proxy forwards only /api/v1 to the configured loopback API and rewrites the upstream Origin to that exact HTTPS origin. The proxy rejects non-loopback targets, mismatched HTTP/HTTPS modes, URL credentials and non-root paths; upstream TLS verification stays enabled. If the local API certificate uses a private CA, set NODE_EXTRA_CA_CERTS before starting Node. Live mode refuses to start without a local TLS certificate and key. Do not expose the Vite development server to a network.
 
 ## Security and data semantics
 
