@@ -78,7 +78,7 @@ func TestServeAuthorityListenersLifecycle(t *testing.T) {
 		},
 		httpapi.HostRevocationAnchorServiceDependencies{
 			CheckpointReader: reader,
-			Now:                 time.Now,
+			Now:              time.Now,
 		},
 	)
 	if err != nil {
