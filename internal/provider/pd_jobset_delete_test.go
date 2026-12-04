@@ -222,6 +222,7 @@ func TestPDJobSetDeleteUsesPinnedUIDAndForegroundPreconditions(t *testing.T) {
 	defer server.Close()
 
 	create := createPDJobSetForDeleteTest(t, adapter, plan)
+	api.setSuspendedJobs(2, 3)
 	remove := pdJobSetDeleteTestRequest(plan, create, "real-uid")
 	ack, err := adapter.Apply(context.Background(), remove)
 	if err != nil || ack.OperationID != remove.OperationID || ack.RequestDigest != remove.RequestDigest {
