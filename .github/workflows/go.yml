@@ -99,8 +99,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          go test -race -count=1 -v -run '^TestLoadConfig$' ./cmd/host-anchor | tee host-anchor-config.log
+          go test -race -count=1 -v -run '^(TestLoadConfig|TestServeAuthorityListenersLifecycle)$' ./cmd/host-anchor | tee host-anchor-config.log
           grep -F -- '--- PASS: TestLoadConfig' host-anchor-config.log
+          grep -F -- '--- PASS: TestServeAuthorityListenersLifecycle' host-anchor-config.log
           if grep -F -- '--- SKIP:' host-anchor-config.log; then exit 1; fi
       - name: Show Go formatting diff on failure
         if: failure()
