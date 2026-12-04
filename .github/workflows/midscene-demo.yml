@@ -63,4 +63,34 @@ jobs:
           npm run nodes
           grep -F 'ccp.verifyPage' midscene-node-spec.ccp-demo.md
       - name: State execution boundary
-        run: echo 'Dependency resolution and SDK registration only; browser and visual model NOT RUN.' >> "$GITHUB_STEP_SUMMARY"
+        run: echo 'Dependency resolution and SDK registration completed; visual model NOT RUN.' >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # pinned v6
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Build and exercise real loopback-only CCP Demo in Chromium
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          chrome="$(command -v google-chrome || command -v chromium)"
+          "$chrome" --version
+          go build -o "$RUNNER_TEMP/ccp-midscene-demo" ../../cmd/ccp-demo
+          "$RUNNER_TEMP/ccp-midscene-demo" -addr 127.0.0.1:8081 > "$RUNNER_TEMP/ccp-midscene-demo.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 50); do
+            kill -0 "$pid"
+            if curl --silent --fail --max-time 1 http://127.0.0.1:8081/api/v1/observations >/dev/null; then break; fi
+            sleep 0.2
+          done
+          CCP_TEST_CHROME="$chrome" node browser-acceptance.mjs
+      - name: Archive synthetic browser evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # pinned v6
+        with:
+          name: midscene-deterministic-browser-${{ github.sha }}
+          path: tests/midscene/browser-evidence/
+          if-no-files-found: ignore
+          retention-days: 7
