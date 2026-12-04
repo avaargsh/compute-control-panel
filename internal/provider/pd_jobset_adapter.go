@@ -98,15 +98,15 @@ type pdJobSetReplicatedJobStatus struct {
 type pdJobSetStatus struct {
 	// JobSet documents nil executionAttempts as a JobSet that has never
 	// executed (for example, a newly created suspended JobSet).
-	ExecutionAttempts    *int32                         `json:"executionAttempts,omitempty"`
+	ExecutionAttempts    *int32                        `json:"executionAttempts,omitempty"`
 	ReplicatedJobsStatus []pdJobSetReplicatedJobStatus `json:"replicatedJobsStatus,omitempty"`
 }
 
 type pdJobSetObject struct {
-	APIVersion string         `json:"apiVersion"`
-	Kind       string         `json:"kind"`
-	Metadata   pdJobSetMeta   `json:"metadata"`
-	Spec       pdJobSetSpec   `json:"spec"`
+	APIVersion string          `json:"apiVersion"`
+	Kind       string          `json:"kind"`
+	Metadata   pdJobSetMeta    `json:"metadata"`
+	Spec       pdJobSetSpec    `json:"spec"`
 	Status     *pdJobSetStatus `json:"status,omitempty"`
 }
 
