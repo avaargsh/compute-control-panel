@@ -23,7 +23,6 @@ type pdJobSetDeleteOptions struct {
 	Preconditions     pdJobSetDeletePreconditions `json:"preconditions"`
 }
 
-
 // NewPDJobSetDeleteAdapterWithBindings creates the narrowly scoped adapter
 // used by a dedicated JobSet cleanup identity. The supplied client must not
 // be the staging ServiceAccount client: staging remains GET/CREATE-only.
