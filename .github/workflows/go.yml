@@ -825,6 +825,21 @@ jobs:
             exit 1
           fi
           printf 'verified_dra_history_registry_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
+      - name: Require same-transaction history authority locks (no skip)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v -run '^TestDRAHistorySameTxPostgres$' ./internal/httpapi | tee dra-history-same-tx.log
+          for test in TestDRAHistorySameTxPostgres TestDRAHistorySameTxPostgres/holds_both_locks TestDRAHistorySameTxPostgres/collector_revoked_first TestDRAHistorySameTxPostgres/provider_revoked_first TestDRAHistorySameTxPostgres/repeatable_read TestDRAHistorySameTxPostgres/serializable TestDRAHistorySameTxPostgres/reader_denied; do
+            grep -F -- "--- PASS: $test " dra-history-same-tx.log
+          done
+          if grep -F -- '--- SKIP:' dra-history-same-tx.log; then
+            echo 'history same-transaction evidence skipped' >&2
+            exit 1
+          fi
+          printf 'verified_dra_history_same_tx_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
       - name: Require scoped historical resolver and live observation correlation (no skip)
         shell: bash
         run: |
