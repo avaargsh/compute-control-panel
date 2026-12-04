@@ -20,12 +20,16 @@ import (
 )
 
 func TestDRAReleaseEvidenceSameTxPostgres(t *testing.T) {
-	t.Run("independent_signers", func(t *testing.T) { testDRAReleaseEvidenceSameTxPostgres(t, false, false) })
-	t.Run("reused_driver_key", func(t *testing.T) { testDRAReleaseEvidenceSameTxPostgres(t, true, false) })
-	t.Run("history_expires_while_driver_locked", func(t *testing.T) { testDRAReleaseEvidenceSameTxPostgres(t, false, true) })
+	t.Run("independent_signers", func(t *testing.T) { testDRAReleaseEvidenceSameTxPostgres(t, false, false, false) })
+	t.Run("reused_driver_key", func(t *testing.T) { testDRAReleaseEvidenceSameTxPostgres(t, true, false, false) })
+	t.Run("history_expires_while_driver_locked", func(t *testing.T) { testDRAReleaseEvidenceSameTxPostgres(t, false, true, false) })
 }
 
-func testDRAReleaseEvidenceSameTxPostgres(t *testing.T, reuseDriver, expireHistory bool) {
+func TestDRAReleaseCommitPostgres(t *testing.T) {
+	testDRAReleaseEvidenceSameTxPostgres(t, false, false, true)
+}
+
+func testDRAReleaseEvidenceSameTxPostgres(t *testing.T, reuseDriver, expireHistory, commitRelease bool) {
 	t.Helper()
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
@@ -197,6 +201,11 @@ func testDRAReleaseEvidenceSameTxPostgres(t *testing.T, reuseDriver, expireHisto
 	if err := probe(candidate, signed); !errors.Is(err, provider.ErrDRAReceiptNotRecorded) {
 		t.Fatalf("missing recorded driver receipt: %v", err)
 	}
+	if commitRelease {
+		if fresh, err := commitDRARelease(ctx, db, scope, ids, verifier, candidate, signed, now); fresh || !errors.Is(err, provider.ErrDRAReceiptNotRecorded) {
+			t.Fatalf("writer accepted absent receipt: %v %v", fresh, err)
+		}
+	}
 	u, err := url.Parse(dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -266,6 +275,10 @@ func testDRAReleaseEvidenceSameTxPostgres(t *testing.T, reuseDriver, expireHisto
 	}
 	if err := probe(candidate, signed); err != nil {
 		t.Fatalf("three-source preflight: %v", err)
+	}
+	if commitRelease {
+		testDRAReleaseCommit(t, ctx, db, scope, ids, verifier, candidate, signed, now, ops)
+		return
 	}
 	t.Run("stale_operation", func(t *testing.T) {
 		bad := candidate
