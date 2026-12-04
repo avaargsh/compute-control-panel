@@ -1,0 +1,35 @@
+name: Migration snapshot review (manual advisory)
+on:
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Open pull request number
+        required: true
+        type: string
+      expected_head:
+        description: Exact lowercase 40-character PR head SHA
+        required: true
+        type: string
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  readonly-snapshot:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Check out only the trusted workflow commit
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Review exact migration snapshot without checking out PR code
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUEST_PR: ${{ inputs.pr_number }}
+          REQUEST_HEAD: ${{ inputs.expected_head }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 .github/scripts/review_migration_snapshot.py | tee -a "$GITHUB_STEP_SUMMARY"
