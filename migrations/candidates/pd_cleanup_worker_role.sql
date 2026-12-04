@@ -91,7 +91,8 @@ GRANT USAGE ON SCHEMA public TO ccp_pd_cleanup_worker;
 CREATE FUNCTION public.compute_pd_cleanup_worker_binding()
 RETURNS TABLE(tenant_id text,project_id text,owner_service text,owner_resource_type text,
   owner_resource_id text,provider_id text,pool_id text,target_resource_id text)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp
+LANGUAGE sql STABLE SECURITY DEFINER
+ROWS 1 COST 10 SET search_path=pg_catalog,pg_temp SET jit=off
 AS $binding$
   SELECT b.tenant_id,b.project_id,b.owner_service,b.owner_resource_type,b.owner_resource_id,
     b.provider_id,b.pool_id,b.target_resource_id
@@ -111,36 +112,41 @@ CREATE FUNCTION public.compute_pd_cleanup_worker_scope()
 RETURNS TABLE(tenant_id text,workload_id text,intent_id text,allocation_id text,
   create_id text,cleanup_id text,intent_event text,workload_event text,create_event text,cleanup_event text,
   provider_id text,desired_generation bigint,target_id text,target_uid text)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp
+LANGUAGE sql STABLE SECURITY DEFINER
+ROWS 1 COST 10 SET search_path=pg_catalog,pg_temp SET jit=off
 AS $scope$
   SELECT i.tenant_id,i.workload_id,i.intent_id,p.allocation_id,c.compute_operation_id,d.compute_operation_id,
     i.event_id,p.workload_event_id,p.operation_event_id,e.event_id,p.provider_id,p.target_generation,
     d.target_resource_id,d.target_resource_uid
+  -- The binding names one unique (namespace,job_name) CREATE pin. Anchor
+  -- the scope at that indexed identity, rather than scanning a tenant's
+  -- historical intents. Consequently at most one scope row can be returned.
   FROM public.compute_pd_cleanup_worker_binding() b
-  JOIN public.compute_pd_intents i ON i.tenant_id=b.tenant_id AND i.project_id=b.project_id
+  JOIN public.kueue_job_create_pins k ON k.tenant_id=b.tenant_id
+    AND k.namespace=pg_catalog.split_part(b.target_resource_id,'/',1)
+    AND k.job_name=pg_catalog.split_part(b.target_resource_id,'/',2)
+    AND k.operation_kind='CREATE' AND k.target_resource_id='' AND k.target_resource_uid=''
+  JOIN public.compute_operations c ON c.compute_operation_id=k.operation_id AND c.tenant_id=b.tenant_id
+    AND c.workload_id=k.workload_id AND c.provider_id=b.provider_id AND c.provider_id=k.provider_id
+    AND c.desired_generation=k.desired_generation AND c.operation_kind='CREATE' AND c.status='SUCCEEDED'
+    AND c.provider_resource_id=b.target_resource_id AND c.provider_resource_uid=k.job_uid
+    AND c.provider_request_digest=k.request_digest AND c.idempotency_key=k.idempotency_key
+  JOIN public.compute_pd_promotions p ON p.operation_id=c.compute_operation_id AND p.tenant_id=b.tenant_id
+    AND p.workload_id=c.workload_id AND p.project_id=b.project_id AND p.provider_id=b.provider_id
+    AND p.pool_id=b.pool_id AND p.target_generation=c.desired_generation AND p.allocation_id=c.allocation_id
+  JOIN public.compute_pd_intents i ON i.intent_id=p.intent_id AND i.tenant_id=b.tenant_id
+    AND i.project_id=b.project_id AND i.workload_id=p.workload_id AND i.provider_id=b.provider_id
     AND i.owner_service=b.owner_service AND i.owner_resource_type=b.owner_resource_type
-    AND i.owner_resource_id=b.owner_resource_id AND i.provider_id=b.provider_id
-  JOIN public.compute_pd_promotions p ON p.intent_id=i.intent_id AND p.tenant_id=i.tenant_id
-    AND p.workload_id=i.workload_id AND p.project_id=i.project_id AND p.provider_id=b.provider_id
-    AND p.pool_id=b.pool_id AND p.target_generation=i.target_generation
+    AND i.owner_resource_id=b.owner_resource_id AND i.target_generation=p.target_generation
+    AND c.idempotency_key='pd-create-'||i.intent_id AND c.provider_request_digest='sha256:'||i.intent_id
   JOIN public.compute_workloads w ON w.tenant_id=i.tenant_id AND w.workload_id=i.workload_id
     AND w.project_id=i.project_id AND w.owner_service=i.owner_service
     AND w.owner_resource_type=i.owner_resource_type AND w.owner_resource_id=i.owner_resource_id
-  JOIN public.compute_operations c ON c.compute_operation_id=p.operation_id AND c.tenant_id=i.tenant_id
-    AND c.workload_id=i.workload_id AND c.allocation_id=p.allocation_id AND c.provider_id=p.provider_id
-    AND c.desired_generation=p.target_generation AND c.operation_kind='CREATE' AND c.status='SUCCEEDED'
-    AND c.idempotency_key='pd-create-'||i.intent_id AND c.provider_request_digest='sha256:'||i.intent_id
-    AND c.provider_resource_id=b.target_resource_id
   JOIN public.compute_operations d ON d.compute_operation_id='pd-operation-cleanup-'||i.intent_id
     AND d.tenant_id=i.tenant_id AND d.workload_id=i.workload_id AND d.allocation_id=p.allocation_id
     AND d.provider_id=p.provider_id AND d.desired_generation=p.target_generation AND d.operation_kind='DELETE'
     AND d.idempotency_key='pd-delete-'||i.intent_id AND d.provider_request_digest=c.provider_request_digest
     AND d.target_resource_id=c.provider_resource_id AND d.target_resource_uid=c.provider_resource_uid
-  JOIN public.kueue_job_create_pins k ON k.tenant_id=i.tenant_id AND k.operation_id=c.compute_operation_id
-    AND k.namespace||'/'||k.job_name=d.target_resource_id AND k.job_uid=d.target_resource_uid
-    AND k.workload_id=i.workload_id AND k.provider_id=p.provider_id AND k.desired_generation=p.target_generation
-    AND k.request_digest=c.provider_request_digest AND k.idempotency_key=c.idempotency_key
-    AND k.operation_kind='CREATE' AND k.target_resource_id='' AND k.target_resource_uid=''
   JOIN public.compute_outbox_events e ON e.event_id='pd-cleanup-event-'||i.intent_id
     AND e.tenant_id=i.tenant_id AND e.producer='compute-control-panel' AND e.aggregate_type='compute_operation'
     AND e.aggregate_id=d.compute_operation_id AND e.event_type='compute.pd.operation.cleanup_requested.v1'

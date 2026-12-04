@@ -40,6 +40,9 @@ func OpenRestrictedPDCleanupRepository(ctx context.Context, dsn string, owner PD
 		cfg.RuntimeParams = map[string]string{}
 	}
 	cfg.RuntimeParams["search_path"] = "pg_catalog, public, pg_temp"
+	// RLS scope checks are small indexed lookups; LLVM compilation of the
+	// nested policy expressions can consume the entire short operation lease.
+	cfg.RuntimeParams["jit"] = "off"
 	db := stdlib.OpenDB(*cfg)
 	db.SetMaxOpenConns(4)
 	db.SetMaxIdleConns(2)
