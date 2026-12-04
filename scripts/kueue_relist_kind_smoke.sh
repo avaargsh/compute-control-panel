@@ -100,6 +100,48 @@ workload_for_job() {
     | if length == 1 then .[0] else empty end'
 }
 
+# The disposable harness (not the Worker credential) observes the same
+# ClusterQueue on both sides of DELETE. Require a stable queue resourceVersion
+# around each workload list; never compare resourceVersions numerically.
+relist_quota_snapshot() {
+  local phase="$1" q w q2
+  q="$(kubectl --request-timeout=10s get clusterqueue ccp-smoke -o json)" || return 1
+  w="$(kubectl --request-timeout=10s get workloads -A -o json)" || return 1
+  q2="$(kubectl --request-timeout=10s get clusterqueue ccp-smoke -o json)" || return 1
+  jq -nce --argjson q "$q" --argjson w "$w" --argjson q2 "$q2" \
+    --arg uid "$workload_uid" --arg job "$job_uid" --arg ns "$ns" --arg phase "$phase" '
+    def reserved: any(.status.conditions[]?; .type == "QuotaReserved" and .status == "True");
+    def admitted: any(.status.conditions[]?; .type == "Admitted" and .status == "True");
+    ($w.items | map(select(.metadata.uid == $uid))) as $target |
+    ($w.items | map(select(.status.admission.clusterQueue == $q.metadata.name and .metadata.uid != $uid) |
+      select(reserved or admitted) | {uid:.metadata.uid,reserved:reserved,admitted:admitted}) | sort_by(.uid)) as $others |
+    select($q.metadata.uid == $q2.metadata.uid and $q.metadata.resourceVersion == $q2.metadata.resourceVersion and
+      ($q.metadata.uid | type == "string" and length > 0) and
+      ($q.metadata.resourceVersion | type == "string" and length > 0) and
+      ($w.metadata.resourceVersion | type == "string" and length > 0) and
+      ($q.status.admittedWorkloads | type == "number") and ($q.status.reservingWorkloads | type == "number")) |
+    select(if $phase == "before" then
+      ($target | length == 1 and .[0].metadata.namespace == $ns and
+       .[0].status.admission.clusterQueue == $q.metadata.name and (.[0] | reserved and admitted) and
+       any(.[0].metadata.ownerReferences[]?; .kind == "Job" and .uid == $job) and
+       any(.[0].status.admission.podSetAssignments[]?; (.resourceUsage | type == "object" and length > 0)))
+      else ($target | length == 0) end) |
+    {queue_uid:$q.metadata.uid,queue_rv:$q.metadata.resourceVersion,workload_list_rv:$w.metadata.resourceVersion,
+     workload_uid:$uid,job_uid:$job,admitted_workloads:$q.status.admittedWorkloads,
+     reserving_workloads:$q.status.reservingWorkloads,other_reservations:$others,phase:$phase}'
+}
+relist_quota_converged() {
+  jq -se '
+    .[0] as $b | .[1] as $a |
+    $b.phase == "before" and $a.phase == "after" and
+    $a.queue_uid == $b.queue_uid and $a.queue_rv != $b.queue_rv and
+    $a.job_uid == $b.job_uid and $a.workload_uid == $b.workload_uid and
+    $a.other_reservations == $b.other_reservations and
+    $a.admitted_workloads == ($b.admitted_workloads - 1) and
+    $a.reserving_workloads == ($b.reserving_workloads - 1)' \
+    "$dir/relist-quota-before.json" "$dir/relist-quota-after.json" >/dev/null
+}
+
 echo "relist: record a queued Job observation, then stop CCP"
 if ! run_relist "$dir/relist-record.json" relist record; then
   cat "$dir/relist-record.json.err" >&2 || true
@@ -369,6 +411,20 @@ docker exec -e PGPASSWORD=compute-ci "$pg_name" psql -U postgres -d postgres -v 
 [[ "$(kubectl -n "$ns" get job "$job_name" -o jsonpath='{.metadata.uid}')" == "$job_uid" ]] || {
   echo "Job changed before restricted dispatch" >&2; exit 1
 }
+# Capture the exact admitted Workload before the restricted process mutates it.
+quota_before=false
+for _ in $(seq 1 60); do
+  if relist_quota_snapshot before >"$dir/relist-quota-before.json.tmp"; then
+    mv "$dir/relist-quota-before.json.tmp" "$dir/relist-quota-before.json"
+    quota_before=true
+    break
+  fi
+  sleep 2
+done
+[[ "$quota_before" == true ]] || { echo "no stable pre-DELETE quota observation" >&2; exit 1; }
+relist_pod_uid="$(kubectl --request-timeout=10s -n "$ns" get pods -o json | jq -er --arg job "$job_uid" '
+  [.items[] | select(any(.metadata.ownerReferences[]?; .kind == "Job" and .uid == $job))]
+  | if length == 1 then .[0].metadata.uid | select(type == "string" and length > 0) else empty end')"
 sigkill_relist "$dir/relist-delete.json" relist delete --hold
 jq -e --arg uid "$job_uid" --arg name "$job_name" '
   .phase == "delete" and .status == "UNKNOWN" and .tombstone_durable == true and
@@ -417,6 +473,28 @@ check_delete_projection SUCCEEDED || { echo "target absence promoted or changed 
      AND aggregate_type='compute_operation' AND aggregate_id='ccp-kind-relist-delete'")" == "2|1" ]] || {
   echo "DELETE reconciliation event mismatch" >&2; exit 1
 }
+# A successful operation is not enough: wait for actual controller accounting
+# and GC of the original Workload/Pod, without allowing a different reservation
+# to explain the decrease in queue counters. This remains CPU-only observation.
+quota_after=false
+for _ in $(seq 1 60); do
+  if relist_quota_snapshot after >"$dir/relist-quota-after.json.tmp"; then
+    mv "$dir/relist-quota-after.json.tmp" "$dir/relist-quota-after.json"
+    if relist_quota_converged && kubectl --request-timeout=10s -n "$ns" get pods -o json | jq -e \
+      --arg pod "$relist_pod_uid" --arg job "$job_uid" '
+      all(.items[]; .metadata.uid != $pod and
+        (any(.metadata.ownerReferences[]?; .kind == "Job" and .uid == $job) | not))' >/dev/null; then
+      quota_after=true
+      break
+    fi
+  fi
+  sleep 2
+done
+[[ "$quota_after" == true ]] || { echo "original workload/pod quota did not converge after DELETE" >&2; exit 1; }
+check_delete_projection SUCCEEDED || { echo "quota observation unexpectedly changed Allocation" >&2; exit 1; }
+echo "workload_kueue_delete_quota=PASS postgres=real kind=real same_queue_uid=true original_workload_absent=true original_pod_absent=true admitted_delta=-1 reserving_delta=-1 other_reservations_unchanged=true allocation=RELEASING physical_gpu=false"
+echo "relist_quota_before=$(cat "$dir/relist-quota-before.json")"
+echo "relist_quota_after=$(cat "$dir/relist-quota-after.json")"
 echo "workload_kueue_delete_worker=PASS postgres=real kind=real login=tenant_scoped acceptance=separate restart=inspect_only elevated_login=rejected unmapped_login=rejected physical_gpu=false"
 echo "workload_kueue_delete=PASS postgres=real kind=real create_generation=1 delete_generation=2 absence=TARGET_ABSENT allocation=RELEASING released=false physical_gpu=false"
 echo "workload_kueue_delete_runner=PASS postgres=real kind=real recovery=periodic_scan adapter=inspect_only allocation=RELEASING released=false physical_gpu=false"
