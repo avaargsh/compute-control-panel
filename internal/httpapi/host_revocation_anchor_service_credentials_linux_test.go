@@ -43,8 +43,8 @@ func TestHostRevocationAnchorServiceCredentialDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	deps := HostRevocationAnchorServiceDependencies{
-		CheckpointReader: &hostAnchorServiceReader{checkpoint: checkpoint},
-		Now:              time.Now,
+		CheckpointAuthority: &hostAnchorServiceAuthority{checkpoint: checkpoint},
+		Now:                 time.Now,
 	}
 	cfg := HostRevocationAnchorServiceConfig{
 		AnchorScope: "authority-directory-test",

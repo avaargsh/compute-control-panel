@@ -15,16 +15,24 @@ import (
 	"github.com/avaargsh/compute-control-panel/internal/hostidentity"
 )
 
-type hostAnchorServiceReader struct {
+type hostAnchorServiceAuthority struct {
 	checkpoint hostidentity.HostRevocationCheckpoint
 }
 
-func (p *hostAnchorServiceReader) Load(ctx context.Context) (hostidentity.HostRevocationCheckpoint, error) {
+func (p *hostAnchorServiceAuthority) Load(ctx context.Context) (hostidentity.HostRevocationCheckpoint, error) {
 	if p == nil || ctx == nil || ctx.Err() != nil {
 		return hostidentity.HostRevocationCheckpoint{}, hostidentity.ErrHostRevocationCheckpointAuthority
 	}
 	return p.checkpoint, nil
 }
+
+// These composition tests do not publish checkpoints. Any unexpected
+// write must fail rather than simulate a successful authority commit.
+func (p *hostAnchorServiceAuthority) CompareAndSwap(context.Context, hostidentity.HostRevocationCheckpointAnchor, hostidentity.HostRevocationCheckpoint) (bool, error) {
+	return false, hostidentity.ErrHostRevocationCheckpointAuthority
+}
+
+var _ hostidentity.HostRevocationCheckpointAuthority = (*hostAnchorServiceAuthority)(nil)
 
 func TestHostRevocationAnchorServiceConfig(t *testing.T) {
 	hostCA := newHostCredentialAuthority(t)
@@ -49,7 +57,7 @@ func TestHostRevocationAnchorServiceConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reader := &hostAnchorServiceReader{checkpoint: checkpoint}
+	reader := &hostAnchorServiceAuthority{checkpoint: checkpoint}
 	cfg := HostRevocationAnchorServiceConfig{
 		HostIssuerCAPEM:     pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: hostCA.ca.Raw}),
 		AnchorPrivateKeyPEM: pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: anchorKeyDER}),
@@ -64,7 +72,7 @@ func TestHostRevocationAnchorServiceConfig(t *testing.T) {
 			ShutdownTimeout: 2 * time.Second,
 		},
 	}
-	deps := HostRevocationAnchorServiceDependencies{CheckpointReader: reader, Now: time.Now}
+	deps := HostRevocationAnchorServiceDependencies{CheckpointAuthority: reader, Now: time.Now}
 	service, err := NewHostRevocationAnchorService(cfg, deps)
 	if err != nil || service == nil {
 		t.Fatalf("valid authority service configuration denied: %v", err)
@@ -109,8 +117,11 @@ func TestHostRevocationAnchorServiceConfig(t *testing.T) {
 		{"missing-tls-key", func(c *HostRevocationAnchorServiceConfig, _ *HostRevocationAnchorServiceDependencies) {
 			c.Listener.PrivateKeyPEM = nil
 		}},
-		{"nil-reader", func(_ *HostRevocationAnchorServiceConfig, d *HostRevocationAnchorServiceDependencies) {
-			d.CheckpointReader = nil
+		{"nil-authority", func(_ *HostRevocationAnchorServiceConfig, d *HostRevocationAnchorServiceDependencies) {
+			d.CheckpointAuthority = nil
+		}},
+		{"typed-nil-authority", func(_ *HostRevocationAnchorServiceConfig, d *HostRevocationAnchorServiceDependencies) {
+			d.CheckpointAuthority = (*hostAnchorServiceAuthority)(nil)
 		}},
 		{"nil-clock", func(_ *HostRevocationAnchorServiceConfig, d *HostRevocationAnchorServiceDependencies) { d.Now = nil }},
 	} {
