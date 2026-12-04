@@ -126,6 +126,13 @@ func (s *pdJobSetDeleteAPI) removeStatus() {
 	delete(s.obj, "status")
 }
 
+func (s *pdJobSetDeleteAPI) removeReplicatedJobStatus() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	status := s.obj["status"].(map[string]any)
+	delete(status, "replicatedJobsStatus")
+}
+
 func (s *pdJobSetDeleteAPI) setActiveJobs(active int32) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -210,12 +217,13 @@ func pdJobSetDeleteTestRequest(plan PDJobSetPlan, create Request, uid string) Re
 	}
 }
 
-func createPDJobSetForDeleteTest(t *testing.T, adapter *PDJobSetAdapter, plan PDJobSetPlan) Request {
+func createPDJobSetForDeleteTest(t *testing.T, adapter *PDJobSetAdapter, api *pdJobSetDeleteAPI, plan PDJobSetPlan) Request {
 	t.Helper()
 	create := pdJobSetTestRequest(plan)
 	if _, err := adapter.Apply(context.Background(), create); err != nil {
 		t.Fatalf("create pinned JobSet: %v", err)
 	}
+	api.setSuspendedJobs(int32(plan.PrefillReplicas), int32(plan.DecodeReplicas))
 	return create
 }
 
@@ -226,8 +234,7 @@ func TestPDJobSetDeleteUsesPinnedUIDAndForegroundPreconditions(t *testing.T) {
 	createAdapter, deleteAdapter, server := newPDJobSetDeleteAdapter(t, api, bindings, plan)
 	defer server.Close()
 
-	create := createPDJobSetForDeleteTest(t, createAdapter, plan)
-	api.setSuspendedJobs(2, 3)
+	create := createPDJobSetForDeleteTest(t, createAdapter, api, plan)
 	remove := pdJobSetDeleteTestRequest(plan, create, "real-uid")
 	ack, err := deleteAdapter.Apply(context.Background(), remove)
 	if err != nil || ack.OperationID != remove.OperationID || ack.RequestDigest != remove.RequestDigest {
@@ -262,6 +269,7 @@ func TestPDJobSetDeleteRejectsMissingOrExecutedLifecycleEvidence(t *testing.T) {
 		mutate func(*pdJobSetDeleteAPI)
 	}{
 		{name: "missing-controller-status", mutate: func(api *pdJobSetDeleteAPI) { api.removeStatus() }},
+		{name: "missing-replicated-job-status", mutate: func(api *pdJobSetDeleteAPI) { api.removeReplicatedJobStatus() }},
 		{name: "execution-attempt-recorded", mutate: func(api *pdJobSetDeleteAPI) { api.setExecutionAttempts(0) }},
 		{name: "active-child-job", mutate: func(api *pdJobSetDeleteAPI) { api.setActiveJobs(1) }},
 		{name: "unsuspended-child-job", mutate: func(api *pdJobSetDeleteAPI) { api.setSuspendedJobs(1, 3) }},
@@ -272,7 +280,7 @@ func TestPDJobSetDeleteRejectsMissingOrExecutedLifecycleEvidence(t *testing.T) {
 			bindings := NewMemoryKueueJobBindingStore()
 			createAdapter, deleteAdapter, server := newPDJobSetDeleteAdapter(t, api, bindings, plan)
 			defer server.Close()
-			create := createPDJobSetForDeleteTest(t, createAdapter, plan)
+			create := createPDJobSetForDeleteTest(t, createAdapter, api, plan)
 			tc.mutate(api)
 			remove := pdJobSetDeleteTestRequest(plan, create, "real-uid")
 			if _, err := deleteAdapter.Apply(context.Background(), remove); !errors.Is(err, ErrOperationConflict) {
@@ -329,7 +337,7 @@ func TestPDJobSetDeleteRequiresOriginalCreatePinAndRejectsSuccessor(t *testing.T
 		bindings := NewMemoryKueueJobBindingStore()
 		createAdapter, _, server := newPDJobSetDeleteAdapter(t, api, bindings, plan)
 		defer server.Close()
-		create := createPDJobSetForDeleteTest(t, createAdapter, plan)
+		create := createPDJobSetForDeleteTest(t, createAdapter, api, plan)
 		remove := pdJobSetDeleteTestRequest(plan, create, "real-uid")
 		if _, err := createAdapter.Apply(context.Background(), remove); !errors.Is(err, ErrInvalidRequest) {
 			t.Fatalf("staging adapter unexpectedly accepted DELETE: %v", err)
@@ -348,7 +356,7 @@ func TestPDJobSetDeleteRequiresOriginalCreatePinAndRejectsSuccessor(t *testing.T
 		bindings := NewMemoryKueueJobBindingStore()
 		createAdapter, deleteAdapter, server := newPDJobSetDeleteAdapter(t, api, bindings, plan)
 		defer server.Close()
-		create := createPDJobSetForDeleteTest(t, createAdapter, plan)
+		create := createPDJobSetForDeleteTest(t, createAdapter, api, plan)
 		api.mu.Lock()
 		meta := api.obj["metadata"].(map[string]any)
 		meta["uid"] = "successor-uid"
@@ -371,7 +379,7 @@ func TestPDJobSetDeleteLostAckRecoversAndNeverDeletesSuccessor(t *testing.T) {
 	createAdapter, deleteAdapter, server := newPDJobSetDeleteAdapter(t, api, bindings, plan)
 	defer server.Close()
 
-	create := createPDJobSetForDeleteTest(t, createAdapter, plan)
+	create := createPDJobSetForDeleteTest(t, createAdapter, api, plan)
 	remove := pdJobSetDeleteTestRequest(plan, create, "real-uid")
 	if _, err := deleteAdapter.Apply(context.Background(), remove); !errors.Is(err, ErrAcknowledgementLost) {
 		t.Fatalf("lost DELETE acknowledgement was not kept UNKNOWN: %v", err)
@@ -417,7 +425,7 @@ func TestPDJobSetDeleteTombstoneMustPersistBeforeSideEffect(t *testing.T) {
 	createAdapter, deleteAdapter, server := newPDJobSetDeleteAdapter(t, api, bindings, plan)
 	defer server.Close()
 
-	create := createPDJobSetForDeleteTest(t, createAdapter, plan)
+	create := createPDJobSetForDeleteTest(t, createAdapter, api, plan)
 	remove := pdJobSetDeleteTestRequest(plan, create, "real-uid")
 	if _, err := deleteAdapter.Apply(context.Background(), remove); !errors.Is(err, ErrAcknowledgementLost) {
 		t.Fatalf("tombstone write failure was not fail-closed: %v", err)

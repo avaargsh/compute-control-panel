@@ -153,18 +153,15 @@ func pdJobSetDeleteFinalizersAllowed(meta pdJobSetMeta) bool {
 }
 
 // pdJobSetNeverExecutedInert is intentionally narrower than "suspended".
-// JobSet documents nil executionAttempts as never executed. If the controller
-// has emitted replicated-job status, every entry must be recognized and have
-// an explicit zero active count. This only authorizes cleanup of the inert
-// staging object; it is not a live PD/DRA release proof.
+// JobSet documents nil executionAttempts as never executed. Deletion also
+// requires a complete controller status for both replicated Jobs: every
+// child must be reported suspended and none active. Missing or partial status
+// stays UNKNOWN. This only authorizes inert staging cleanup, not live PD/DRA
+// release or physical GPU readiness.
 func pdJobSetNeverExecutedInert(obj pdJobSetObject, plan PDJobSetPlan) bool {
-	if !obj.Spec.Suspend || obj.Status == nil || obj.Status.ExecutionAttempts != nil {
+	if !obj.Spec.Suspend || obj.Status == nil || obj.Status.ExecutionAttempts != nil ||
+		len(obj.Status.ReplicatedJobsStatus) != 2 {
 		return false
-	}
-	if len(obj.Status.ReplicatedJobsStatus) == 0 {
-		// A JobSet that has not created child Jobs cannot have created Pods
-		// or Pod-owned ResourceClaims through its execution path.
-		return true
 	}
 	expectedSuspended := map[string]int32{
 		"prefill": int32(plan.PrefillReplicas),
