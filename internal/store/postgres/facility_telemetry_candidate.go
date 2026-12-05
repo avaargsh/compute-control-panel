@@ -17,6 +17,7 @@ import (
 type facilityTelemetrySource struct {
 	mode, id, state string
 	key             []byte
+	enrolledAt      time.Time
 }
 
 // The original source identity and key must not change under a hold.
@@ -50,6 +51,7 @@ func telemetryDigest(payload []byte) string {
 
 func (s facilityTelemetrySource) verifies(sample facility.TelemetrySample, payload, signature []byte) bool {
 	return s.mode == "SIGNED" && s.state == "ACTIVE" && s.id == sample.SourceID &&
+		!s.enrolledAt.IsZero() && !sample.ObservedAt.Before(s.enrolledAt) &&
 		len(s.key) == ed25519.PublicKeySize && ed25519.Verify(ed25519.PublicKey(s.key), payload, signature)
 }
 
@@ -77,6 +79,9 @@ func (r *Repository) applyFacilityTelemetryCandidate(ctx context.Context, s faci
 		return false, errFacilityFence
 	}
 	if err != nil {
+		return false, err
+	}
+	if err := lockFacilityTelemetrySource(ctx, tx, &l); err != nil {
 		return false, err
 	}
 	if !l.telemetry.verifies(s, payload, signature) || s.OperationalWatts > l.snapshot.QualifiedWatts {
@@ -131,12 +136,12 @@ func (r *Repository) applyFacilityTelemetryCandidate(ctx context.Context, s faci
 // against the actual projected budget while its domain lock is held. FIXTURE
 // remains an explicit, isolated administrative test mode, never a live source.
 // Release intentionally does not call this function.
-func requireFacilityTelemetryCandidate(ctx context.Context, tx *sql.Tx, l facilityLockedDomain) error {
+func requireFacilityTelemetryCandidate(ctx context.Context, tx *sql.Tx, l *facilityLockedDomain) error {
 	if l.telemetry.mode == "FIXTURE" {
 		return nil
 	}
-	if l.telemetry.mode != "SIGNED" || l.telemetry.state != "ACTIVE" {
-		return errFacilityFence
+	if err := lockFacilityTelemetrySource(ctx, tx, l); err != nil {
+		return err
 	}
 	var payload, signature []byte
 	var sourceID, digest string

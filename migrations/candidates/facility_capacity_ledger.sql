@@ -15,11 +15,6 @@ CREATE TABLE public.compute_facility_capacity_domains (
     valid_until TIMESTAMPTZ NOT NULL CHECK (isfinite(valid_until)),
     -- Explicit candidate trust mode. FIXTURE is only for disposable tests.
     telemetry_mode TEXT NOT NULL CHECK (telemetry_mode IN ('FIXTURE','SIGNED')),
-    telemetry_source_id TEXT CHECK (length(telemetry_source_id) BETWEEN 1 AND 256 AND btrim(telemetry_source_id)=telemetry_source_id),
-    telemetry_public_key BYTEA CHECK (octet_length(telemetry_public_key)=32),
-    telemetry_source_state TEXT CHECK (telemetry_source_state IN ('ACTIVE','REVOKED')),
-    CHECK ((telemetry_mode='FIXTURE' AND num_nonnulls(telemetry_source_id,telemetry_public_key,telemetry_source_state)=0)
-           OR (telemetry_mode='SIGNED' AND num_nonnulls(telemetry_source_id,telemetry_public_key,telemetry_source_state)=3)),
     -- Independent site qualification; telemetry cannot substitute for a
     -- qualification receipt. Only administrative fixture inputs exist here.
     qualification_state TEXT NOT NULL DEFAULT 'UNQUALIFIED'
@@ -33,8 +28,80 @@ CREATE TABLE public.compute_facility_capacity_domains (
     CHECK (qualification_state<>'QUALIFIED' OR qualification_revision IS NOT NULL)
 );
 
+-- Source IDs identify key incarnations within a physical domain. Rotation is
+-- revoke-then-enroll, never replacement or resurrection. At most one source
+-- is active per domain; the ledger never resets its domain revision.
+CREATE TABLE public.compute_facility_telemetry_sources (
+    domain_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    source_id TEXT NOT NULL CHECK (length(source_id) BETWEEN 1 AND 256 AND btrim(source_id)=source_id),
+    public_key BYTEA NOT NULL CHECK (octet_length(public_key)=32),
+    state TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (state IN ('ACTIVE','REVOKED')),
+    enrolled_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp() CHECK (isfinite(enrolled_at)),
+    revoked_at TIMESTAMPTZ CHECK (isfinite(revoked_at) AND revoked_at>=enrolled_at),
+    PRIMARY KEY (domain_id,kind,source_id),
+    UNIQUE (domain_id,kind,public_key),
+    FOREIGN KEY (domain_id,kind) REFERENCES public.compute_facility_capacity_domains(domain_id,kind),
+    CHECK ((state='ACTIVE' AND revoked_at IS NULL) OR (state='REVOKED' AND revoked_at IS NOT NULL))
+);
+CREATE UNIQUE INDEX compute_facility_telemetry_one_active_source
+    ON public.compute_facility_telemetry_sources(domain_id,kind) WHERE state='ACTIVE';
+
+CREATE FUNCTION public.compute_facility_telemetry_mode_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+    IF OLD.telemetry_mode='SIGNED' AND NEW.telemetry_mode<>'SIGNED' THEN
+        RAISE EXCEPTION 'signed facility domain cannot revert to fixture'
+            USING ERRCODE = '55000';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER compute_facility_telemetry_mode_guard
+    BEFORE UPDATE OF telemetry_mode ON public.compute_facility_capacity_domains
+    FOR EACH ROW EXECUTE FUNCTION public.compute_facility_telemetry_mode_guard();
+
+CREATE FUNCTION public.compute_facility_telemetry_source_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+DECLARE
+    mode TEXT;
+BEGIN
+    IF TG_OP='INSERT' THEN
+        -- Registration serializes with the domain and requires one-way
+        -- signed mode. Database time, not a caller's timestamp, starts trust.
+        SELECT telemetry_mode INTO mode FROM public.compute_facility_capacity_domains
+            WHERE domain_id=NEW.domain_id AND kind=NEW.kind FOR UPDATE;
+        IF mode IS DISTINCT FROM 'SIGNED' OR NEW.state<>'ACTIVE' OR NEW.revoked_at IS NOT NULL THEN
+            RAISE EXCEPTION 'facility telemetry source must enroll in a signed domain'
+                USING ERRCODE = '55000';
+        END IF;
+        NEW.enrolled_at := clock_timestamp();
+        RETURN NEW;
+    END IF;
+    IF TG_OP<>'UPDATE' THEN
+        RAISE EXCEPTION 'facility telemetry source history cannot be deleted'
+            USING ERRCODE = '55000';
+    END IF;
+    IF (to_jsonb(NEW)-'state') IS DISTINCT FROM (to_jsonb(OLD)-'state')
+       OR (OLD.state='REVOKED' AND NEW.state<>'REVOKED') THEN
+        RAISE EXCEPTION 'facility telemetry source identity or revocation cannot be rewritten'
+            USING ERRCODE = '55000';
+    END IF;
+    IF OLD.state='ACTIVE' AND NEW.state='REVOKED' THEN
+        NEW.revoked_at := clock_timestamp();
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER compute_facility_telemetry_source_row_guard
+    BEFORE INSERT OR UPDATE OR DELETE ON public.compute_facility_telemetry_sources
+    FOR EACH ROW EXECUTE FUNCTION public.compute_facility_telemetry_source_guard();
+CREATE TRIGGER compute_facility_telemetry_source_truncate_guard
+    BEFORE TRUNCATE ON public.compute_facility_telemetry_sources
+    FOR EACH STATEMENT EXECUTE FUNCTION public.compute_facility_telemetry_source_guard();
+
 -- Immutable-by-contract signed observations; projected domain updates and
--- sample inserts commit together. No runtime grants or source rotation path.
+-- sample inserts commit together. No runtime grants or production issuer.
 CREATE TABLE public.compute_facility_telemetry_samples (
     domain_id TEXT NOT NULL,
     kind TEXT NOT NULL,
@@ -46,7 +113,7 @@ CREATE TABLE public.compute_facility_telemetry_samples (
     payload BYTEA NOT NULL CHECK (octet_length(payload) BETWEEN 1 AND 8192),
     signature BYTEA NOT NULL CHECK (octet_length(signature)=64),
     PRIMARY KEY (domain_id,kind,revision),
-    FOREIGN KEY (domain_id,kind) REFERENCES public.compute_facility_capacity_domains(domain_id,kind),
+    FOREIGN KEY (domain_id,kind,source_id) REFERENCES public.compute_facility_telemetry_sources(domain_id,kind,source_id),
     CHECK (observed_at<valid_until AND valid_until-observed_at<=interval '2 minutes')
 );
 
@@ -230,6 +297,7 @@ CREATE TABLE public.compute_facility_capacity_observations (
 );
 
 REVOKE ALL ON public.compute_facility_capacity_domains,
+    public.compute_facility_telemetry_sources,
     public.compute_facility_telemetry_samples,
     public.compute_facility_placement_envelopes,
     public.compute_facility_capacity_reservations,
@@ -237,3 +305,5 @@ REVOKE ALL ON public.compute_facility_capacity_domains,
     public.compute_facility_capacity_observations,
     public.compute_facility_admission_sources FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.compute_facility_admission_source_guard() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.compute_facility_telemetry_mode_guard(),
+    public.compute_facility_telemetry_source_guard() FROM PUBLIC;

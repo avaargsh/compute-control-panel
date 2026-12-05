@@ -90,24 +90,23 @@ type facilityLockedDomain struct {
 func lockFacilityDomain(ctx context.Context, tx *sql.Tx, d facilityDemand) (facilityLockedDomain, error) {
 	var l facilityLockedDomain
 	var unmanaged, actual, qualificationRevision sql.NullInt64
-	var qualificationType, qualificationDigest, telemetryID, telemetryState sql.NullString
+	var qualificationType, qualificationDigest sql.NullString
 	var qualificationUntil sql.NullTime
 	l.snapshot.Domain = d.Domain
 	err := tx.QueryRowContext(ctx, `SELECT revision,rated_watts,qualified_watts,operational_watts,
 		safety_margin_watts,unmanaged_watts,actual_managed_watts,evidence_digest,valid_until,
 		qualification_state,qualification_evidence_type,qualification_revision,qualification_evidence_digest,qualification_valid_until,
-		telemetry_mode,telemetry_source_id,telemetry_source_state,telemetry_public_key
+		telemetry_mode
 		FROM public.compute_facility_capacity_domains WHERE domain_id=$1 AND kind=$2 FOR UPDATE`,
 		d.Domain.ID, d.Domain.Kind).Scan(&l.snapshot.Revision, &l.snapshot.RatedWatts, &l.snapshot.QualifiedWatts,
 		&l.snapshot.OperationalWatts, &l.snapshot.SafetyMarginWatts, &unmanaged, &actual, &l.digest, &l.validUntil,
 		&l.qualificationState, &qualificationType, &qualificationRevision, &qualificationDigest, &qualificationUntil,
-		&l.telemetry.mode, &telemetryID, &telemetryState, &l.telemetry.key)
+		&l.telemetry.mode)
 	if err != nil {
 		return facilityLockedDomain{}, err
 	}
 	// The same lock is used for release, which must not be blocked by
 	// missing, expired or revoked qualification. Only new holds check it.
-	l.telemetry.id, l.telemetry.state = telemetryID.String, telemetryState.String
 	l.qualificationEvidenceType = qualificationType.String
 	l.qualification = facilityQualificationReceipt{
 		revision: qualificationRevision.Int64, digest: qualificationDigest.String,
@@ -309,7 +308,7 @@ func (r *Repository) reserveOrCommitFacilityCandidate(ctx context.Context, p fac
 		if err != nil {
 			return false, err
 		}
-		if err := requireFacilityTelemetryCandidate(ctx, tx, l); err != nil {
+		if err := requireFacilityTelemetryCandidate(ctx, tx, &l); err != nil {
 			return false, err
 		}
 		if (!commit && l.snapshot.Revision != d.Revision) || l.qualificationState != "QUALIFIED" ||
