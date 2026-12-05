@@ -19,10 +19,10 @@ const pdCleanupRelease = "ccp-pd-cleanup-deployed"
 // Disposable fixture administration only. The worker receives neither these
 // commands nor the admin identity; its Pod uses the shipped Helm resources.
 type pdCleanupDeployment struct {
-	t              *testing.T
-	ns, valuesPath string
-	values         map[string]any
-	installed      bool
+	t                     *testing.T
+	ns, valuesPath, chart string
+	values                map[string]any
+	installed             bool
 }
 
 func (d *pdCleanupDeployment) helm(ctx context.Context, args ...string) {
@@ -45,7 +45,7 @@ func (d *pdCleanupDeployment) upgrade(ctx context.Context, replicas int, worker 
 	d.values["replicas"] = replicas
 	d.values["scope"].(map[string]any)["workerID"] = worker
 	d.writeValues()
-	d.helm(ctx, "upgrade", pdCleanupRelease, "../../../charts/ccp-pd-cleanup", "-f", d.valuesPath)
+	d.helm(ctx, "upgrade", pdCleanupRelease, d.chart, "-f", d.valuesPath)
 }
 
 func newPDCleanupDeployment(t *testing.T, ctx context.Context, owner PDIntentOwner, worker, providerID, poolID, journalDSN string) *pdCleanupDeployment {
@@ -56,8 +56,15 @@ func newPDCleanupDeployment(t *testing.T, ctx context.Context, owner PDIntentOwn
 	if net.ParseIP(host) == nil {
 		t.Fatal("missing disposable container-network PostgreSQL address")
 	}
+	chart := os.Getenv("CCP_PD_KIND_CLEANUP_CHART")
+	if !filepath.IsAbs(chart) || !strings.HasSuffix(chart, ".tgz") {
+		t.Fatal("requires the actual packaged Helm chart")
+	}
+	if info, err := os.Stat(chart); err != nil || !info.Mode().IsRegular() {
+		t.Fatal("packaged Helm chart missing")
+	}
 	dir := t.TempDir()
-	d := &pdCleanupDeployment{t: t, ns: ns, valuesPath: filepath.Join(dir, "values.json"), values: map[string]any{
+	d := &pdCleanupDeployment{t: t, ns: ns, chart: chart, valuesPath: filepath.Join(dir, "values.json"), values: map[string]any{
 		"image": os.Getenv("CCP_PD_KIND_CLEANUP_IMAGE"), "imagePullPolicy": "Never", "replicas": 0,
 		"journalSecret": pdCleanupRelease + "-journal", "bindingSecret": pdCleanupRelease + "-binding",
 		"scope": map[string]any{
@@ -86,12 +93,12 @@ func newPDCleanupDeployment(t *testing.T, ctx context.Context, owner PDIntentOwn
 	}
 	d.writeValues()
 	for _, invalid := range []string{"replicas=2", "journalSecret=" + pdCleanupRelease + "-binding", "scope.jobSetName=", "image=ccp-pd-cleanup:latest"} {
-		cmd := exec.CommandContext(ctx, "helm", "template", pdCleanupRelease, "../../../charts/ccp-pd-cleanup", "-n", ns, "-f", d.valuesPath, "--set", invalid)
+		cmd := exec.CommandContext(ctx, "helm", "template", pdCleanupRelease, d.chart, "-n", ns, "-f", d.valuesPath, "--set", invalid)
 		if err := cmd.Run(); err == nil {
 			t.Fatalf("unsafe chart input rendered: %s", invalid)
 		}
 	}
-	d.helm(ctx, "install", pdCleanupRelease, "../../../charts/ccp-pd-cleanup", "-f", d.valuesPath)
+	d.helm(ctx, "install", pdCleanupRelease, d.chart, "-f", d.valuesPath)
 	d.installed = true
 	t.Cleanup(func() {
 		if d.installed {

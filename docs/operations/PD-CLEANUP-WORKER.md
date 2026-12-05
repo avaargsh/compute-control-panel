@@ -17,7 +17,8 @@ The executable is source-built; the existing five-binary unsigned release
 candidate archive is unchanged. This is not a production release. For Kubernetes, see the separately built
 [PD cleanup worker image and Helm chart](../../charts/ccp-pd-cleanup/README.md).
 The chart does not provision database credentials or change the candidate
-release archive.
+release archive. The [downloadable cleanup candidate guide](PD-CLEANUP-CANDIDATE.md)
+explains verification and use of the exact Kind-tested image and chart.
 
 Before starting the process, an independent operator/DBA must:
 
