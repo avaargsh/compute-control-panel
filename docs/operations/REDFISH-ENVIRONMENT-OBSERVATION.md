@@ -72,3 +72,94 @@ Next acceptance gates, in order:
 2. Connect the implemented provisioned topology candidate to the trusted restricted database host-observer and Kubernetes readers. Validate on a disposable real cluster, then real enrolled hosts; independently verify route identity and lifecycle. Preserve per-source freshness and unknown sample-time status.
 3. Add a distinct vendor adapter for per-GPU power/temperature, including evaluation of MetaX C500 supported telemetry. No assumption of NVML parity. Expose bounded, read-only metrics with coverage and provenance; aggregate only disjoint, verified scopes.
 4. Correlate power with inference token goodput and TTFT/TPOT over independently verified intervals before any joules/token calculation. Power budgets and Kueue admission remain separate, gated work; OT write/control is out of scope.
+
+## Phase 2B: read-only liquid-cooling observation and simulation baseline
+
+The same opt-in command accepts a provisioned CDU instead of a chassis:
+
+```sh
+go run ./cmd/redfish-observe \
+  -endpoint https://cdu.example.invalid -cdu 1 -source cdu-lab-1 \
+  -ca /path/to/cdu-ca.pem -username ccp-readonly \
+  -password-file /path/to/password -ttl 30s
+```
+
+Exactly one of `-chassis` and `-cdu` is required. The CDU reader starts at
+`/redfish/v1/ThermalEquipment/CDUs/{CDUID}`, checks the CoolingUnit schema,
+ID and equipment type, and follows advertised child links only within that
+exact CDU (no redirect, proxy, external traversal, control method, or OEM
+fallback). Each response is limited to 64 KiB; the entire poll is bounded by
+10 seconds or TTL, whichever is shorter. Connector collections must be
+complete, unique and non-paginated (up to 16 members on each side); leak
+detector counts are bounded too. If an advertised selected resource fails,
+no partial snapshot is returned. Absent optional resources remain unknown.
+
+| Resource | Measured fields / meaning |
+|---|---|
+| CoolingUnit | Source-reported State, Health and HealthRollup |
+| PrimaryCoolantConnectors (FWS) | Separate per-connector supply/return temperatures (°C), temperature difference (°C), supply/return/differential pressures (kPa), flow (L/min), heat removed (kW), connector type |
+| SecondaryCoolantConnectors (TCS) | Same physical units, kept distinct from the primary side |
+| EnvironmentMetrics | Optional PowerWatts (W) as reported for the CDU, not heat removal |
+| LeakDetection | Raw group/device names, detector state and optional, unfollowed source URI; absent state is not leak-free evidence |
+
+Per-resource response SHA-256, schema, URI and poll timestamps plus overall
+collection expiry allow evidence correlation. A collection is sequential,
+not an atomic device snapshot or sensor timestamp. Signed readings and
+explicit zero remain distinct from absent readings. Do not sum FWS and TCS
+heat removal: these may be two estimates of the same transfer. No rated
+capacity, pressure, valve setting or detection state is converted into an
+admission decision, available heat budget or automatic safety assertion.
+Pump/valve/filter/reservoir metrics and vendor alarms are not collected yet.
+No CDU-to-rack identity binding, Prometheus exporter or persistence is mounted.
+
+Reference: [DMTF CDU mockup](https://redfish.dmtf.org/redfish/mockups/v1/1908).
+HTTPS tests use a synthetic subset modeled on its resources; this does not
+establish compatibility with a particular CDU or firmware. Validate actual
+installed sensor coverage, source identity, sample time, unit calibration and
+facility topology. Modbus adapters require the model/firmware-specific
+register map including address base, function code, type, byte/word order
+and scaling. No OT register writes are authorized.
+
+### CompOpt feasibility gate (2026-12-05)
+
+Use an isolated, trusted checkout of [HPE CompOpt](https://github.com/HewlettPackard/compopt)
+at revision `4d9bfdc10d9c4bc42f99339a1913de3f64abe1ed` and a separate Python
+environment. Baseline: Python 3.12.16, numpy 2.3.5, gymnasium 1.4.0, pytest 9.2.0.
+Install dependencies per the pinned upstream instructions in that environment.
+From CCP, with that environment active:
+
+```sh
+python scripts/compopt_thermal_smoke.py /path/to/compopt
+cd /path/to/compopt
+PYTHONPATH="$PWD" python -m pytest -q
+PYTHONPATH="$PWD" python examples/05_joint_datacenter.py
+```
+
+Observed outcomes:
+
+- Upstream suite: 125 passed and two failed (`TestJointDCDictEnv::test_create`,
+  `test_dict_obs`): default observation normalization cannot initialize the
+  Dict observation space. The CCP smoke explicitly disables normalization;
+  it does not fix or patch upstream.
+- Upstream joint heuristic example: 720 steps, simulated maximum hotspot
+  184.141 °C, thermal-violation fraction 0.985, mean PUE 1.682, zero jobs
+  completed. Execution success is **not** a thermal-safety or efficiency pass.
+  The example's use of normalized observations also merits separate review.
+- CCP smoke: fixed seed 42, twelve steps, finite observations/rewards,
+  simulated maximum hotspot approximately 184.408 °C with the specified
+  synthetic actions. This is an interface smoke, not an operating strategy.
+- Isolated upstream scheduler comparison: with node temperatures 85/55/70 °C
+  and one identical job, FCFS selected node 0, ThermalAware selected node 1.
+  The joint environment's scheduler uses RL_AGENT by default and its step
+  does not supply per-node temperature to the scheduler; this isolated test
+  is not a joint thermal-aware policy evaluation.
+
+Keep CompOpt optional and offline; no production dependency, model
+calibration, guaranteed performance, thermal policy or OT actuation is
+introduced. Before a shadow scheduler is considered, establish reproducible
+raw physical units and task completion in a controlled simulation, compare
+identical workload traces under FCFS and thermal-aware policies, evaluate
+shared cooling-domain capacity/faults and stale telemetry, then calibrate
+against independently measured lab data. ExaDigiT/Sustain-LC, DSX and vendor
+Modbus remain follow-on work; actual temperature limits and capacity must
+come from the facility owner and verified hardware.

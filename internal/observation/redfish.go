@@ -66,31 +66,84 @@ func (s RedfishSnapshot) CollectionFreshAt(now time.Time) bool {
 		!now.Before(s.FinishedAt) && now.Before(s.ExpiresAt)
 }
 
+type redfishHTTP struct {
+	endpoint, sourceID, username, password string
+	ttl                                    time.Duration
+	client                                 *http.Client
+}
+
 type RedfishReader struct {
-	endpoint, resourceURI, chassisID, sourceID string
-	username, password                         string
-	ttl                                        time.Duration
-	client                                     *http.Client
+	redfishHTTP
+	resourceURI, chassisID string
+}
+
+func newRedfishHTTP(endpoint, sourceID string, roots *x509.CertPool, username, password string, ttl time.Duration) (redfishHTTP, error) {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Opaque != "" ||
+		(u.Path != "" && u.Path != "/") || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
+		!redfishID.MatchString(sourceID) || roots == nil || ttl <= 0 || username == "" || password == "" || strings.ContainsAny(username, ":\r\n\x00") || strings.ContainsAny(password, "\r\n\x00") {
+		return redfishHTTP{}, errors.New("invalid Redfish reader configuration")
+	}
+	return redfishHTTP{endpoint: "https://" + u.Host, sourceID: sourceID, username: username, password: password, ttl: ttl,
+		client: &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots.Clone()}, DisableKeepAlives: true, MaxResponseHeaderBytes: maxRedfishBody}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
 // NewRedfishReader fixes the HTTPS origin and chassis path at construction.
 // This experimental reader is not mounted on any HTTP API or Console.
 func NewRedfishReader(c RedfishConfig) (*RedfishReader, error) {
-	u, err := url.Parse(c.Endpoint)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Opaque != "" ||
-		(u.Path != "" && u.Path != "/") || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
-		!redfishID.MatchString(c.ChassisID) || !redfishID.MatchString(c.SourceID) || c.Roots == nil || c.TTL <= 0 ||
-		c.Username == "" || c.Password == "" || strings.ContainsAny(c.Username, ":\r\n\x00") || strings.ContainsAny(c.Password, "\r\n\x00") {
+	if !redfishID.MatchString(c.ChassisID) {
 		return nil, errors.New("invalid Redfish reader configuration")
 	}
-	return &RedfishReader{
-		endpoint: "https://" + u.Host, resourceURI: "/redfish/v1/Chassis/" + c.ChassisID + "/EnvironmentMetrics",
-		chassisID: c.ChassisID, sourceID: c.SourceID, username: c.Username, password: c.Password, ttl: c.TTL,
-		client: &http.Client{
-			Transport:     &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: c.Roots.Clone()}, DisableKeepAlives: true, MaxResponseHeaderBytes: maxRedfishBody},
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
-	}, nil
+	h, err := newRedfishHTTP(c.Endpoint, c.SourceID, c.Roots, c.Username, c.Password, c.TTL)
+	if err != nil {
+		return nil, err
+	}
+	return &RedfishReader{redfishHTTP: h, resourceURI: "/redfish/v1/Chassis/" + c.ChassisID + "/EnvironmentMetrics", chassisID: c.ChassisID}, nil
+}
+
+// get is only used with validated, fixed same-origin resource paths; callers
+// bound the entire observation context, including multi-resource discovery.
+func (r *redfishHTTP) get(ctx context.Context, resource string) ([]byte, error) {
+	if !validRedfishLocalURI(resource) {
+		return nil, ErrSourceInvalid
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.endpoint+resource, nil)
+	if err != nil {
+		return nil, ErrSourceInvalid
+	}
+	req.SetBasicAuth(r.username, r.password)
+	req.Header.Set("Accept", "application/json")
+	resp, err := r.client.Do(req)
+	if err != nil {
+		return nil, ErrSourceUnavailable
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusUnauthorized:
+		return nil, ErrSourceAuthentication
+	case http.StatusForbidden:
+		return nil, ErrSourcePermission
+	default:
+		return nil, ErrSourceUnavailable
+	}
+	ct, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if err != nil || ct != "application/json" {
+		return nil, ErrSourceInvalid
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRedfishBody+1))
+	if err != nil {
+		return nil, ErrSourceUnavailable
+	}
+	if len(body) > maxRedfishBody {
+		return nil, ErrSourceInvalid
+	}
+	return body, nil
+}
+
+func validRedfishLocalURI(uri string) bool {
+	u, err := url.Parse(uri)
+	return err == nil && !u.IsAbs() && u.Host == "" && u.RawPath == "" && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" && strings.HasPrefix(u.Path, "/redfish/v1/") && path.Clean(u.Path) == u.Path && uri == u.Path
 }
 
 // Collect performs exactly one bounded, TLS-verified GET of EnvironmentMetrics.
@@ -104,36 +157,9 @@ func (r *RedfishReader) Collect(ctx context.Context) (RedfishSnapshot, error) {
 	ctx, cancel := context.WithTimeout(ctx, min(redfishTimeout, r.ttl))
 	defer cancel()
 	started := time.Now().UTC()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.endpoint+r.resourceURI, nil)
+	body, err := r.get(ctx, r.resourceURI)
 	if err != nil {
-		return zero, ErrSourceInvalid
-	}
-	req.SetBasicAuth(r.username, r.password)
-	req.Header.Set("Accept", "application/json")
-	resp, err := r.client.Do(req)
-	if err != nil {
-		return zero, ErrSourceUnavailable
-	}
-	defer resp.Body.Close()
-	switch resp.StatusCode {
-	case http.StatusOK:
-	case http.StatusUnauthorized:
-		return zero, ErrSourceAuthentication
-	case http.StatusForbidden:
-		return zero, ErrSourcePermission
-	default:
-		return zero, ErrSourceUnavailable
-	}
-	ct, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	if err != nil || ct != "application/json" {
-		return zero, ErrSourceInvalid
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRedfishBody+1))
-	if err != nil {
-		return zero, ErrSourceUnavailable
-	}
-	if len(body) > maxRedfishBody {
-		return zero, ErrSourceInvalid
+		return zero, err
 	}
 	fields, err := redfishObject(body)
 	if err != nil {
@@ -213,9 +239,7 @@ func readRedfishExcerpt(raw json.RawMessage, minimum float64) (*RedfishReading, 
 			return nil, ErrSourceInvalid
 		}
 		if uri != "" {
-			u, err := url.Parse(uri)
-			if err != nil || u.IsAbs() || u.Host != "" || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
-				!strings.HasPrefix(u.Path, "/redfish/v1/") || path.Clean(u.Path) != u.Path {
+			if !validRedfishLocalURI(uri) {
 				return nil, ErrSourceInvalid
 			}
 		}

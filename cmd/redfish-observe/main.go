@@ -43,11 +43,12 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return nil
 	}
 	var cfg observation.RedfishConfig
-	var caFile, passwordFile string
+	var caFile, passwordFile, cduID string
 	f := flag.NewFlagSet("redfish-observe", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	f.StringVar(&cfg.Endpoint, "endpoint", "", "BMC HTTPS origin")
-	f.StringVar(&cfg.ChassisID, "chassis", "", "configured Redfish chassis ID")
+	f.StringVar(&cfg.ChassisID, "chassis", "", "configured Redfish chassis ID (exclusive with -cdu)")
+	f.StringVar(&cduID, "cdu", "", "configured Redfish cooling distribution unit ID (exclusive with -chassis)")
 	f.StringVar(&cfg.SourceID, "source", "", "configured BMC source ID (not a host identity)")
 	f.StringVar(&caFile, "ca", "", "trusted BMC CA PEM file")
 	f.StringVar(&cfg.Username, "username", "", "read-only BMC username")
@@ -62,8 +63,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		}
 		return errors.New("invalid redfish-observe flags")
 	}
-	if f.NArg() != 0 || cfg.Endpoint == "" || cfg.ChassisID == "" || cfg.SourceID == "" || caFile == "" || cfg.Username == "" || passwordFile == "" || cfg.TTL <= 0 {
-		return errors.New("all BMC identity and credential flags are required")
+	if f.NArg() != 0 || cfg.Endpoint == "" || (cfg.ChassisID == "") == (cduID == "") || cfg.SourceID == "" || caFile == "" || cfg.Username == "" || passwordFile == "" || cfg.TTL <= 0 {
+		return errors.New("exactly one of -chassis or -cdu and all identity and credential flags are required")
 	}
 	ca, err := readFileBounded(caFile, 1<<20)
 	if err != nil {
@@ -78,6 +79,17 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	cfg.Password = strings.TrimSuffix(strings.TrimSuffix(string(password), "\n"), "\r")
+	if cduID != "" {
+		r, err := observation.NewCDURedfishReader(observation.CDURedfishConfig{Endpoint: cfg.Endpoint, CDUID: cduID, SourceID: cfg.SourceID, Roots: cfg.Roots, Username: cfg.Username, Password: cfg.Password, TTL: cfg.TTL})
+		if err != nil {
+			return err
+		}
+		snapshot, err := r.Collect(ctx)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(snapshot)
+	}
 	r, err := observation.NewRedfishReader(cfg)
 	if err != nil {
 		return err
