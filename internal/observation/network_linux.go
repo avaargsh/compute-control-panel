@@ -91,31 +91,50 @@ type networkCollector struct {
 // Any required read failure discards the whole frame. No host identity or
 // claim of atomicity is established by this local collector.
 func CollectNetworkSysfs(ctx context.Context, sysfsRoot string) (NetworkSnapshot, error) {
+	out, _, err := collectNetworkSysfs(ctx, sysfsRoot, nil)
+	return out, err
+}
+
+// Both the network and optional independently provisioned accelerator
+// functions are collected under the same open sysfs root and time window.
+func collectNetworkSysfs(ctx context.Context, sysfsRoot string, gpuRoutes []GPUDeviceRoute) (NetworkSnapshot, []ObservedGPUDevice, error) {
 	if ctx == nil || sysfsRoot == "" {
-		return NetworkSnapshot{}, errors.New("invalid network observation configuration")
+		return NetworkSnapshot{}, nil, errors.New("invalid network observation configuration")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
-		return NetworkSnapshot{}, err
+		return NetworkSnapshot{}, nil, err
 	}
 	started := time.Now().UTC()
 	root, err := os.OpenRoot(sysfsRoot)
 	if err != nil {
-		return NetworkSnapshot{}, err
+		return NetworkSnapshot{}, nil, err
 	}
 	defer root.Close()
 	c := networkCollector{ctx: ctx, root: root, pci: make(map[sysfsFileID]string)}
 	out, err := c.collect()
 	if err != nil {
-		return NetworkSnapshot{}, err
+		return NetworkSnapshot{}, nil, err
+	}
+	gpus := make([]ObservedGPUDevice, 0, len(gpuRoutes))
+	for _, route := range gpuRoutes {
+		gpu, err := c.readGPUDevice(route)
+		if err != nil {
+			return NetworkSnapshot{}, nil, err
+		}
+		gpus = append(gpus, gpu)
 	}
 	if err := ctx.Err(); err != nil {
-		return NetworkSnapshot{}, err
+		return NetworkSnapshot{}, nil, err
+	}
+	finished := time.Now().UTC()
+	if finished.Before(started) {
+		return NetworkSnapshot{}, nil, errors.New("network observation clock reversed")
 	}
 	out.Source = "linux-sysfs"
-	out.StartedAt, out.FinishedAt = started, time.Now().UTC()
-	return out, nil
+	out.StartedAt, out.FinishedAt = started, finished
+	return out, gpus, nil
 }
 
 func (c *networkCollector) collect() (NetworkSnapshot, error) {
@@ -230,10 +249,35 @@ func (c *networkCollector) devicePCI(p string) (*NetworkPCI, error) {
 	if !os.SameFile(info, current) {
 		return nil, errors.New("PCI directory identity changed during collection")
 	}
-	result := &NetworkPCI{BDF: bdf}
-	numaPath := link + "/numa_node"
+	root, err := c.root.OpenRoot(link)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	pinned, err := root.Stat(".")
+	if err != nil || !os.SameFile(info, pinned) {
+		return nil, errors.New("PCI directory identity changed during collection")
+	}
+	reader := networkCollector{ctx: c.ctx, root: root}
+	numa, err := reader.readNUMANode("numa_node")
+	if err != nil {
+		return nil, err
+	}
+	// Recheck both names after the pinned read. This prevents attributing a
+	// read from a replacement directory to the previously observed BDF;
+	// it is still not an atomic PCI or network snapshot.
+	for _, name := range []string{link, "bus/pci/devices/" + bdf} {
+		current, err := c.directory(name)
+		if err != nil || !os.SameFile(info, current) {
+			return nil, errors.New("PCI directory identity changed during collection")
+		}
+	}
+	return &NetworkPCI{BDF: bdf, NUMANode: numa}, nil
+}
+
+func (c *networkCollector) readNUMANode(numaPath string) (*int, error) {
 	if _, err := c.root.Lstat(numaPath); errors.Is(err, os.ErrNotExist) {
-		return result, nil
+		return nil, nil
 	} else if err != nil {
 		return nil, err
 	}
@@ -246,8 +290,7 @@ func (c *networkCollector) devicePCI(p string) (*NetworkPCI, error) {
 		return nil, errors.New("invalid NUMA node")
 	}
 	value := int(n)
-	result.NUMANode = &value
-	return result, nil
+	return &value, nil
 }
 
 func (c *networkCollector) port(p string, number uint32) (NetworkRDMAPort, error) {
