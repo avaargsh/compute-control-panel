@@ -1,0 +1,63 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+
+	"github.com/avaargsh/compute-control-panel/internal/observation"
+)
+
+func TestRunReadOnly(t *testing.T) {
+	const resource = "/redfish/v1/Chassis/C1/EnvironmentMetrics"
+	var requests atomic.Int32
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		u, p, ok := r.BasicAuth()
+		if r.Method != http.MethodGet || r.URL.Path != resource || !ok || u != "observer" || p != "fixture-secret" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"@odata.id":"`+resource+`","@odata.type":"#EnvironmentMetrics.v1_5_0.EnvironmentMetrics","PowerWatts":{"Reading":650.25}}`)
+	}))
+	defer s.Close()
+	dir := t.TempDir()
+	ca, password := filepath.Join(dir, "ca.pem"), filepath.Join(dir, "password")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: s.Certificate().Raw}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(password, []byte("fixture-secret\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"-endpoint", s.URL, "-chassis", "C1", "-source", "rack-bmc", "-ca", ca, "-username", "observer", "-password-file", password}
+	var out bytes.Buffer
+	if err := run(context.Background(), args, &out); err != nil {
+		t.Fatal(err)
+	}
+	var snapshot observation.RedfishSnapshot
+	if err := json.Unmarshal(out.Bytes(), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.SourceID != "rack-bmc" || snapshot.PowerWatts == nil || snapshot.PowerWatts.Value != 650.25 || snapshot.TemperatureCelsius != nil || bytes.Contains(out.Bytes(), []byte("fixture-secret")) {
+		t.Fatalf("unexpected result: %+v", snapshot)
+	}
+	out.Reset()
+	if err := run(context.Background(), args[:len(args)-2], &out); err == nil || out.Len() != 0 {
+		t.Fatal("accepted missing credential file")
+	}
+	if err := run(context.Background(), append(args, "unexpected"), &out); err == nil || out.Len() != 0 {
+		t.Fatal("accepted invalid args")
+	}
+	if requests.Load() != 1 {
+		t.Fatalf("unexpected BMC requests: %d", requests.Load())
+	}
+}
