@@ -187,6 +187,57 @@ CREATE TRIGGER compute_facility_admission_source_truncate_guard
     BEFORE TRUNCATE ON public.compute_facility_admission_sources
     FOR EACH STATEMENT EXECUTE FUNCTION public.compute_facility_admission_source_guard();
 
+-- Historical, non-actuating Ready candidate only. This is not an execution
+-- permit, allocation lifecycle, work queue or source of write authorization.
+-- A new observation is required when an exact live decision basis changes.
+CREATE TABLE public.compute_facility_admission_decisions (
+    decision_id TEXT PRIMARY KEY CHECK (decision_id ~ '^sha256:[a-f0-9]{64}$'),
+    tenant_id TEXT NOT NULL,
+    workload_id TEXT NOT NULL,
+    allocation_id TEXT NOT NULL,
+    provider_id TEXT NOT NULL,
+    desired_generation BIGINT NOT NULL CHECK (desired_generation > 0),
+    create_operation_id TEXT NOT NULL,
+    cluster_scope TEXT NOT NULL,
+    namespace TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    key_id TEXT NOT NULL,
+    check_name TEXT NOT NULL,
+    cluster_queue TEXT NOT NULL,
+    job_uid TEXT NOT NULL CHECK (length(job_uid)>0),
+    job_resource_version TEXT NOT NULL CHECK (length(job_resource_version)>0),
+    kueue_workload_uid TEXT NOT NULL CHECK (length(kueue_workload_uid)>0),
+    kueue_workload_resource_version TEXT NOT NULL CHECK (length(kueue_workload_resource_version)>0),
+    observed_at TIMESTAMPTZ NOT NULL CHECK (isfinite(observed_at)),
+    recorded_at TIMESTAMPTZ NOT NULL CHECK (isfinite(recorded_at) AND recorded_at >= observed_at),
+    valid_until TIMESTAMPTZ NOT NULL CHECK (isfinite(valid_until) AND valid_until > recorded_at
+        AND valid_until-observed_at <= interval '1 minute'),
+    observation_payload BYTEA NOT NULL CHECK (octet_length(observation_payload) BETWEEN 1 AND 2097152),
+    signature BYTEA NOT NULL CHECK (octet_length(signature)=64),
+    basis_payload BYTEA NOT NULL CHECK (octet_length(basis_payload) BETWEEN 1 AND 1048576),
+    basis_digest TEXT NOT NULL CHECK (basis_digest ~ '^sha256:[a-f0-9]{64}$'),
+    FOREIGN KEY (allocation_id, workload_id, tenant_id, provider_id, desired_generation)
+        REFERENCES public.compute_allocations (allocation_id, workload_id, tenant_id, provider_id, desired_generation),
+    FOREIGN KEY (create_operation_id, workload_id, tenant_id, provider_id, desired_generation)
+        REFERENCES public.compute_operations (compute_operation_id, workload_id, tenant_id, provider_id, desired_generation),
+    FOREIGN KEY (tenant_id,provider_id,cluster_scope,namespace,source_id,key_id)
+        REFERENCES public.compute_facility_admission_sources (tenant_id,provider_id,cluster_scope,namespace,source_id,key_id)
+);
+
+CREATE FUNCTION public.compute_facility_admission_decision_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+    RAISE EXCEPTION 'facility admission decision history cannot be rewritten'
+        USING ERRCODE = '55000';
+END;
+$$;
+CREATE TRIGGER compute_facility_admission_decision_row_guard
+    BEFORE UPDATE OR DELETE ON public.compute_facility_admission_decisions
+    FOR EACH ROW EXECUTE FUNCTION public.compute_facility_admission_decision_guard();
+CREATE TRIGGER compute_facility_admission_decision_truncate_guard
+    BEFORE TRUNCATE ON public.compute_facility_admission_decisions
+    FOR EACH STATEMENT EXECUTE FUNCTION public.compute_facility_admission_decision_guard();
+
 -- Each entry preserves one immutable budget receipt on an existing Allocation.
 -- RESERVED and COMMITTED remain charged until a persisted terminal release
 -- result is consumed. RELEASED retains the receipt, but no longer charges.
@@ -303,7 +354,9 @@ REVOKE ALL ON public.compute_facility_capacity_domains,
     public.compute_facility_capacity_reservations,
     public.compute_facility_capacity_accounting,
     public.compute_facility_capacity_observations,
-    public.compute_facility_admission_sources FROM PUBLIC;
-REVOKE ALL ON FUNCTION public.compute_facility_admission_source_guard() FROM PUBLIC;
+    public.compute_facility_admission_sources,
+    public.compute_facility_admission_decisions FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.compute_facility_admission_source_guard(),
+    public.compute_facility_admission_decision_guard() FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.compute_facility_telemetry_mode_guard(),
     public.compute_facility_telemetry_source_guard() FROM PUBLIC;

@@ -22,53 +22,66 @@ import (
 // observation and transaction, not permission to mutate
 // Kueue status later. In particular no Retry/Rejected is sent to active Jobs.
 func (r *Repository) assessFacilityAdmissionCandidate(ctx context.Context, p facilityReserveRequest, signed provider.SignedFacilityAdmissionObservation) (bool, error) {
-	demands, err := canonicalFacilityDemands(p)
-	if err != nil {
-		return false, err
-	}
-	o := signed.Observation
-	e := o.Evidence
-	if err := provider.AssessFacilityAdmissionPending(e, o.CheckName, o.ClusterQueue); err != nil {
-		return false, err
-	}
-	if o.TenantID != p.TenantID || o.ProviderID != p.ProviderID || o.AllocationID != p.AllocationID ||
-		e.TenantID != p.TenantID || e.WorkloadID != p.WorkloadID || e.DesiredGeneration != uint64(p.Generation) {
-		return false, errFacilityFence
-	}
-
 	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback()
-	scope, err := lockFacilityAllocation(ctx, tx, p)
-	if err != nil {
+	if _, err := checkFacilityAdmissionCandidateTx(ctx, tx, p, signed); err != nil {
 		return false, err
 	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// The caller must keep this transaction open until the candidate decision is
+// recorded or rechecked. No independently replayable admission authority is
+// returned from this helper.
+func checkFacilityAdmissionCandidateTx(ctx context.Context, tx *sql.Tx, p facilityReserveRequest, signed provider.SignedFacilityAdmissionObservation) (facilityAdmissionDecisionBasis, error) {
+	demands, err := canonicalFacilityDemands(p)
+	if err != nil {
+		return facilityAdmissionDecisionBasis{}, err
+	}
+	o := signed.Observation
+	e := o.Evidence
+	if err := provider.AssessFacilityAdmissionPending(e, o.CheckName, o.ClusterQueue); err != nil {
+		return facilityAdmissionDecisionBasis{}, err
+	}
+	if o.TenantID != p.TenantID || o.ProviderID != p.ProviderID || o.AllocationID != p.AllocationID ||
+		e.TenantID != p.TenantID || e.WorkloadID != p.WorkloadID || e.DesiredGeneration != uint64(p.Generation) {
+		return facilityAdmissionDecisionBasis{}, errFacilityFence
+	}
+
+	scope, err := lockFacilityAllocation(ctx, tx, p)
+	if err != nil {
+		return facilityAdmissionDecisionBasis{}, err
+	}
 	if !scope.current(p) || scope.phase != "PENDING" {
-		return false, errFacilityFence
+		return facilityAdmissionDecisionBasis{}, errFacilityFence
 	}
 	create, err := lockFacilityAcceptedCreate(ctx, tx, p)
 	if err != nil {
-		return false, err
+		return facilityAdmissionDecisionBasis{}, err
 	}
 	if create.Status != operation.Succeeded || create.ReconcileRequired || create.CleanupRequired ||
 		o.CreateOperationID != create.ID || o.RequestDigest != create.RequestDigest ||
 		create.ProviderResourceID != e.Job.Namespace+"/"+e.Job.Name || create.ProviderResourceUID != e.Job.UID {
-		return false, errFacilityFence
+		return facilityAdmissionDecisionBasis{}, errFacilityFence
 	}
 	// Lock the independently provisioned source row until the assessment
 	// ends. A revocation that wins the lock becomes visible before success.
 	policy, err := lockFacilityAdmissionSource(ctx, tx, p, o)
 	if err != nil {
-		return false, err
+		return facilityAdmissionDecisionBasis{}, err
 	}
 	var now time.Time
 	if err := tx.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
-		return false, err
+		return facilityAdmissionDecisionBasis{}, err
 	}
 	if err := provider.VerifyFacilityAdmissionSource(signed, policy, now); err != nil {
-		return false, err
+		return facilityAdmissionDecisionBasis{}, err
 	}
 	// The accepted CREATE and immutable acknowledged Job pin must agree.
 	// Query all binding fields, not just a caller-supplied name or UID.
@@ -80,73 +93,70 @@ func (r *Repository) assessFacilityAdmissionCandidate(ctx context.Context, p fac
 		e.Job.Namespace, p.TenantID, create.ID, e.Job.Name, e.Job.UID, p.WorkloadID, p.ProviderID,
 		create.IdempotencyKey, create.RequestDigest, p.Generation, create.TargetResourceID, create.TargetResourceUID).Scan(&pinned)
 	if err != nil {
-		return false, err
+		return facilityAdmissionDecisionBasis{}, err
 	}
 	if !pinned {
-		return false, errFacilityFence
+		return facilityAdmissionDecisionBasis{}, errFacilityFence
 	}
 	existing, receipts, state, boundCreate, err := readFacilityReceipts(ctx, tx, p)
 	if err != nil {
-		return false, err
+		return facilityAdmissionDecisionBasis{}, err
 	}
 	if state != "COMMITTED" || boundCreate != create.ID || !slices.Equal(existing, demands) {
-		return false, errFacilityFence
+		return facilityAdmissionDecisionBasis{}, errFacilityFence
 	}
 
 	topology, err := lockFacilityTopology(ctx, tx, p, create.ID, demands)
 	if err != nil {
-		return false, err
+		return facilityAdmissionDecisionBasis{}, err
 	}
 	locked := make([]facilityLockedDomain, len(demands))
 	for i, d := range demands {
 		l, err := lockFacilityDomain(ctx, tx, d)
 		if errors.Is(err, sql.ErrNoRows) {
-			return false, errFacilityFence
+			return facilityAdmissionDecisionBasis{}, errFacilityFence
 		}
 		if err != nil {
-			return false, err
+			return facilityAdmissionDecisionBasis{}, err
 		}
 		if err := requireFacilityTelemetryCandidate(ctx, tx, &l); err != nil {
-			return false, err
+			return facilityAdmissionDecisionBasis{}, err
 		}
 		proof := receipts[d.Domain]
 		if !currentFacilityTelemetry(l, proof.telemetry, proof.commitRevision, proof.commitDigest, proof.commitValidUntil) ||
 			l.qualificationState != "QUALIFIED" ||
 			l.qualificationEvidenceType != "REAL" || !l.qualification.same(proof.qualification) || !topology.same(proof.topology) {
-			return false, errFacilityFence
+			return facilityAdmissionDecisionBasis{}, errFacilityFence
 		}
 		locked[i] = l
 	}
 	for i, d := range demands {
 		l := &locked[i]
 		if err := readFacilityDomainCharges(ctx, tx, d, &l.snapshot); err != nil {
-			return false, err
+			return facilityAdmissionDecisionBasis{}, err
 		}
 		budget, err := facility.EvaluateBudget(l.snapshot)
 		if err != nil || !budget.ActualKnown || budget.ActualOverageWatts != 0 || budget.DeficitWatts != 0 {
-			return false, errFacilityCapacity
+			return facilityAdmissionDecisionBasis{}, errFacilityCapacity
 		}
 	}
 	if err := tx.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
-		return false, err
+		return facilityAdmissionDecisionBasis{}, err
 	}
 	// An assertion that expired while waiting for another domain lock
 	// cannot be revived by its successful initial signature verification.
 	if err := provider.VerifyFacilityAdmissionSource(signed, policy, now); err != nil {
-		return false, err
+		return facilityAdmissionDecisionBasis{}, err
 	}
 	if !now.Before(topology.validUntil) {
-		return false, errFacilityFence
+		return facilityAdmissionDecisionBasis{}, errFacilityFence
 	}
 	for _, l := range locked {
 		if !now.Before(l.validUntil) || !now.Before(l.qualification.validUntil) {
-			return false, errFacilityFence
+			return facilityAdmissionDecisionBasis{}, errFacilityFence
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return false, err
-	}
-	return true, nil
+	return buildFacilityAdmissionDecisionBasis(p, scope, create, policy, o, topology, demands, receipts, locked, now)
 }
 
 func lockFacilityAdmissionSource(ctx context.Context, tx *sql.Tx, p facilityReserveRequest, o provider.FacilityAdmissionObservation) (provider.FacilityAdmissionSourcePolicy, error) {
