@@ -1,6 +1,6 @@
 # Contributing
 
-This guide is how to clone the repository, run the local checks, try the synthetic Demo, and open a pull request. The toolchain, `make help`, `make build`, `make lint`, `make test`, `make demo`, `make clean`, and Node static checks below were run on a fresh checkout of `main` at `57a4f77f1cd6f0f93f2259a208b3823563659e30`. PostgreSQL, kind, Docker, and the Python unittest counts later in this guide were not re-run on that checkout. Those paragraphs still describe the earlier checkout `f69714346419ba73cd375514876956527bb4d37d`.
+This guide is how to clone the repository, run the local checks, try the synthetic Demo, and open a pull request. The toolchain, `make help`, `make build`, `make lint`, `make test`, `make demo`, `make clean`, and Node static checks below were run on a fresh checkout of `main` at `57a4f77f1cd6f0f93f2259a208b3823563659e30`. PostgreSQL, kind, Docker, and the Python unittest counts later in this guide were not re-run on that checkout. Those paragraphs still describe the earlier checkout `f69714346419ba73cd375514876956527bb4d37d`. The current Make help reflects the added opt-in React preview build target; the other recorded results remain historical.
 
 ## License
 
@@ -27,7 +27,7 @@ make: *** [Makefile:64: demo] Error 1
 
 Install a Go release that is 1.27.0 or newer and select it on `PATH` before the Make targets. CI itself pins 1.27.4.
 
-Node.js is required only for the Demo Console static checks. [The Demo quickstart](docs/product/DEMO-CONSOLE-QUICKSTART.md) says Node.js 22 or newer. The check at this commit used Node `v22.23.5`. `make demo` itself does not need Node, npm, PostgreSQL, Kubernetes, or a GPU.
+For the existing Go build, Node.js is required only for the Demo Console static checks. [The Demo quickstart](docs/product/DEMO-CONSOLE-QUICKSTART.md) says Node.js 22 or newer. The check at this commit used Node `v22.23.5`. `make demo` itself does not need Node, npm, PostgreSQL, Kubernetes, or a GPU. For the opt-in React preview, Node 22 and a locked `npm ci` in `web/` are needed only at build time; see [React Console V0](docs/product/REACT-CONSOLE-V0.md).
 
 ### PostgreSQL (optional)
 
@@ -90,6 +90,7 @@ Targets:
   make build  - compile ccp-demo, ccp-console, compute-control-panel, migrate, kueue-observe, and ccp-pd-cleanup into bin/
                VERSION defaults to git describe --tags --always --dirty, or dev when git is unavailable.
                Override with: make build VERSION=<version>
+  make build-react - build opt-in embedded React Console binaries in bin/react/ (run npm ci in web/ first)
   make package - build an unsigned native Linux candidate bundle in dist/ (clean source, no bin/)
   make lint   - gofmt -l ., go vet ./..., and go mod verify (no database, no cluster)
   make test   - go test -race -count=1 ./... (PostgreSQL tests skip without DATABASE_URL)

@@ -1,0 +1,190 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { App } from "./App";
+
+function response(body: unknown, status = 200): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+  } as Response;
+}
+
+const demoSnapshot = {
+  data_mode: "demo",
+  generated_at: "2026-12-04T00:00:00.000Z",
+  items: [
+    {
+      project_id: "demo-project",
+      resource: {
+        cluster_id: "demo-cluster",
+        kind: "Node",
+        name: "demo-worker-01",
+        uid: "demo-node-uid",
+        resource_version: "10",
+      },
+      status: "AVAILABLE",
+      source: "synthetic/demo",
+      observed_at: "2026-12-03T23:59:00.000Z",
+      expires_at: "2030-01-01T00:00:00.000Z",
+    },
+    {
+      project_id: "demo-project",
+      resource: {
+        cluster_id: "demo-cluster",
+        kind: "NodeGPUResource",
+        name: "demo-worker-01",
+        node_uid: "demo-node-uid",
+        resource_version: "10",
+      },
+      reported_quantity: {
+        resource_name: "nvidia.com/gpu",
+        capacity: "0",
+        allocatable: "0",
+      },
+      status: "UNKNOWN",
+      source: "synthetic/demo",
+      observed_at: "2026-12-03T23:59:00.000Z",
+      expires_at: "2030-01-01T00:00:00.000Z",
+    },
+  ],
+};
+
+function renderConsole(mode: "demo" | "live") {
+  document.body.dataset.mode = mode;
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, refetchInterval: false } },
+  });
+  render(
+    <QueryClientProvider client={client}>
+      <App />
+    </QueryClientProvider>,
+  );
+  return client;
+}
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  document.body.removeAttribute("data-mode");
+});
+
+describe("React Console experience", () => {
+  it("shows the permanent Demo provenance and shared three-page navigation", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response(demoSnapshot)));
+    renderConsole("demo");
+
+    expect(await screen.findByText("合成演示数据")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Dashboard/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Clusters/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /GPUs/ })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /GPUs/ }));
+    expect(await screen.findByText("nvidia.com/gpu")).toBeInTheDocument();
+    expect(screen.getAllByText("0")).toHaveLength(2);
+    expect(screen.getByText("未验证")).toBeInTheDocument();
+    expect(screen.queryByText(/空闲 GPU 数量/)).not.toBeInTheDocument();
+  });
+
+  it("requires a Live administrator session before showing resource pages", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ error: "authentication required" }, 401)));
+    renderConsole("live");
+
+    expect(await screen.findByRole("heading", { name: "管理员登录" })).toBeInTheDocument();
+    expect(screen.getByLabelText("用户名")).toBeInTheDocument();
+    expect(screen.getByLabelText("密码")).toBeInTheDocument();
+    expect(screen.queryByText("demo-worker-01")).not.toBeInTheDocument();
+  });
+});
+
+const liveSession = { authenticated: true, project_id: "private-project", csrf_token: "fixture-token" };
+const liveSnapshot = {
+  ...demoSnapshot,
+  data_mode: "live",
+  items: demoSnapshot.items.map((item) => ({
+    ...item,
+    project_id: liveSession.project_id,
+    source: "kubernetes/core/v1/node.status",
+    resource: { ...item.resource, name: "private-worker" },
+  })),
+};
+
+function stubLive() {
+  vi.stubGlobal("crypto", { subtle: { digest: async () => new Uint8Array(32).buffer } });
+  const fetcher = vi.fn().mockImplementation((path: string) =>
+    Promise.resolve(response(path.endsWith("/session") ? liveSession : liveSnapshot)));
+  vi.stubGlobal("fetch", fetcher);
+  return fetcher;
+}
+
+describe("Live snapshot withdrawal", () => {
+  it("withdraws previous records and project identity while revalidating and after a 403", async () => {
+    const fetcher = stubLive();
+    renderConsole("live");
+    await screen.findByText("Live 会话与项目范围已验证");
+    fireEvent.click(screen.getByRole("button", { name: /Clusters/ }));
+    expect(screen.getByText("private-worker")).toBeInTheDocument();
+
+    let finish!: (value: Response) => void;
+    fetcher.mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; }));
+    fireEvent.click(screen.getByRole("button", { name: "刷新观察" }));
+    await screen.findByText("正在验证数据源与观察快照…");
+    expect(screen.queryByText("private-worker")).not.toBeInTheDocument();
+    expect(screen.queryByText("private-project")).not.toBeInTheDocument();
+    finish(response({}, 403));
+    await screen.findByText("诊断代码：FORBIDDEN");
+    expect(screen.queryByText("private-project")).not.toBeInTheDocument();
+  });
+
+  it("withdraws private data on pagehide and revalidates on pageshow", async () => {
+    const fetcher = stubLive();
+    renderConsole("live");
+    await screen.findByText("Live 会话与项目范围已验证");
+    fireEvent.click(screen.getByRole("button", { name: /Clusters/ }));
+    expect(screen.getByText("private-worker")).toBeInTheDocument();
+    fireEvent(window, new Event("pagehide"));
+    expect(screen.queryByText("private-worker")).not.toBeInTheDocument();
+    expect(screen.queryByText("private-project")).not.toBeInTheDocument();
+    fetcher.mockResolvedValue(response({}, 401));
+    fireEvent(window, new Event("pageshow"));
+    await screen.findByRole("heading", { name: "管理员登录" });
+    expect(screen.queryByText("private-worker")).not.toBeInTheDocument();
+  });
+});
+
+
+it("does not retain login credentials in TanStack mutation state", async () => {
+  const fetcher = stubLive();
+  fetcher.mockResolvedValueOnce(response({}, 401));
+  const client = renderConsole("live");
+  await screen.findByRole("heading", { name: "管理员登录" });
+  let finish!: (value: Response) => void;
+  fetcher.mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; }));
+  fireEvent.change(screen.getByLabelText("用户名"), { target: { value: "fixture-admin" } });
+  fireEvent.change(screen.getByLabelText("密码"), { target: { value: "fixture-password" } });
+  fireEvent.click(screen.getByRole("button", { name: "登录并读取授权资源" }));
+  await screen.findByRole("button", { name: "正在验证…" });
+  expect(screen.getByLabelText("密码")).toHaveValue("");
+  expect(client.getMutationCache().getAll().every((mutation) => mutation.state.variables === undefined)).toBe(true);
+  finish(response({ authenticated: true }));
+  await screen.findByText("Live 会话与项目范围已验证");
+});
+
+it("marks expired observations stale without waiting for a network refresh", async () => {
+  const now = Date.now();
+  const expiring = {
+    ...demoSnapshot,
+    items: [{
+      ...demoSnapshot.items[0],
+      observed_at: new Date(now - 1000).toISOString(),
+      expires_at: new Date(now + 1500).toISOString(),
+    }],
+  };
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response(expiring)));
+  renderConsole("demo");
+  await screen.findByText("Demo 数据已加载");
+  fireEvent.click(screen.getByRole("button", { name: /Clusters/ }));
+  expect(await screen.findByText("来源报告正常")).toBeInTheDocument();
+  expect(await screen.findByText("观察过期", {}, { timeout: 3000 })).toBeInTheDocument();
+});

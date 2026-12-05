@@ -1,0 +1,573 @@
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { flushSync } from "react-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  ConsoleAPIError,
+  fetchDemoSnapshot,
+  fetchLiveSnapshot,
+  loginConsole,
+  logoutConsole,
+} from "./api";
+import {
+  deriveDisplayStatus,
+  deriveFreshness,
+  deriveQuantityState,
+  formatQuantity,
+  type ObservationItem,
+  type ObservationSnapshot,
+  type ObservationStatus,
+} from "./observation";
+
+type Page = "dashboard" | "clusters" | "gpus";
+type ConsoleMode = "demo" | "live";
+interface SnapshotEnvelope {
+  snapshot: ObservationSnapshot;
+  session?: { project_id: string; marker: string };
+}
+interface LoginInput {
+  username: string;
+  password: string;
+}
+
+const statusLabels: Record<ObservationStatus, string> = {
+  AVAILABLE: "来源报告正常",
+  DEGRADED: "需关注",
+  UNAVAILABLE: "来源报告不可用",
+  UNKNOWN: "未验证",
+  STALE: "观察过期",
+};
+
+function currentMode(): ConsoleMode {
+  return document.body.dataset.mode === "live" ? "live" : "demo";
+}
+
+function formatTime(value: string): string {
+  const time = Date.parse(value);
+  if (!Number.isFinite(time)) return "时间未验证";
+  return new Intl.DateTimeFormat("zh-CN", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).format(new Date(time));
+}
+
+function StatusBadge({ item }: { item: ObservationItem }) {
+  const status = deriveDisplayStatus(item, new Date());
+  return (
+    <span className={"badge badge-" + status.toLowerCase()} title={statusLabels[status]}>
+      {statusLabels[status]}
+    </span>
+  );
+}
+
+function MetricCard({ label, value, hint }: { label: string; value: string | number; hint: string }) {
+  return (
+    <article className="metric-card">
+      <span className="metric-label">{label}</span>
+      <strong className="metric-value">{value}</strong>
+      <span className="metric-hint">{hint}</span>
+    </article>
+  );
+}
+
+function LoginPanel({
+  pending,
+  error,
+  onSubmit,
+}: {
+  pending: boolean;
+  error?: string;
+  onSubmit: (input: LoginInput) => Promise<void>;
+}) {
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const input = { username, password };
+    setPassword("");
+    await onSubmit(input);
+  }
+
+  return (
+    <section className="login-panel" aria-labelledby="login-title">
+      <div className="login-mark" aria-hidden="true">CCP</div>
+      <p className="eyebrow">SECURE CONSOLE SESSION</p>
+      <h1 id="login-title">管理员登录</h1>
+      <p className="muted">
+        使用服务端预配置的管理员账户。租户与项目范围由服务端绑定，浏览器不提交授权范围。
+      </p>
+      <form onSubmit={(event) => void submit(event)} className="login-form">
+        <label>
+          用户名
+          <input
+            autoComplete="username"
+            maxLength={256}
+            required
+            value={username}
+            onChange={(event) => setUsername(event.target.value)}
+          />
+        </label>
+        <label>
+          密码
+          <input
+            autoComplete="current-password"
+            maxLength={72}
+            required
+            type="password"
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+          />
+        </label>
+        {error && <p className="inline-error" role="alert">{error}</p>}
+        <button className="primary-button" disabled={pending} type="submit">
+          {pending ? "正在验证…" : "登录并读取授权资源"}
+        </button>
+      </form>
+      <p className="security-note">
+        会话使用 HttpOnly Cookie；页面不会读取、保存或导出会话凭据。
+      </p>
+    </section>
+  );
+}
+
+function ErrorPanel({ error, onRetry }: { error: Error; onRetry: () => void }) {
+  const code = error instanceof ConsoleAPIError ? error.code : "UNKNOWN";
+  const message = code === "FORBIDDEN"
+    ? "当前管理员没有读取该项目资源的权限。"
+    : code === "OBSERVATION_CONFLICT"
+      ? "观察数据存在重复资源身份冲突，整份快照已隔离。"
+      : code === "OBSERVATION_INVALID" || code === "SESSION_CHANGED"
+        ? "数据来源、项目范围或会话校验未通过。"
+        : "无法验证当前数据源。旧数据不会继续显示为正常。";
+
+  return (
+    <section className="error-panel" role="alert">
+      <span className="error-kicker">READ VERIFICATION FAILED</span>
+      <h2>当前数据不可用</h2>
+      <p>{message}</p>
+      <p className="error-code">诊断代码：{code}</p>
+      <button className="secondary-button" onClick={onRetry} type="button">重新验证</button>
+    </section>
+  );
+}
+
+function EmptyState({ children }: { children: string }) {
+  return <div className="empty-state">{children}</div>;
+}
+
+function Dashboard({ snapshot }: { snapshot: ObservationSnapshot }) {
+  const nodes = snapshot.items.filter((item) => item.resource.kind === "Node");
+  const gpuReports = snapshot.items.filter((item) => item.resource.kind === "NodeGPUResource");
+  const clusters = new Set(snapshot.items.map((item) => item.resource.cluster_id));
+  const attention = snapshot.items.filter((item) => deriveDisplayStatus(item, new Date()) !== "AVAILABLE").length;
+
+  return (
+    <>
+      <section className="metric-grid" aria-label="资源摘要">
+        <MetricCard label="集群" value={clusters.size} hint="当前授权快照中的集群标识" />
+        <MetricCard label="节点" value={nodes.length} hint="Kubernetes Node 观察记录" />
+        <MetricCard label="GPU 资源上报" value={gpuReports.length} hint="Node.status 扩展资源记录" />
+        <MetricCard label="需关注 / 未验证" value={attention} hint="不代表物理设备故障数量" />
+      </section>
+      <section className="panel">
+        <div className="panel-heading">
+          <div>
+            <h2>观察快照</h2>
+            <p>服务端生成时间与来源信息</p>
+          </div>
+          <span className="mono">{formatTime(snapshot.generated_at)}</span>
+        </div>
+        <div className="snapshot-facts">
+          <div><span>数据模式</span><strong>{snapshot.data_mode.toUpperCase()}</strong></div>
+          <div><span>观察记录</span><strong>{snapshot.items.length}</strong></div>
+          <div><span>状态边界</span><strong>只读观察</strong></div>
+        </div>
+      </section>
+      <div className="notice">
+        <strong>GPU 数据解释边界</strong>
+        <p>
+          Capacity 与 Allocatable 是 Kubernetes Node.status 上报值，不是当前空闲 GPU、
+          物理设备健康、DRA 释放结果或可计费容量。
+        </p>
+      </div>
+    </>
+  );
+}
+
+function Clusters({ items }: { items: ObservationItem[] }) {
+  const nodes = items.filter((item) => item.resource.kind === "Node");
+  if (nodes.length === 0) return <EmptyState>当前授权快照没有 Node 观察记录。</EmptyState>;
+
+  return (
+    <section className="panel">
+      <div className="panel-heading">
+        <div>
+          <h2>Clusters / Nodes</h2>
+          <p>节点状态、身份和观察时效</p>
+        </div>
+        <span className="record-count">{nodes.length} 条记录</span>
+      </div>
+      <div className="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>集群 / 节点</th>
+              <th>状态</th>
+              <th>Node UID</th>
+              <th>resourceVersion</th>
+              <th>观察时间</th>
+              <th>有效截止</th>
+            </tr>
+          </thead>
+          <tbody>
+            {nodes.map((item) => (
+              <tr key={logicalKey(item)}>
+                <td>
+                  <strong>{item.resource.name}</strong>
+                  <span className="cell-subtitle">{item.resource.cluster_id}</span>
+                </td>
+                <td><StatusBadge item={item} /></td>
+                <td className="mono">{item.resource.uid || "未上报"}</td>
+                <td className="mono">{item.resource.resource_version || "未上报"}</td>
+                <td>{formatTime(item.observed_at)}</td>
+                <td>{formatTime(item.expires_at)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+function GPUs({ items }: { items: ObservationItem[] }) {
+  const reports = items.filter((item) => item.resource.kind === "NodeGPUResource");
+  if (reports.length === 0) return <EmptyState>当前授权快照没有 GPU 扩展资源上报。</EmptyState>;
+
+  return (
+    <>
+      <div className="notice">
+        <strong>Node.status 资源上报，不是设备清单</strong>
+        <p>不根据 Capacity 或 Allocatable 推导空闲数量、利用率、设备 UUID 或物理释放状态。</p>
+      </div>
+      <section className="panel">
+        <div className="panel-heading">
+          <div>
+            <h2>GPU Resource Reports</h2>
+            <p>按节点与扩展资源类型展示原始上报值</p>
+          </div>
+          <span className="record-count">{reports.length} 条记录</span>
+        </div>
+        <div className="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>节点</th>
+                <th>资源类型</th>
+                <th>Capacity</th>
+                <th>Allocatable</th>
+                <th>数据一致性</th>
+                <th>观察状态</th>
+                <th>Node UID / RV</th>
+              </tr>
+            </thead>
+            <tbody>
+              {reports.map((item) => {
+                const quantity = deriveQuantityState(item.reported_quantity);
+                const freshness = deriveFreshness(item, new Date());
+                const capacity = quantity.kind === "UNVERIFIED"
+                  ? "未验证"
+                  : formatQuantity(item.reported_quantity?.capacity);
+                const allocatable = quantity.kind === "UNVERIFIED"
+                  ? "未验证"
+                  : formatQuantity(item.reported_quantity?.allocatable);
+                return (
+                  <tr key={logicalKey(item)}>
+                    <td><strong>{item.resource.name}</strong><span className="cell-subtitle">{item.resource.cluster_id}</span></td>
+                    <td className="mono">{item.reported_quantity?.resource_name || "未上报"}</td>
+                    <td className="numeric">{capacity}</td>
+                    <td className="numeric">{allocatable}</td>
+                    <td>
+                      {quantity.kind === "CONFLICT"
+                        ? <span className="badge badge-conflict">CONFLICT</span>
+                        : quantity.kind === "UNVERIFIED"
+                          ? <span className="badge badge-unknown">未验证</span>
+                          : <span className="badge badge-current">数量格式有效</span>}
+                    </td>
+                    <td>
+                      <StatusBadge item={item} />
+                      <span className="cell-subtitle">
+                        观察新鲜度：{freshness === "CURRENT" ? "CURRENT" : freshness}
+                        · 物理设备状态：未验证
+                      </span>
+                    </td>
+                    <td className="mono">
+                      {item.resource.node_uid || "Node UID 未上报"}
+                      <span className="cell-subtitle">RV {item.resource.resource_version || "未上报"}</span>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </>
+  );
+}
+
+function logicalKey(item: ObservationItem): string {
+  return [
+    item.project_id,
+    item.resource.cluster_id,
+    item.resource.namespace ?? "",
+    item.resource.kind,
+    item.resource.name,
+  ].join("/");
+}
+
+export function App() {
+  const mode = currentMode();
+  const queryClient = useQueryClient();
+  const [page, setPage] = useState<Page>("dashboard");
+  const [signedOut, setSignedOut] = useState(false);
+  const lastSessionMarker = useRef<string | null>(null);
+  const [liveSuspended, setLiveSuspended] = useState(document.visibilityState === "hidden");
+  const [liveEpoch, setLiveEpoch] = useState(0);
+
+  useEffect(() => {
+    if (mode !== "live") return;
+    function suspend() {
+      // Remove sensitive content before a browser can retain the page in BFCache.
+      void queryClient.cancelQueries({ queryKey: ["observations", "live"] });
+      flushSync(() => {
+        setLiveSuspended(true);
+        setLiveEpoch((epoch) => epoch + 1);
+      });
+    }
+    function resume() {
+      if (document.visibilityState !== "hidden") setLiveSuspended(false);
+    }
+    function visibilityChanged() {
+      if (document.visibilityState === "hidden") suspend();
+      else resume();
+    }
+    document.addEventListener("visibilitychange", visibilityChanged);
+    window.addEventListener("pagehide", suspend);
+    window.addEventListener("pageshow", resume);
+    return () => {
+      document.removeEventListener("visibilitychange", visibilityChanged);
+      window.removeEventListener("pagehide", suspend);
+      window.removeEventListener("pageshow", resume);
+    };
+  }, [mode, queryClient]);
+
+  const snapshotQuery = useQuery<SnapshotEnvelope, Error>({
+    queryKey: ["observations", mode, mode === "live" ? liveEpoch : 0],
+    queryFn: async ({ signal }) => {
+      if (mode === "demo") return { snapshot: await fetchDemoSnapshot() };
+      try {
+        const result = await fetchLiveSnapshot((input, options) =>
+          fetch(input, {
+            ...options,
+            signal: options?.signal ? AbortSignal.any([signal, options.signal]) : signal,
+          }));
+        signal.throwIfAborted();
+        if (lastSessionMarker.current !== null &&
+            lastSessionMarker.current !== result.session.marker) {
+          lastSessionMarker.current = null;
+          setSignedOut(true);
+          throw new ConsoleAPIError("SESSION_CHANGED");
+        }
+        lastSessionMarker.current = result.session.marker;
+        return result;
+      } catch (error) {
+        signal.throwIfAborted();
+        if (error instanceof ConsoleAPIError && error.code === "SESSION_CHANGED") {
+          lastSessionMarker.current = null;
+          setSignedOut(true);
+        }
+        throw error;
+      }
+    },
+    enabled: mode === "demo" || (!signedOut && !liveSuspended),
+    gcTime: mode === "live" ? 0 : 300_000,
+    staleTime: 0,
+    refetchInterval: 30_000,
+    refetchOnWindowFocus: true,
+    refetchIntervalInBackground: false,
+    retry: false,
+  });
+
+  // Keep credential arguments out of TanStack's retained mutation variables.
+  const loginBusy = useRef(false);
+  const [loginPending, setLoginPending] = useState(false);
+  const [loginError, setLoginError] = useState<unknown>();
+
+  const logoutMutation = useMutation({
+    mutationFn: () => logoutConsole(),
+    onMutate: () => {
+      // Withdraw the rendered snapshot and in-memory continuity marker before revocation.
+      lastSessionMarker.current = null;
+      setSignedOut(true);
+      void queryClient.cancelQueries({ queryKey: ["observations", "live"] });
+      setLiveEpoch((epoch) => epoch + 1);
+    },
+  });
+
+  async function submitLogin(input: LoginInput) {
+    if (loginBusy.current || logoutMutation.isPending) return;
+    loginBusy.current = true;
+    setLoginPending(true);
+    setLoginError(undefined);
+    logoutMutation.reset();
+    setSignedOut(true);
+    lastSessionMarker.current = null;
+    void queryClient.cancelQueries({ queryKey: ["observations", "live"] });
+    try {
+      await loginConsole(input.username, input.password);
+      setLiveEpoch((epoch) => epoch + 1);
+      setSignedOut(false);
+    } catch (error) {
+      setLoginError(error);
+    } finally {
+      loginBusy.current = false;
+      setLoginPending(false);
+    }
+  }
+
+  const queryUnauthorized = snapshotQuery.isError &&
+    snapshotQuery.error instanceof ConsoleAPIError &&
+    snapshotQuery.error.status === 401;
+  const showLogin = mode === "live" && (signedOut || queryUnauthorized);
+  const loginErrorText = loginError instanceof ConsoleAPIError && loginError.status === 401
+    ? "登录失败，用户名或密码不正确。"
+    : logoutMutation.error
+      ? "退出未能确认，当前观察数据已清除。请重新登录验证。"
+      : loginError
+        ? "登录未能确认，请检查服务连接后重试。"
+        : undefined;
+
+  const liveRevalidating = mode === "live" && (liveSuspended || snapshotQuery.isFetching);
+  const verifiedData = mode === "live" && (signedOut || liveRevalidating || snapshotQuery.isError)
+    ? undefined
+    : snapshotQuery.data;
+  const session = verifiedData?.session;
+  const snapshot = verifiedData?.snapshot;
+  const [clockRevision, setClockRevision] = useState(0);
+  useEffect(() => {
+    if (!snapshot) return;
+    const now = Date.now();
+    let next = Infinity;
+    for (const item of snapshot.items) {
+      for (const value of [item.observed_at, item.expires_at]) {
+        const time = Date.parse(value);
+        if (time > now && time < next) next = time;
+      }
+    }
+    if (!Number.isFinite(next)) return;
+    const timer = window.setTimeout(
+      () => setClockRevision((revision) => revision + 1),
+      Math.min(next - now, 2_147_483_647),
+    );
+    return () => window.clearTimeout(timer);
+  }, [snapshot, clockRevision]);
+
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <div className="brand">
+          <span className="brand-symbol">C</span>
+          <div><strong>Compute Control Panel</strong><span>GPU Infrastructure</span></div>
+        </div>
+        <div className="sidebar-caption">WORKSPACE</div>
+        <nav className="navigation" aria-label="主导航">
+          <button className={page === "dashboard" ? "nav-button active" : "nav-button"} onClick={() => setPage("dashboard")} type="button">
+            <span className="nav-icon">◫</span>Dashboard
+          </button>
+          <button className={page === "clusters" ? "nav-button active" : "nav-button"} onClick={() => setPage("clusters")} type="button">
+            <span className="nav-icon">▦</span>Clusters
+          </button>
+          <button className={page === "gpus" ? "nav-button active" : "nav-button"} onClick={() => setPage("gpus")} type="button">
+            <span className="nav-icon">▤</span>GPUs
+          </button>
+        </nav>
+        <div className="sidebar-bottom">
+          <span className="read-only-mark">READ ONLY</span>
+          <p>不包含集群写入或 GPU 分配操作。</p>
+          <span className="build-label">CCP CONSOLE PREVIEW</span>
+        </div>
+      </aside>
+
+      <div className="workspace">
+        <header className="topbar">
+          <div className="breadcrumb">Workspace <span>/</span> <strong>{page[0].toUpperCase() + page.slice(1)}</strong></div>
+          <div className="topbar-actions">
+            <span className="project-label">{session?.project_id ?? (mode === "demo" ? "demo-project" : "未登录")}</span>
+            {mode === "live" && session && (
+              <button className="text-button" disabled={logoutMutation.isPending} onClick={() => logoutMutation.mutate()} type="button">
+                {logoutMutation.isPending ? "退出中…" : "退出登录"}
+              </button>
+            )}
+          </div>
+        </header>
+
+        <main className="content">
+          <section className={"environment-banner " + mode} role="note">
+            <span className="environment-tag">{mode.toUpperCase()}</span>
+            <div>
+              <strong>{mode === "demo" ? "合成演示数据" : "真实 Kubernetes 只读观察"}</strong>
+              <p>
+                {mode === "demo"
+                  ? "数据来自 synthetic/demo，不代表真实集群、设备身份或物理容量。"
+                  : "数据来自当前授权项目的 Node.status；不证明物理 GPU 空闲、健康或已释放。"}
+              </p>
+            </div>
+          </section>
+
+          {showLogin ? (
+            <LoginPanel
+              pending={loginPending || logoutMutation.isPending}
+              error={loginErrorText}
+              onSubmit={submitLogin}
+            />
+          ) : (snapshotQuery.isPending || liveRevalidating) ? (
+            <section className="loading-panel" role="status">正在验证数据源与观察快照…</section>
+          ) : snapshotQuery.isError ? (
+            <ErrorPanel error={snapshotQuery.error} onRetry={() => void snapshotQuery.refetch()} />
+          ) : snapshot ? (
+            <>
+              <div className="page-heading">
+                <div>
+                  <p className="eyebrow">COMPUTE / OBSERVABILITY</p>
+                  <h1>{page === "dashboard" ? "资源总览" : page === "clusters" ? "集群与节点" : "GPU 资源上报"}</h1>
+                  <p>{page === "dashboard" ? "从可信来源、项目范围和观察时间理解基础设施。" : page === "clusters" ? "查看 Kubernetes Node 状态、身份和观察有效期。" : "查看节点上报的扩展资源数量，不推导设备可用性。"}</p>
+                </div>
+                <button className="secondary-button" disabled={snapshotQuery.isFetching} onClick={() => void snapshotQuery.refetch()} type="button">
+                  {snapshotQuery.isFetching ? "验证中…" : "刷新观察"}
+                </button>
+              </div>
+              <div className="status-strip" role="status">
+                <span className="status-dot" />
+                <strong>{mode === "demo" ? "Demo 数据已加载" : "Live 会话与项目范围已验证"}</strong>
+                <span>来源模式：{snapshot.data_mode}</span>
+                <span>生成时间：{formatTime(snapshot.generated_at)}</span>
+              </div>
+              {page === "dashboard"
+                ? <Dashboard snapshot={snapshot} />
+                : page === "clusters"
+                  ? <Clusters items={snapshot.items} />
+                  : <GPUs items={snapshot.items} />}
+            </>
+          ) : null}
+          <footer className="footer">Compute Control Panel · Read-only infrastructure observations · Preview build</footer>
+        </main>
+      </div>
+    </div>
+  );
+}

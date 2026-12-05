@@ -29,13 +29,24 @@ import (
 )
 
 type liveConfig struct {
-	Auth      consoleauth.Config
-	Inventory kubeinventory.Config
-	Reference referenceConfig
-	UIEnabled bool
+	Auth           consoleauth.Config
+	Inventory      kubeinventory.Config
+	Reference      referenceConfig
+	UIEnabled      bool
+	ReactUIEnabled bool
+}
+
+func validateReactSelection(legacy, react, references bool) error {
+	if react && (legacy || references) {
+		return errors.New("console -ui-react is mutually exclusive with -ui-enable and -gpu-reference-enable")
+	}
+	return nil
 }
 
 func newLiveHandler(cfg liveConfig) (http.Handler, error) {
+	if err := validateReactSelection(cfg.UIEnabled, cfg.ReactUIEnabled, cfg.Reference.Enabled); err != nil {
+		return nil, err
+	}
 	if cfg.Auth.TenantID != cfg.Inventory.TenantID || cfg.Auth.ProjectID != cfg.Inventory.ProjectID {
 		return nil, errors.New("console session and inventory scope must match")
 	}
@@ -57,10 +68,21 @@ func newLiveHandler(cfg liveConfig) (http.Handler, error) {
 		}
 		api, err = consoleauth.NewHandlerWithGPUReferences(cfg.Auth, reader, references, cfg.Reference.Resource)
 	}
-	if err != nil || !cfg.UIEnabled {
-		return api, err
+	if err != nil {
+		return nil, err
 	}
-	return consoleui.LiveHandler(strings.TrimPrefix(cfg.Auth.Origin, "https://"), api)
+	host := strings.TrimPrefix(cfg.Auth.Origin, "https://")
+	if cfg.ReactUIEnabled {
+		assets, err := consoleui.ReactAssets()
+		if err != nil {
+			return nil, err
+		}
+		return consoleui.ReactHandler(host, "live", assets, api)
+	}
+	if cfg.UIEnabled {
+		return consoleui.LiveHandler(host, api)
+	}
+	return api, nil
 }
 
 const consoleHost = "127.0.0.1"
@@ -256,6 +278,7 @@ func main() {
 	checkConfig := flag.Bool("check-config", false, "validate local configuration without listening or contacting Kubernetes")
 	checkSource := flag.Bool("check-node-source", false, "verify configured Kubernetes Node inventory read without listening")
 	uiEnabled := flag.Bool("ui-enable", false, "explicitly enable local read-only Live browser UI")
+	reactUI := flag.Bool("ui-react", false, "explicitly enable the embedded React Live preview")
 	reference := registerReferenceFlags(flag.CommandLine)
 	flag.Parse()
 	if flag.NArg() != 0 {
@@ -283,6 +306,11 @@ func main() {
 		os.Exit(2)
 	}
 
+	if err := validateReactSelection(*uiEnabled, *reactUI, reference.Enabled); err != nil {
+		slog.Error(err.Error())
+		os.Exit(2)
+	}
+
 	// Secret material is read from files, never command-line passwords.
 	hash, err := readAdminVerifier(*hashFile)
 	if err != nil {
@@ -295,8 +323,9 @@ func main() {
 			TenantID: *tenant, ProjectID: *project, Origin: "https://" + *addr,
 			SessionTTL: time.Hour, Now: time.Now,
 		},
-		Reference: *reference,
-		UIEnabled: *uiEnabled,
+		Reference:      *reference,
+		UIEnabled:      *uiEnabled,
+		ReactUIEnabled: *reactUI,
 		Inventory: kubeinventory.Config{
 			APIServer: *api, CAFile: *ca, TokenFile: *token, ClusterID: *cluster,
 			TenantID: *tenant, ProjectID: *project, ResourceNames: strings.Split(*resources, ","),

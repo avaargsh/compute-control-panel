@@ -1,0 +1,251 @@
+name: React Console
+
+on:
+  pull_request:
+    paths:
+      - 'web/**'
+      - 'cmd/ccp-demo/**'
+      - 'cmd/ccp-console/**'
+      - 'internal/consoleui/**'
+      - 'internal/consoleauth/**'
+      - 'internal/demoinventory/**'
+      - 'internal/kubeinventory/**'
+      - 'internal/httpapi/**'
+      - 'internal/observation/**'
+      - 'Makefile'
+      - '.gitignore'
+      - 'scripts/package-react-preview.sh'
+      - 'scripts/package-react-container.sh'
+      - 'scripts/react_reader_helm_kind_smoke.sh'
+      - 'charts/ccp-console-reader/**'
+      - 'Dockerfile.react-preview'
+      - 'scripts/collect-react-preview.py'
+      - 'scripts/verify-react-preview.py'
+      - 'scripts/test-react-preview.py'
+      - 'scripts/collect-release-licenses.py'
+      - 'scripts/collect-candidate-sbom.py'
+      - 'scripts/verify-candidate.py'
+      - 'scripts/release-sbom-schema-ci.sh'
+      - 'scripts/validate-sbom-schema.py'
+      - 'docs/operations/REACT-PREVIEW-BUNDLE.md'
+      - 'LICENSE'
+      - 'NOTICE'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/react-console.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 immutable commit
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0 immutable commit
+        with:
+          node-version: '22'
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6 immutable commit
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Verify exact integration commit
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Install exact locked dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Block high and critical dependency advisories
+        run: npm audit --audit-level=high
+      - name: Run frontend contract tests
+        run: npm test
+      - name: Type-check React Console
+        run: npm run typecheck
+      - name: Require explicit assets for React-tagged build and preserve untagged builds
+        working-directory: .
+        run: |
+          set -euo pipefail
+          test ! -e web/dist
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          if GOTOOLCHAIN=local go build -mod=readonly -tags ccp_react -o "$RUNNER_TEMP/ccp-invalid" ./cmd/ccp-demo >"$log" 2>&1; then
+            echo "React build unexpectedly succeeded without assets" >&2
+            exit 1
+          fi
+          grep -F 'no matching files found' "$log"
+          GOTOOLCHAIN=local go test -mod=readonly ./internal/consoleui -run '^TestEmbeddedReactAssets$'
+          GOTOOLCHAIN=local go test -mod=readonly ./cmd/ccp-demo ./cmd/migrate -run '^(TestDocumentedQuickstartDoesNotDrift|TestReadmeInstallSectionsNameRealCommands)$'
+          GOTOOLCHAIN=local go build -mod=readonly -o "$RUNNER_TEMP/ccp-plain-demo" ./cmd/ccp-demo
+          GOTOOLCHAIN=local go build -mod=readonly -o "$RUNNER_TEMP/ccp-plain-live" ./cmd/ccp-console
+      - name: Build unsigned opt-in installation candidate and verify its archive
+        working-directory: .
+        run: |
+          set -euo pipefail
+          bash scripts/package-react-preview.sh
+          python3 -B scripts/test-react-preview.py
+          python3 -B scripts/test-collect-candidate-sbom.py
+          python3 -B scripts/test_verify_candidate.py
+          archive="dist/ccp-react-preview-$GITHUB_SHA-linux-$(go env GOARCH).tar.gz"
+          digest="$(sha256sum "$archive" | cut -d ' ' -f1)"
+          mkdir "$RUNNER_TEMP/ccp-react-installed"
+          python3 -B scripts/verify-react-preview.py "$archive" --expect-source "$GITHUB_SHA" --expect-digest "$digest" --extract-to "$RUNNER_TEMP/ccp-react-installed"
+          installed="$RUNNER_TEMP/ccp-react-installed/$(basename "$archive" .tar.gz)"
+          (cd "$installed" && sha256sum -c SHA256SUMS)
+          bash scripts/release-sbom-schema-ci.sh "$installed/SBOM.cdx.json"
+          printf 'react_preview_archive_sha256=%s source_sha=%s\n' "$digest" "$GITHUB_SHA"
+          echo "CCP_REACT_INSTALLED=$installed" >> "$GITHUB_ENV"
+          for binary in ccp-demo ccp-console; do
+            "$installed/bin/$binary" -version | grep -F "(commit $GITHUB_SHA,"
+          done
+          GOTOOLCHAIN=local go test -mod=readonly -tags ccp_react -race -count=1 ./internal/consoleui -run '^TestEmbeddedReactAssets$'
+      - name: Exercise React with the HTTPS fixture and actual Go Live process
+        run: |
+          set -euo pipefail
+          chrome="$(command -v google-chrome || command -v chromium)"
+          "$chrome" --version
+          timeout 120s node tests/browser-smoke.mjs "$chrome" "$RUNNER_TEMP/ccp-plain-live"
+      - name: Exercise built React assets with the actual Go Demo and Live handlers
+        working-directory: .
+        env:
+          GOTOOLCHAIN: local
+          CCP_TEST_REACT_BROWSER: '1'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(go env GOVERSION)" = go1.27.4
+          export CCP_TEST_CHROME="$(command -v google-chrome || command -v chromium)"
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          go test -mod=readonly -race -count=1 -v ./internal/consoleui -run '^TestReactHandler'
+          go test -mod=readonly -race -p 1 -count=1 -timeout=120s -v ./cmd/ccp-demo ./cmd/ccp-console -run '^TestReact(Demo|Live)ConsoleChromium$' | tee "$log"
+          grep -Eq '^--- PASS: TestReactDemoConsoleChromium ' "$log"
+          grep -Eq '^--- PASS: TestReactLiveConsoleChromium ' "$log"
+          grep -Fq 'react_go_demo=PASS source=synthetic handler=actual physical_gpu=false' "$log"
+          grep -Fq 'react_go_live=PASS handler=actual auth=actual inventory=https-fixture expiry=verified physical_gpu=false' "$log"
+      - name: Exercise standalone embedded binaries without the generated frontend on disk
+        working-directory: .
+        run: |
+          set -euo pipefail
+          chrome="$(command -v google-chrome || command -v chromium)"
+          mv web/dist "$RUNNER_TEMP/ccp-built-react"
+          trap 'mv "$RUNNER_TEMP/ccp-built-react" web/dist' EXIT
+          log="$(mktemp)"
+          timeout 120s node web/tests/embedded-smoke.mjs "$chrome" "$CCP_REACT_INSTALLED/bin/ccp-demo" "$CCP_REACT_INSTALLED/bin/ccp-console" "$RUNNER_TEMP/ccp-plain-demo" "$RUNNER_TEMP/ccp-plain-live" | tee "$log"
+          grep -F 'react_embedded_demo=PASS source=synthetic physical_gpu=false' "$log"
+          grep -F 'react_embedded_live=PASS auth=actual inventory=https-fixture logout=401 physical_gpu=false' "$log"
+          grep -F 'react_embedded_binaries=PASS assets_at_runtime=false node_at_runtime=false legacy_defaults=verified preflight=verified physical_gpu=false' "$log"
+          rm -f "$log"
+      - name: Package and load the unsigned container from the verified native archive
+        working-directory: .
+        run: |
+          set -euo pipefail
+          archive="dist/ccp-react-preview-$GITHUB_SHA-linux-amd64.tar.gz"
+          digest="$(sha256sum "$archive" | cut -d ' ' -f1)"
+          mkdir dist/react-container
+          bash scripts/package-react-container.sh "$archive" "$GITHUB_SHA" "$digest" dist/react-container
+          image="ccp-react-preview:$GITHUB_SHA"
+          image_id="$(docker image inspect --format '{{.Id}}' "$image")"
+          container_archive="ccp-react-container-$GITHUB_SHA-linux-amd64.tar.gz"
+          (cd dist/react-container && sha256sum -c "$container_archive.sha256")
+          docker image rm "$image"
+          docker image load --input "dist/react-container/$container_archive"
+          test "$(docker image inspect --format '{{.Id}}' "$image")" = "$image_id"
+          docker image inspect "$image" | python3 -c '
+          import json, sys
+          image, = json.load(sys.stdin)
+          config = image["Config"]
+          assert image["Os"] == "linux" and image["Architecture"] == "amd64"
+          assert config["User"] == "65532:65532"
+          assert config["Entrypoint"] == ["/opt/ccp-react-preview/bin/ccp-console"]
+          assert config["Cmd"] == ["-check-config"]
+          assert "PATH=" in config["Env"]
+          assert config["Labels"]["org.opencontainers.image.revision"] == sys.argv[1]
+          assert config["Labels"]["io.ccp.react.preview.archive.sha256"] == sys.argv[2]
+          ' "$GITHUB_SHA" "$digest"
+          cid="$(docker create --pull never "$image")"
+          trap 'docker rm "$cid" >/dev/null' EXIT
+          copied="$(mktemp -d)"
+          docker cp "$cid:/opt/ccp-react-preview/." "$copied"
+          diff -r "$CCP_REACT_INSTALLED" "$copied"
+          (cd "$copied" && sha256sum -c SHA256SUMS)
+          for binary in ccp-demo ccp-console; do
+            docker run --pull never --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+              --entrypoint "/opt/ccp-react-preview/bin/$binary" "$image" -version | grep -F "(commit $GITHUB_SHA,"
+          done
+          status=0
+          docker run --pull never --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges "$image" || status=$?
+          test "$status" = 1
+          echo "CCP_REACT_IMAGE_ID=$image_id" >> "$GITHUB_ENV"
+          printf 'react_container_payload=PASS source_sha=%s image_id=%s archive_reload=verified payload=exact default=fail-closed production=false\n' "$GITHUB_SHA" "$image_id"
+      - name: Exercise loaded React container in a real Chromium browser
+        working-directory: .
+        run: |
+          set -euo pipefail
+          chrome="$(command -v google-chrome || command -v chromium)"
+          mv web/dist "$RUNNER_TEMP/ccp-built-react"
+          trap 'mv "$RUNNER_TEMP/ccp-built-react" web/dist' EXIT
+          log="$(mktemp)"
+          timeout 180s node web/tests/embedded-smoke.mjs "$chrome" "$CCP_REACT_INSTALLED/bin/ccp-demo" "$CCP_REACT_INSTALLED/bin/ccp-console" "$RUNNER_TEMP/ccp-plain-demo" "$RUNNER_TEMP/ccp-plain-live" "ccp-react-preview:$GITHUB_SHA" | tee "$log"
+          grep -F 'react_embedded_demo=PASS source=synthetic physical_gpu=false' "$log"
+          grep -F 'react_embedded_live=PASS auth=actual inventory=https-fixture logout=401 physical_gpu=false' "$log"
+          grep -F 'react_container=PASS nonroot=verified readonly=verified wildcard=denied tls=verified session=verified legacy_defaults=verified preflight=verified physical_gpu=false production=false' "$log"
+          rm -f "$log"
+      - name: Install the pinned kind version for React reader acceptance
+        working-directory: .
+        run: |
+          GOTOOLCHAIN=local go install sigs.k8s.io/kind@v0.30.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Exercise the exact reloaded React image with the packaged Helm reader
+        working-directory: .
+        env:
+          CCP_DISPOSABLE_KIND_SMOKE: '1'
+        run: |
+          set -euo pipefail
+          mkdir dist/react-helm
+          bash -n scripts/react_reader_helm_kind_smoke.sh
+          node --check web/tests/reader-helm-smoke.mjs
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          bash scripts/react_reader_helm_kind_smoke.sh "$GITHUB_SHA" "$CCP_REACT_IMAGE_ID" dist/react-helm | tee "$log"
+          grep -E "^react_reader_chart=PASS source_sha=$GITHUB_SHA chart_sha256=[0-9a-f]{64} image_id=$CCP_REACT_IMAGE_ID resources=rbac_only production=false$" "$log"
+          grep -Fx 'react_reader_browser=PASS upstream=real_kind tls=leaf_pin login=verified node_identity=verified same_session=verified upgrade=verified rollback=verified rbac_denial=verified hot_token_replacement=verified survivor=verified logout=401 physical_gpu=false' "$log"
+          grep -Fx "react_reader_helm=PASS source_sha=$GITHUB_SHA image_id=$CCP_REACT_IMAGE_ID kind=real lifecycle=install,upgrade,rollback,uninstall rbac=node_list_only releases=isolated revoked=verified production=false" "$log"
+      - name: Verify dependency lock did not change
+        run: git diff --exit-code -- package-lock.json
+
+      - name: Store verified unsigned React preview (not a release)
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 immutable commit
+        with:
+          name: ccp-react-preview-${{ github.sha }}-linux
+          path: |
+            dist/ccp-react-preview-*.tar.gz
+            dist/ccp-react-preview-*.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - name: Store verified unsigned React container (not a release)
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 immutable commit
+        with:
+          name: ccp-react-container-${{ github.sha }}-linux-amd64
+          path: |
+            dist/react-container/*.tar.gz
+            dist/react-container/*.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - name: Store verified unsigned React reader chart (not a release)
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 immutable commit
+        with:
+          name: ccp-react-reader-chart-${{ github.sha }}
+          path: |
+            dist/react-helm/*.tgz
+            dist/react-helm/*.tgz.sha256
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

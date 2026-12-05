@@ -89,7 +89,7 @@ def read_metadata(path):
     return data.decode("ascii")
 
 
-def verify_metadata(staged, hashes, revision, arch, version):
+def verify_manifest(staged, hashes):
     manifest = {}
     for line in read_metadata(staged / "SHA256SUMS").splitlines():
         match = re.fullmatch(r"([0-9a-f]{64})  \./(.+)", line)
@@ -99,6 +99,10 @@ def verify_metadata(staged, hashes, revision, arch, version):
     if manifest != {name: digest for name, digest in hashes.items() if name != "SHA256SUMS"}:
         reject("manifest_mismatch")
 
+
+
+def verify_metadata(staged, hashes, revision, arch, version):
+    verify_manifest(staged, hashes)
     info = {}
     for line in read_metadata(staged / "BUILD-INFO.txt").splitlines():
         key, sep, value = line.partition("=")
@@ -123,7 +127,8 @@ def verify_metadata(staged, hashes, revision, arch, version):
     return int(expected["numbered_migrations"])
 
 
-def inspect_tar(raw, staged, root, required=REQUIRED):
+def inspect_tar(raw, staged, root, required=REQUIRED, *, directories=DIRECTORIES,
+                executables=EXECUTABLES, allow_migrations=True):
     hashes, seen = {}, set()
     with tarfile.open(fileobj=raw, mode="r:") as archive:
         for member in archive:
@@ -138,13 +143,13 @@ def inspect_tar(raw, staged, root, required=REQUIRED):
             else:
                 reject("unexpected_archive_root")
             if member.isdir():
-                if relative not in DIRECTORIES or member.size != 0:
+                if relative not in directories or member.size != 0:
                     reject("unexpected_directory")
                 continue
             if (member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE)
                     or getattr(member, "sparse", None) is not None):
                 reject("non_regular_member")
-            if relative not in required and not MIGRATION.fullmatch(relative):
+            if relative not in required and not (allow_migrations and MIGRATION.fullmatch(relative)):
                 reject("unexpected_file")
             if not 0 < member.size <= (MAX_METADATA if relative in METADATA else MAX_TAR):
                 reject("member_size_limit")
@@ -155,9 +160,9 @@ def inspect_tar(raw, staged, root, required=REQUIRED):
                 size, digest = copy_bounded(source, output, member.size)
             if size != member.size:
                 reject("truncated_member")
-            target.chmod(0o755 if relative in EXECUTABLES else 0o644)
+            target.chmod(0o755 if relative in executables else 0o644)
             hashes[relative] = digest
-    if not required <= hashes.keys() or not any(MIGRATION.fullmatch(name) for name in hashes):
+    if not required <= hashes.keys() or (allow_migrations and not any(MIGRATION.fullmatch(name) for name in hashes)):
         reject("missing_required_files")
     return hashes
 
