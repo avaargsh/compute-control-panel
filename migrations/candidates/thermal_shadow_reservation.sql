@@ -62,3 +62,53 @@ CREATE TABLE ccp_thermal_shadow_candidate.charges (
 CREATE INDEX thermal_shadow_charges_facility_scope
     ON ccp_thermal_shadow_candidate.charges(facility_id, scope_kind, domain_id, source_id, cdu_id);
 REVOKE ALL ON ALL TABLES IN SCHEMA ccp_thermal_shadow_candidate FROM PUBLIC;
+
+-- Phase 4B3A: a journal of successful per-device release preflights. This
+-- table is deliberately NOT consulted when accounting shadow charges.
+CREATE TABLE ccp_thermal_shadow_candidate.release_preflights (
+    cluster_id text NOT NULL,
+    source_id text NOT NULL,
+    event_id text NOT NULL,
+    allocation_id text NOT NULL,
+    facility_id text NOT NULL,
+    delete_operation_id text NOT NULL REFERENCES public.compute_operations(compute_operation_id),
+    delete_generation bigint NOT NULL CHECK (delete_generation > 0),
+    workload_version bigint NOT NULL CHECK (workload_version > 0),
+    allocation_version bigint NOT NULL CHECK (allocation_version > 0),
+    create_version bigint NOT NULL CHECK (create_version > 0),
+    delete_version bigint NOT NULL CHECK (delete_version > 0),
+    absence_observation_id text NOT NULL REFERENCES public.compute_resource_observations(observation_id),
+    receipt_record_digest text NOT NULL CHECK (receipt_record_digest ~ '^sha256:[a-f0-9]{64}$'),
+    recorded_at timestamptz NOT NULL CHECK (pg_catalog.isfinite(recorded_at)),
+    PRIMARY KEY (cluster_id, source_id, event_id),
+    FOREIGN KEY (allocation_id, facility_id)
+        REFERENCES ccp_thermal_shadow_candidate.reservations(allocation_id, facility_id),
+    FOREIGN KEY (cluster_id, source_id, event_id)
+        REFERENCES public.dra_unprepare_receipt_journal(cluster_id, source_id, event_id)
+);
+CREATE INDEX thermal_shadow_preflight_allocation
+    ON ccp_thermal_shadow_candidate.release_preflights(allocation_id);
+REVOKE ALL ON ccp_thermal_shadow_candidate.release_preflights FROM PUBLIC;
+
+-- Preserve the accounting and preflight history. No lifecycle refund or
+-- rewrite path exists. These guards do not restrict a privileged DDL owner.
+CREATE FUNCTION ccp_thermal_shadow_candidate.reject_history_mutation()
+RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $guard$
+BEGIN
+    RAISE EXCEPTION 'thermal shadow history is immutable' USING ERRCODE='55000';
+END;
+$guard$;
+REVOKE ALL ON FUNCTION ccp_thermal_shadow_candidate.reject_history_mutation() FROM PUBLIC;
+DO $guards$
+DECLARE relation_name text;
+BEGIN
+    FOREACH relation_name IN ARRAY ARRAY['reservations','charges','release_preflights'] LOOP
+        EXECUTE pg_catalog.format(
+            'CREATE TRIGGER thermal_history_no_rewrite BEFORE UPDATE OR DELETE ON ccp_thermal_shadow_candidate.%I FOR EACH ROW EXECUTE FUNCTION ccp_thermal_shadow_candidate.reject_history_mutation()', relation_name);
+        EXECUTE pg_catalog.format(
+            'CREATE TRIGGER thermal_history_no_truncate BEFORE TRUNCATE ON ccp_thermal_shadow_candidate.%I FOR EACH STATEMENT EXECUTE FUNCTION ccp_thermal_shadow_candidate.reject_history_mutation()', relation_name);
+        EXECUTE pg_catalog.format('ALTER TABLE ccp_thermal_shadow_candidate.%I ENABLE ALWAYS TRIGGER thermal_history_no_rewrite', relation_name);
+        EXECUTE pg_catalog.format('ALTER TABLE ccp_thermal_shadow_candidate.%I ENABLE ALWAYS TRIGGER thermal_history_no_truncate', relation_name);
+    END LOOP;
+END;
+$guards$;

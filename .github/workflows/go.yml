@@ -279,6 +279,7 @@ jobs:
           trap 'rm -f "$log"' EXIT
           go test -race -count=1 -v -run '^TestThermalShadowReservationPostgres$' ./internal/store/postgres | tee "$log"
           grep -F 'thermal_shadow=PASS postgres=real shared_cdu=12000 concurrent_winners=1 replay=immutable rollback=atomic expired_holds=retained production_gate=false' "$log"
+          grep -F 'thermal_shadow_release_preflight=PASS postgres=real recorded_absence=exact immutable_history=true revoked_replay=denied hold_retained=true physical_release=false' "$log"
           grep -Eq '^--- PASS: TestThermalShadowReservationPostgres ' "$log"
           if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
       - name: Require native NVML CPU stub fixture (no skip)

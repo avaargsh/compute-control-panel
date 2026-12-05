@@ -557,3 +557,64 @@ permit. Production integration requires a separately provisioned authority
 and an atomic gate at the existing acceptance/dispatch boundary, with
 transactional budget-version reconciliation and verified allocation release.
 No scheduling or industrial device operation is authorized by a shadow hold.
+
+## Phase 4B3A: release-preflight history and recovery projection
+
+The existing isolated shadow candidate schema now preserves per-device
+release-preflight history. This is **not a thermal capacity refund**.
+A signed DRA Unprepare assertion covers a particular Claim/Pod/device epoch;
+one assertion (or a count of assertions) cannot establish whole-workload
+heat absence, complete host/device coverage, real driver RPC execution or an
+authoritative Allocation RELEASED transition.
+
+- `InspectThermalShadowHold` reads the exact tenant/project/workload/
+  allocation/provider/pool/facility binding and reports the original budget
+  and demand digests, evidence expiry, current Workload/Allocation/CREATE
+  phases, and count of historically recorded per-device preflights.
+  `Held` remains true even when a declaration is expired, a source has been
+  revoked, or the current phase changes. This is a read projection, not an
+  authorization decision or a live count of still-valid release receipts.
+- `RecordThermalShadowReleasePreflight` takes the same facility lock as
+  the reservation writer, then verifies exact historical CREATE and current
+  releasing Allocation/Workload/DELETE with `ValidateRecordedReleaseSameTx`.
+  It reuses the registered-source lock, immutable signed DRA journal, existing
+  generation fences and exact scope validation. It additionally checks the
+  actual durable historical CREATE and reconciled DELETE absence observation
+  and its existing outbox link against the supplied candidate. A successful
+  DELETE status without matching persisted observation is insufficient.
+- Timestamp checks use PostgreSQL's actual time, including a fresh statement
+  **after** acquiring the registered-source lock and after insertion/replay.
+  The second check detects a revocation committed just before a lock wait.
+  Source and current authoritative row locks are held through the candidate
+  transaction. No caller-selected historical time can legitimize an expired
+  source. Still no independent collector/driver transport attestation claim.
+- Append one record keyed by the immutable DRA journal's cluster/source/event
+  identity, with exact reservation/facility, current DELETE and row-version
+  fence, absence observation ID and journal record digest. FK constraints
+  pin the records to their source rows. Exact current evidence replay returns
+  no new row and does not extend timestamps. A changed fence is a conflict;
+  expired/revoked evidence is denied even on replay. Historical records
+  remain available for diagnosis. Candidate reservations, charges and
+  preflights have UPDATE/DELETE/TRUNCATE rejection triggers. Privileged DDL
+  ownership remains outside this cooperative experiment.
+- Keep every charge. The accounting query deliberately never consults the
+  preflight journal. Do not reclaim on evidence timeout, DELETE success,
+  preflight success or a terminal phase label. There is no release/rollover
+  method, production grant, scheduler gate or numbered migration.
+
+The existing mandatory disposable PostgreSQL shadow test now extends the
+actual expired hold through a fixture-only historical CREATE/releasing state,
+the existing DELETE lease/reconciliation APIs and the restricted DRA journal
+writer. It requires matching durable absence, rollback and exact replay,
+version/revocation denial, immutable history and inspection by a reconstructed
+Repository; the full shared CDU 12 kW stays charged, so even a 1 W subsequent
+candidate is still rejected. This is a repository reconstruction check,
+not a PostgreSQL process-restart or real hardware test.
+
+Next gate: establish the trusted *whole Allocation* release decision and
+coverage across all charged hosts/devices (including non-DRA and multi-host
+workloads), independent physical/placement/collector corroboration, and
+a transactionally durable terminal authority. Only then design a single
+append-only release accounting transition and reconcile a new signed facility
+budget revision with existing commitments. Do not derive refund authority
+from this preflight journal.

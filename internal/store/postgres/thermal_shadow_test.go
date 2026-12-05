@@ -311,5 +311,8 @@ func TestThermalShadowReservationPostgres(t *testing.T) {
 		t.Fatal("rotated frozen budget despite outstanding holds")
 	}
 	counts(2, 6, 12000)
+	checkThermalShadowReleasePreflight(t, ctx, db, r, plans[loser].binding, facility)
+	deny(sign(2, 1, longExpiry, budget), ErrThermalShadowExceeded)
+	counts(2, 6, 12000)
 	t.Log("thermal_shadow=PASS postgres=real shared_cdu=12000 concurrent_winners=1 replay=immutable rollback=atomic expired_holds=retained production_gate=false")
 }
