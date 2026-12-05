@@ -46,6 +46,13 @@ func (r *Repository) CollectThermalShadowJobPlacement(ctx context.Context, s All
 	observer *sql.DB, leaseReader boundNodeLeaseReader, pins AllocationGPUCreatePinReader,
 	reader *provider.KubernetesObservationReader, sources []ThermalShadowClaimSource, heartbeatAge, leaseAge, maxWindow time.Duration,
 ) (ThermalShadowJobPlacementObservation, error) {
+	return r.collectThermalShadowJobPlacementWithDevices(ctx, s, facility, observer, leaseReader, pins, reader, sources, heartbeatAge, leaseAge, maxWindow, nil)
+}
+
+func (r *Repository) collectThermalShadowJobPlacementWithDevices(ctx context.Context, s AllocationGPUReadScope, facility string,
+	observer *sql.DB, leaseReader boundNodeLeaseReader, pins AllocationGPUCreatePinReader,
+	reader *provider.KubernetesObservationReader, sources []ThermalShadowClaimSource, heartbeatAge, leaseAge, maxWindow time.Duration, project thermalDeviceProjector,
+) (ThermalShadowJobPlacementObservation, error) {
 	if r == nil || r.db == nil || observer == nil || leaseReader == nil || pins == nil || reader == nil ||
 		heartbeatAge <= 0 || leaseAge <= 0 {
 		return ThermalShadowJobPlacementObservation{}, ErrThermalShadowPlacementUnproven
@@ -65,7 +72,7 @@ func (r *Repository) CollectThermalShadowJobPlacement(ctx context.Context, s All
 		},
 		reader.ReadJobDRAClaimRoster,
 		func(ctx context.Context, src ThermalShadowClaimSource) (ThermalShadowPlacementObservation, error) {
-			return r.CollectThermalShadowPlacementObservation(ctx, s, facility, src.Binding, observer, leaseReader, pins, reader, src.Query, src.Kubelet, heartbeatAge, leaseAge, maxWindow)
+			return r.collectThermalShadowPlacementObservation(ctx, s, facility, src.Binding, observer, leaseReader, pins, reader, src.Query, src.Kubelet, heartbeatAge, leaseAge, maxWindow, project)
 		})
 }
 

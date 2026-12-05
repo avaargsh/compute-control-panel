@@ -38,6 +38,7 @@ type ThermalShadowPlacementObservation struct {
 	PodUID, ClaimUID, PodResourceVersion, ClaimResourceVersion string
 	ScheduledDeviceCount, PodPluginReferenceCount              int
 	ScheduledDevices                                           []pd.ScheduledDevice
+	DeviceOverlap                                              *pd.ClaimDeviceOverlap
 	ObservedAt, ValidUntil                                     time.Time
 }
 
@@ -52,13 +53,24 @@ func (r *Repository) CollectThermalShadowPlacementObservation(ctx context.Contex
 	pins AllocationGPUCreatePinReader, reader *provider.KubernetesObservationReader, q provider.DRAMultiSliceQuery,
 	kubelet gpuobservation.PodResourcesReader, heartbeatAge, leaseAge, maxWindow time.Duration,
 ) (ThermalShadowPlacementObservation, error) {
+	return r.collectThermalShadowPlacementObservation(ctx, s, facility, binding, observer, leaseReader, pins, reader, q, kubelet, heartbeatAge, leaseAge, maxWindow, nil)
+}
+
+type thermalDeviceProjector func(AllocationScheduledPluginInputs) (pd.ClaimDeviceOverlap, error)
+
+func (r *Repository) collectThermalShadowPlacementObservation(ctx context.Context, s AllocationGPUReadScope,
+	facility string, binding hostidentity.Binding, observer *sql.DB, leaseReader boundNodeLeaseReader,
+	pins AllocationGPUCreatePinReader, reader *provider.KubernetesObservationReader, q provider.DRAMultiSliceQuery,
+	kubelet gpuobservation.PodResourcesReader, heartbeatAge, leaseAge, maxWindow time.Duration, project thermalDeviceProjector,
+) (ThermalShadowPlacementObservation, error) {
 	if r == nil || r.db == nil || observer == nil || leaseReader == nil || pins == nil || reader == nil || kubelet == nil ||
 		!validHostSessionBinding(binding) || heartbeatAge <= 0 || leaseAge <= 0 {
 		return ThermalShadowPlacementObservation{}, ErrThermalShadowPlacementUnproven
 	}
 	host := hostidentity.ObservationScope{TenantID: s.TenantID, HostID: binding.HostID, ProviderID: binding.ProviderID, ClusterScope: binding.ClusterScope, NodeUID: binding.NodeUID}
 	scope := observation.ThermalAllocationScope{TenantID: s.TenantID, ProjectID: s.ProjectID, WorkloadID: s.WorkloadID, AllocationID: s.AllocationID, ProviderID: s.ProviderID, PoolID: s.PoolID}
-	return collectThermalShadowPlacement(ctx, s, host, facility, q, maxWindow,
+	var overlap *pd.ClaimDeviceOverlap
+	out, err := collectThermalShadowPlacement(ctx, s, host, facility, q, maxWindow,
 		func(ctx context.Context) (ThermalShadowHoldStatus, error) {
 			return r.InspectThermalShadowHold(ctx, scope, facility)
 		},
@@ -66,12 +78,26 @@ func (r *Repository) CollectThermalShadowPlacementObservation(ctx context.Contex
 			return observeRestrictedHostLiveness(ctx, observer, s.TenantID, binding, s.ProjectID, q.Devices.Pod.ExpectedNodeName, leaseReader, heartbeatAge, leaseAge, maxWindow)
 		},
 		func(ctx context.Context) (AllocationScheduledPluginInputs, error) {
-			return r.CollectAllocationScheduledPluginInputs(ctx, s, pins, reader, q, kubelet, maxWindow)
+			input, err := r.CollectAllocationScheduledPluginInputs(ctx, s, pins, reader, q, kubelet, maxWindow)
+			if err != nil || project == nil {
+				return input, err
+			}
+			p, err := project(input)
+			if err != nil {
+				return AllocationScheduledPluginInputs{}, err
+			}
+			overlap = &p
+			return input, nil
 		},
 		func(ctx context.Context) (AllocationGPUCreateLineage, error) {
 			return r.ReadAllocationGPUCreateLineage(ctx, s, pins)
 		},
 	)
+	if err != nil {
+		return ThermalShadowPlacementObservation{}, err
+	}
+	out.DeviceOverlap = overlap
+	return out, nil
 }
 
 func collectThermalShadowPlacement(ctx context.Context, s AllocationGPUReadScope, host hostidentity.ObservationScope, facility string,
