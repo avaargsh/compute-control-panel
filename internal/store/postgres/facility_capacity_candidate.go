@@ -89,36 +89,34 @@ func lockFacilityDomain(ctx context.Context, tx *sql.Tx, d facilityDemand) (faci
 }
 
 type facilityAllocationScope struct {
-	generation int64
-	state      string
-	phase      string
-	latest     sql.NullString
+	generation, observedGeneration     int64
+	workloadVersion, allocationVersion int64
+	state, workloadPhase, phase        string
+	latest                             sql.NullString
 }
 
 func lockFacilityAllocation(ctx context.Context, tx *sql.Tx, p facilityReserveRequest) (facilityAllocationScope, error) {
-	var generation int64
-	var state, phase string
-	var latest sql.NullString
-	err := tx.QueryRowContext(ctx, `SELECT desired_generation,desired_state,latest_allocation_id
+	var s facilityAllocationScope
+	err := tx.QueryRowContext(ctx, `SELECT desired_generation,observed_generation,desired_state,observed_phase,latest_allocation_id,version
 		FROM public.compute_workloads WHERE tenant_id=$1 AND project_id=$2 AND workload_id=$3
 		AND owner_service=$4 AND owner_resource_type=$5 AND owner_resource_id=$6 FOR UPDATE`,
-		p.TenantID, p.ProjectID, p.WorkloadID, p.Service, p.ResourceType, p.ResourceID).Scan(&generation, &state, &latest)
+		p.TenantID, p.ProjectID, p.WorkloadID, p.Service, p.ResourceType, p.ResourceID).Scan(&s.generation, &s.observedGeneration, &s.state, &s.workloadPhase, &s.latest, &s.workloadVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		return facilityAllocationScope{}, errFacilityFence
 	}
 	if err != nil {
 		return facilityAllocationScope{}, err
 	}
-	err = tx.QueryRowContext(ctx, `SELECT phase FROM public.compute_allocations WHERE allocation_id=$1
+	err = tx.QueryRowContext(ctx, `SELECT phase,version FROM public.compute_allocations WHERE allocation_id=$1
 		AND workload_id=$2 AND tenant_id=$3 AND provider_id=$4 AND pool_id=$5 AND desired_generation=$6 FOR UPDATE`,
-		p.AllocationID, p.WorkloadID, p.TenantID, p.ProviderID, p.PoolID, p.Generation).Scan(&phase)
+		p.AllocationID, p.WorkloadID, p.TenantID, p.ProviderID, p.PoolID, p.Generation).Scan(&s.phase, &s.allocationVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		return facilityAllocationScope{}, errFacilityFence
 	}
 	if err != nil {
 		return facilityAllocationScope{}, err
 	}
-	return facilityAllocationScope{generation: generation, state: state, phase: phase, latest: latest}, nil
+	return s, nil
 }
 
 func (s facilityAllocationScope) current(p facilityReserveRequest) bool {
@@ -331,7 +329,7 @@ func (r *Repository) reserveOrCommitFacilityCandidate(ctx context.Context, p fac
 // still charged exactly once, but cannot justify actual managed load.
 func readFacilityDomainCharges(ctx context.Context, tx *sql.Tx, d facilityDemand, snapshot *facility.BudgetSnapshot) error {
 	return tx.QueryRowContext(ctx, `SELECT
-		COALESCE(sum(watts) FILTER (WHERE accounting_state<>'COMMITTED'),0)::bigint,
+		COALESCE(sum(watts) FILTER (WHERE accounting_state IN ('RESERVED','UNKNOWN')),0)::bigint,
 		COALESCE(sum(watts) FILTER (WHERE accounting_state='COMMITTED'),0)::bigint
 		FROM public.compute_facility_capacity_accounting WHERE domain_id=$1 AND kind=$2`,
 		d.Domain.ID, d.Domain.Kind).Scan(&snapshot.ReservedWatts, &snapshot.CommittedWatts)

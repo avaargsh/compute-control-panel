@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -567,6 +568,191 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 	}
 	t.Log("facility_ledger_projection=PASS durable_create=bound pre_dispatch_commit=true live_unknown_retained=true stale_denied=true busy_operation=nowait reconnect=verified production=false")
 
+	// Release fixtures represent the *persisted output* of the existing DRA
+	// release transaction. This does not simulate DRA signature validation or
+	// establish real GPU absence; the candidate consumes no caller evidence.
+	rp := seed("h-release-power", facility.Power, 10_000)
+	rc := seed("i-release-cooling", facility.Cooling, 10_000)
+	release := newRequest(rp, rc)
+	for _, step := range []func(context.Context, facilityReserveRequest) (bool, error){repo.reserveFacilityCandidate, repo.commitFacilityCandidate} {
+		if changed, err := step(ctx, release); !changed || err != nil {
+			t.Fatalf("release fixture setup: %t %v", changed, err)
+		}
+	}
+	// Exercise the real CREATE journal; only the terminal release event and
+	// its projection are fixture evidence. A RESERVED + SUCCEEDED CREATE
+	// is still charged as UNKNOWN until the release result is consumed.
+	finishCreate := func(p facilityReserveRequest) operation.Operation {
+		t.Helper()
+		var id string
+		if err := db.QueryRowContext(ctx, `SELECT create_operation_id FROM public.compute_facility_capacity_reservations WHERE allocation_id=$1 LIMIT 1`, p.AllocationID).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		claimed, err := repo.ClaimOperation(ctx, p.TenantID, id, 1, "release-worker", time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		started, err := repo.StartOperation(ctx, p.TenantID, id, claimed.Version, "release-worker", claimed.FenceToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		unknown, err := repo.MarkOperationUnknown(ctx, p.TenantID, id, started.Version, "release-worker", started.FenceToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reconciling, err := repo.BeginOperationReconciliation(ctx, p.TenantID, id, unknown.Version, "", 0, "release-reconciler", time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		obs := trustedObservation(reconciling, operation.ResourcePresent)
+		if err := db.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&obs.ObservedAt); err != nil {
+			t.Fatal(err)
+		}
+		succeeded, err := repo.ReconcileOperation(ctx, p.TenantID, id, reconciling.Version, "release-reconciler", reconciling.FenceToken, inspectionEvidence(reconciling, obs))
+		if err != nil || succeeded.Status != operation.Succeeded {
+			t.Fatalf("create reconciliation fixture: %+v %v", succeeded, err)
+		}
+		return succeeded
+	}
+	releaseCreate := finishCreate(release)
+	competitor := newRequest(rp, rc)
+	eventID := "sha256:" + strings.Repeat("c", 64)
+	assertReleaseDenied := func(p facilityReserveRequest, event string, want error) {
+		t.Helper()
+		if changed, err := repo.releaseFacilityCandidate(ctx, p, event); changed || !errors.Is(err, want) {
+			t.Fatalf("release expected %v: %t %v", want, changed, err)
+		}
+	}
+	assertReleaseDenied(release, eventID, errFacilityFence)
+	exec("UPDATE public.compute_workloads SET desired_state='DELETE_REQUESTED',desired_generation=2,observed_phase='RELEASING',version=2 WHERE workload_id=$1", release.WorkloadID)
+	exec("UPDATE public.compute_allocations SET phase='RELEASING',version=2 WHERE allocation_id=$1", release.AllocationID)
+	assertReleaseDenied(release, eventID, errFacilityFence)
+	exec("UPDATE public.compute_workloads SET observed_phase='RELEASED',observed_generation=2,version=3 WHERE workload_id=$1", release.WorkloadID)
+	exec("UPDATE public.compute_allocations SET phase='RELEASED',version=3 WHERE allocation_id=$1", release.AllocationID)
+	assertReleaseDenied(release, eventID, errFacilityFence)
+	insertReleaseEvent := func(p facilityReserveRequest, id, provider string) {
+		t.Helper()
+		exec(`INSERT INTO public.compute_outbox_events(event_id,producer,event_type,schema_version,tenant_id,aggregate_type,aggregate_id,aggregate_version,occurred_at,correlation_id,causation_id,payload)
+		VALUES($1,'compute-control-panel','compute.allocation.released.v1',1,$2,'compute_allocation',$3,99,clock_timestamp(),'fixture-correlation','fixture-absence',
+		jsonb_build_object('workload_id',$4::text,'allocation_id',$3::text,'provider_id',$5::text,'allocation_generation',1,'desired_generation',2,
+		'allocation_version',3,'workload_version',3,'phase','RELEASED','evidence_digest','sha256:' || repeat('d',64),
+		'create_operation_id',(SELECT create_operation_id FROM public.compute_facility_capacity_reservations WHERE allocation_id=$3 LIMIT 1),'delete_operation_id','fixture-delete','driver_event_id','fixture-driver',
+		'driver_payload_digest','sha256:' || repeat('e',64),'predelete_snapshot_digest','sha256:' || repeat('f',64)))`,
+			id, p.TenantID, p.AllocationID, p.WorkloadID, provider)
+	}
+	insertReleaseEvent(release, eventID, "wrong-provider")
+	assertReleaseDenied(release, eventID, errFacilityFence)
+	exec("UPDATE public.compute_outbox_events SET payload=jsonb_set(payload,'{provider_id}',to_jsonb($2::text)) WHERE event_id=$1", eventID, release.ProviderID)
+	exec("UPDATE public.compute_outbox_events SET payload=jsonb_set(payload,'{allocation_version}','2') WHERE event_id=$1", eventID)
+	assertReleaseDenied(release, eventID, errFacilityFence)
+	exec("UPDATE public.compute_outbox_events SET payload=jsonb_set(payload,'{allocation_version}','3') WHERE event_id=$1", eventID)
+	exec("UPDATE public.compute_outbox_events SET payload=payload-'evidence_digest' WHERE event_id=$1", eventID)
+	assertReleaseDenied(release, eventID, errFacilityFence)
+	exec("UPDATE public.compute_outbox_events SET payload=jsonb_set(payload,'{evidence_digest}',to_jsonb('sha256:' || repeat('d',64))) WHERE event_id=$1", eventID)
+	exec("UPDATE public.compute_outbox_events SET payload=jsonb_set(payload,'{create_operation_id}',to_jsonb('another-create'::text)) WHERE event_id=$1", eventID)
+	assertReleaseDenied(release, eventID, errFacilityFence)
+	exec("UPDATE public.compute_outbox_events SET payload=jsonb_set(payload,'{create_operation_id}',to_jsonb((SELECT create_operation_id FROM public.compute_facility_capacity_reservations WHERE allocation_id=$2 LIMIT 1))) WHERE event_id=$1", eventID, release.AllocationID)
+	// The valid event alone cannot authorize a release with nonterminal rows.
+	exec("UPDATE public.compute_workloads SET observed_phase='RELEASING' WHERE workload_id=$1", release.WorkloadID)
+	assertReleaseDenied(release, eventID, errFacilityFence)
+	exec("UPDATE public.compute_workloads SET observed_phase='RELEASED' WHERE workload_id=$1", release.WorkloadID)
+
+	partial := release
+	partial.Demands = release.Demands[:1]
+	assertReleaseDenied(partial, eventID, ErrIdempotencyConflict)
+	foreignRelease := release
+	foreignRelease.ProjectID += "-foreign"
+	assertReleaseDenied(foreignRelease, eventID, errFacilityFence)
+	assertDenied(competitor, errFacilityCapacity)
+	assertState(release, "COMMITTED", 2)
+	// Evidence expiry does not waive the terminal fence, nor does it prevent
+	// consuming a durable terminal result. New admission still fails closed.
+	exec("UPDATE public.compute_facility_capacity_domains SET revision=2,valid_until=clock_timestamp()-interval '1 second' WHERE domain_id=$1", rp.Domain.ID)
+	exec(`ALTER TABLE public.compute_facility_capacity_reservations ADD CONSTRAINT fixture_release_failure
+		CHECK (domain_id<>'i-release-cooling' OR state<>'RELEASED')`)
+	pgErr = nil
+	if changed, err := repo.releaseFacilityCandidate(ctx, release, eventID); changed || !errors.As(err, &pgErr) || pgErr.ConstraintName != "fixture_release_failure" {
+		t.Fatalf("expected actual release constraint failure: %t %v", changed, err)
+	}
+	assertState(release, "COMMITTED", 2)
+	exec("ALTER TABLE public.compute_facility_capacity_reservations DROP CONSTRAINT fixture_release_failure")
+	releaseResults := make(chan result, 2)
+	for range 2 {
+		go func() {
+			changed, err := reconnected.releaseFacilityCandidate(ctx, release, eventID)
+			releaseResults <- result{release, changed, err}
+		}()
+	}
+	releases := 0
+	for range 2 {
+		got := <-releaseResults
+		if got.err != nil {
+			t.Fatal(got.err)
+		}
+		if got.created {
+			releases++
+		}
+	}
+	if releases != 1 {
+		t.Fatalf("expected one durable release, got %d", releases)
+	}
+	var releasedCount int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM public.compute_facility_capacity_reservations
+		WHERE allocation_id=$1 AND state='RELEASED' AND release_event_id=$2 AND release_evidence_digest='sha256:' || repeat('d',64)
+		AND released_at>=committed_at AND evidence_digest='sha256:' || repeat('a',64)`, release.AllocationID, eventID).Scan(&releasedCount); err != nil || releasedCount != 2 {
+		t.Fatalf("release receipts %d: %v", releasedCount, err)
+	}
+	if changed, err := repo.releaseFacilityCandidate(ctx, release, eventID); changed || err != nil {
+		t.Fatalf("historical release replay: %t %v", changed, err)
+	}
+	assertReleaseDenied(release, "sha256:"+strings.Repeat("a", 64), errFacilityFence)
+	assertDenied(release, errFacilityFence)
+	assertCommitDenied(release, errFacilityFence)
+	if changed, err := repo.observeFacilityCandidate(ctx, release, releaseCreate.Version); changed || !errors.Is(err, errFacilityFence) {
+		t.Fatalf("released receipt cannot be observed as a live claim: %t %v", changed, err)
+	}
+	competitor.Demands[0].Revision = 2
+	assertDenied(competitor, errFacilityFence)
+	exec("UPDATE public.compute_facility_capacity_domains SET revision=3,valid_until=clock_timestamp()+interval '1 minute' WHERE domain_id=$1", rp.Domain.ID)
+	competitor.Demands[0].Revision = 3
+	// An unexpected physical load still blocks reuse even after the
+	// accounting release. Only a new proven budget can authorize a claim.
+	exec("UPDATE public.compute_facility_capacity_domains SET actual_managed_watts=1 WHERE domain_id=$1", rp.Domain.ID)
+	assertDenied(competitor, errFacilityCapacity)
+	exec("UPDATE public.compute_facility_capacity_domains SET actual_managed_watts=0 WHERE domain_id=$1", rp.Domain.ID)
+	if changed, err := repo.reserveFacilityCandidate(ctx, competitor); !changed || err != nil {
+		t.Fatalf("released headroom available after fresh evidence: %t %v", changed, err)
+	}
+	assertState(competitor, "RESERVED", 2)
+	if err := db.QueryRowContext(ctx, "SELECT phase,version FROM public.compute_allocations WHERE allocation_id=$1", release.AllocationID).Scan(&phase, &version); err != nil || phase != "RELEASED" || version != 3 {
+		t.Fatalf("consumer changed source allocation: phase=%s version=%d err=%v", phase, version, err)
+	}
+	// A reservation that never reached COMMITTED is still charged until a
+	// terminal result, then released with no invented commitment timestamp.
+	reservedEvent := "sha256:" + strings.Repeat("b", 64)
+	finishCreate(competitor)
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM public.compute_facility_capacity_accounting WHERE allocation_id=$1 AND accounting_state='UNKNOWN'`, competitor.AllocationID).Scan(&releasedCount); err != nil || releasedCount != 2 {
+		t.Fatalf("pre-terminal reserved UNKNOWN must remain charged: %d %v", releasedCount, err)
+	}
+	exec("UPDATE public.compute_workloads SET desired_state='DELETE_REQUESTED',desired_generation=2,observed_phase='RELEASED',observed_generation=2,version=3 WHERE workload_id=$1", competitor.WorkloadID)
+	exec("UPDATE public.compute_allocations SET phase='RELEASED',version=3 WHERE allocation_id=$1", competitor.AllocationID)
+	assertReleaseDenied(competitor, reservedEvent, errFacilityFence)
+	insertReleaseEvent(competitor, reservedEvent, competitor.ProviderID)
+	if changed, err := repo.releaseFacilityCandidate(ctx, competitor, reservedEvent); !changed || err != nil {
+		t.Fatalf("terminal reserved release: %t %v", changed, err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM public.compute_facility_capacity_reservations
+		WHERE allocation_id=$1 AND state='RELEASED' AND committed_at IS NULL AND release_event_id=$2`,
+		competitor.AllocationID, reservedEvent).Scan(&releasedCount); err != nil || releasedCount != 2 {
+		t.Fatalf("reserved release receipts %d: %v", releasedCount, err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM public.compute_facility_capacity_accounting WHERE allocation_id=$1 AND accounting_state='RELEASED'`, competitor.AllocationID).Scan(&releasedCount); err != nil || releasedCount != 2 {
+		t.Fatalf("terminal release must override derived UNKNOWN accounting: %d %v", releasedCount, err)
+	}
+	if changed, err := repo.reserveFacilityCandidate(ctx, newRequest(competitor.Demands...)); !changed || err != nil {
+		t.Fatalf("released UNKNOWN capacity reusable only with fresh budget: %t %v", changed, err)
+	}
+	t.Log("facility_release_candidate=PASS postgres=real terminal_outbox=verified rollback=verified exact_replay=verified fresh_reuse=verified production=false")
 	// Existing restricted runtime logins must receive no raw facility grants.
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
