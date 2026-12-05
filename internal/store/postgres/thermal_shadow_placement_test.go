@@ -120,6 +120,23 @@ func TestCompareThermalShadowPlacement(t *testing.T) {
 	}
 }
 
+func TestThermalShadowPlacementRetainsScopedReferences(t *testing.T) {
+	s, host, h, q, input := thermalPlacementFixture()
+	c := q.Devices.Pod.Claim
+	input.Inputs.Observed.Snapshot.PluginAssignments = []gpuobservation.PluginAssignment{
+		{Namespace: s.Namespace, Pod: c.PodName, Container: "model", ResourceName: "vendor.example/gpu", DeviceID: "opaque-plugin-id"},
+		{Namespace: s.Namespace, Pod: "unrelated", Container: "model", ResourceName: "vendor.example/gpu", DeviceID: "other"},
+	}
+	got, err := compareThermalShadowPlacement(s, host, h, q, input)
+	if err != nil || got.PodPluginReferenceCount != 1 || !reflect.DeepEqual(got.ScheduledDevices, input.Inputs.Scheduled) {
+		t.Fatalf("scoped references %+v %v", got, err)
+	}
+	got.ScheduledDevices[0].Device = "changed"
+	if input.Inputs.Scheduled[0].Device == "changed" {
+		t.Fatal("mutated source device list")
+	}
+}
+
 func TestCollectThermalShadowPlacementFence(t *testing.T) {
 	for _, name := range []string{"stable", "undeclared", "invalid window", "wrong tenant", "wrong provider", "wrong node", "hold denied", "hold drift", "hold expiry transition", "bare liveness", "foreign liveness", "changed heartbeat", "lease revision drift", "stale post liveness", "collection denied", "lineage drift", "cancelled"} {
 		t.Run(name, func(t *testing.T) {
@@ -302,6 +319,7 @@ func checkThermalShadowPlacementPostgres(t *testing.T, ctx context.Context, db *
 	if after, err := readHold(ctx); err != nil || !reflect.DeepEqual(before, after) {
 		t.Fatalf("observation mutated hold %+v %v", after, err)
 	}
+	checkThermalShadowJobPlacementPostgres(t, ctx, s, readHold, readLineage)
 	execOne("UPDATE public.compute_allocations SET phase='RELEASING',version=version+1 WHERE tenant_id=$1 AND allocation_id=$2", s.TenantID, s.AllocationID)
 	if got, err := collectThermalShadowPlacement(ctx, s, host, facility, q, 10*time.Second, readHold, live, collect, readLineage); !errors.Is(err, ErrThermalShadowPlacementUnproven) || !reflect.DeepEqual(got, ThermalShadowPlacementObservation{}) {
 		t.Fatalf("non-current allocation accepted %+v %v", got, err)

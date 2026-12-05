@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/avaargsh/compute-control-panel/internal/capacity/pd"
 	"github.com/avaargsh/compute-control-panel/internal/gpuobservation"
 	"github.com/avaargsh/compute-control-panel/internal/hostidentity"
 	"github.com/avaargsh/compute-control-panel/internal/observation"
@@ -35,7 +36,8 @@ type ThermalShadowPlacementObservation struct {
 	DeclarationExpired                                         bool
 	DeclaredHostCharges                                        []observation.ThermalHostCharge
 	PodUID, ClaimUID, PodResourceVersion, ClaimResourceVersion string
-	ScheduledDeviceCount                                       int
+	ScheduledDeviceCount, PodPluginReferenceCount              int
+	ScheduledDevices                                           []pd.ScheduledDevice
 	ObservedAt, ValidUntil                                     time.Time
 }
 
@@ -187,6 +189,12 @@ func compareThermalShadowPlacement(s AllocationGPUReadScope, host hostidentity.O
 		FacilityID: h.FacilityID, TopologyRevision: h.TopologyRevision, DemandSHA256: h.DemandSHA256, DeclarationExpired: h.EvidenceExpired,
 		PodUID: d.PodUID, ClaimUID: d.ClaimUID, PodResourceVersion: d.PodResourceVersion, ClaimResourceVersion: d.ClaimResourceVersion,
 		ScheduledDeviceCount: len(in.Scheduled), ObservedAt: in.Observed.Snapshot.FinishedAt}
+	out.ScheduledDevices = append([]pd.ScheduledDevice(nil), in.Scheduled...)
+	for _, ref := range in.Observed.Snapshot.PluginAssignments {
+		if ref.Namespace == s.Namespace && ref.Pod == claim.PodName {
+			out.PodPluginReferenceCount++
+		}
+	}
 	for _, charge := range h.HostCharges {
 		if charge.Host == host {
 			out.Result = ThermalDeclaredHostMatch
