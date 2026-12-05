@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"time"
 
 	"github.com/avaargsh/compute-control-panel/internal/observation"
@@ -81,8 +82,17 @@ func lockThermalAllocation(ctx context.Context, tx *sql.Tx, b observation.Therma
 }
 
 func reserveThermalShadowTx(ctx context.Context, tx *sql.Tx, v observation.VerifiedThermalAssessment) (bool, error) {
+	return reserveFacilityShadowTx(ctx, tx, v, nil)
+}
+
+// The optional joint receipt extends, never replaces, the thermal ledger.
+func reserveFacilityShadowTx(ctx context.Context, tx *sql.Tx, v observation.VerifiedThermalAssessment, joint *jointShadow) (bool, error) {
 	a, b := v.Assessment(), v.Allocation()
 	budgetDigest, demandDigest := v.Digests()
+	if joint != nil && (joint.receipt.Allocation() != b || joint.digests.CoolingBudgetSHA256 != budgetDigest ||
+		joint.digests.CoolingDemandSHA256 != demandDigest || !reflect.DeepEqual(joint.assessment.Cooling, a)) {
+		return false, ErrThermalShadowUnproven
+	}
 	if !b.Valid() || a.Admitted || len(a.Constraints) == 0 || budgetDigest == "" || demandDigest == "" {
 		return false, ErrThermalShadowUnproven
 	}
@@ -103,8 +113,11 @@ func reserveThermalShadowTx(ctx context.Context, tx *sql.Tx, v observation.Verif
 	// READ COMMITTED gives each subsequent statement a fresh snapshot.
 	var topology, revision, digest string
 	var budgetExpiry time.Time
-	err = tx.QueryRowContext(ctx, `SELECT topology_revision,budget_revision,budget_sha256,expires_at
-		FROM ccp_thermal_shadow_candidate.facility_budgets WHERE facility_id=$1 FOR UPDATE`, a.FacilityID).Scan(&topology, &revision, &digest, &budgetExpiry)
+	var powerTopology, powerRevision, powerDigest sql.NullString
+	var powerExpiry sql.NullTime
+	err = tx.QueryRowContext(ctx, `SELECT topology_revision,budget_revision,budget_sha256,expires_at,
+		joint_topology_sha256,power_budget_revision,power_budget_sha256,power_expires_at
+		FROM ccp_thermal_shadow_candidate.facility_budgets WHERE facility_id=$1 FOR UPDATE`, a.FacilityID).Scan(&topology, &revision, &digest, &budgetExpiry, &powerTopology, &powerRevision, &powerDigest, &powerExpiry)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, ErrThermalShadowUnproven
 	}
@@ -113,6 +126,31 @@ func reserveThermalShadowTx(ctx context.Context, tx *sql.Tx, v observation.Verif
 	}
 	if topology != a.TopologyRevision || revision != a.BudgetRevision || digest != budgetDigest {
 		return false, ErrThermalShadowUnproven
+	}
+	// Mode and complete pin must match; a legacy thermal-only call cannot
+	// spend cooling capacity independently of a joint facility's power limit.
+	if joint == nil {
+		if powerTopology.Valid || powerRevision.Valid || powerDigest.Valid || powerExpiry.Valid {
+			return false, ErrThermalShadowUnproven
+		}
+	} else {
+		if !powerTopology.Valid || !powerRevision.Valid || !powerDigest.Valid || !powerExpiry.Valid ||
+			powerTopology.String != joint.digests.TopologySHA256 || powerRevision.String != joint.assessment.Power.BudgetRevision ||
+			powerDigest.String != joint.digests.PowerBudgetSHA256 {
+			return false, ErrThermalShadowUnproven
+		}
+		// Fail closed on incomplete historical joint accounting. Normal
+		// cooperating writers only ever create the pair in one transaction.
+		var incomplete bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM ccp_thermal_shadow_candidate.reservations r
+			LEFT JOIN ccp_thermal_shadow_candidate.joint_evidence j ON j.allocation_id=r.allocation_id AND j.facility_id=r.facility_id
+			WHERE r.facility_id=$1 AND j.allocation_id IS NULL)`, a.FacilityID).Scan(&incomplete); err != nil {
+			return false, err
+		}
+		if incomplete {
+			return false, ErrThermalShadowUnproven
+		}
 	}
 	if err := lockThermalAllocation(ctx, tx, b); err != nil {
 		return false, err
@@ -123,12 +161,15 @@ func reserveThermalShadowTx(ctx context.Context, tx *sql.Tx, v observation.Verif
 	if budgetExpiry.Before(expires) {
 		expires = budgetExpiry
 	}
+	if joint != nil {
+		expires = minTime(expires, joint.assessment.ExpiresAt.Truncate(time.Microsecond), powerExpiry.Time)
+	}
 	nowValid := func() (time.Time, error) {
 		var now time.Time
 		if err := tx.QueryRowContext(ctx, "SELECT pg_catalog.clock_timestamp()").Scan(&now); err != nil {
 			return time.Time{}, err
 		}
-		if !v.FreshAt(now) || !now.Before(expires) {
+		if !v.FreshAt(now) || !now.Before(expires) || (joint != nil && !joint.receipt.FreshAt(now)) {
 			return time.Time{}, ErrThermalShadowUnproven
 		}
 		return now, nil
@@ -136,7 +177,7 @@ func reserveThermalShadowTx(ctx context.Context, tx *sql.Tx, v observation.Verif
 	if _, err := nowValid(); err != nil {
 		return false, err
 	}
-	if a.Outcome == observation.ThermalBudgetExceeded {
+	if a.Outcome == observation.ThermalBudgetExceeded || (joint != nil && joint.assessment.Outcome == observation.FacilityBudgetExceeded) {
 		return false, ErrThermalShadowExceeded
 	}
 
@@ -164,6 +205,11 @@ func reserveThermalShadowTx(ctx context.Context, tx *sql.Tx, v observation.Verif
 				WHERE allocation_id=$1 AND facility_id=$2 AND scope_kind=$3 AND domain_id=$4 AND source_id=$5 AND cdu_id=$6`,
 				b.Scope.AllocationID, a.FacilityID, k.Kind, k.DomainID, k.SourceID, k.CDUID).Scan(&watts); err != nil || watts != c.DemandWatts {
 				return false, ErrThermalShadowUnproven
+			}
+		}
+		if joint != nil {
+			if err := joint.checkReplay(ctx, tx, b.Scope.AllocationID, a.FacilityID); err != nil {
+				return false, err
 			}
 		}
 		if oldExpiry.Before(expires) {
@@ -195,6 +241,11 @@ func reserveThermalShadowTx(ctx context.Context, tx *sql.Tx, v observation.Verif
 			return false, ErrThermalShadowExceeded
 		}
 	}
+	if joint != nil {
+		if err := joint.checkCapacity(ctx, tx, a.FacilityID); err != nil {
+			return false, err
+		}
+	}
 	now, err := nowValid()
 	if err != nil {
 		return false, err
@@ -214,6 +265,11 @@ func reserveThermalShadowTx(ctx context.Context, tx *sql.Tx, v observation.Verif
 		if _, err := tx.ExecContext(ctx, `INSERT INTO ccp_thermal_shadow_candidate.charges
 			(allocation_id,facility_id,scope_kind,domain_id,source_id,cdu_id,watts) VALUES($1,$2,$3,$4,$5,$6,$7)`,
 			b.Scope.AllocationID, a.FacilityID, k.Kind, k.DomainID, k.SourceID, k.CDUID, c.DemandWatts); err != nil {
+			return false, err
+		}
+	}
+	if joint != nil {
+		if err := joint.insert(ctx, tx, b.Scope.AllocationID, a.FacilityID); err != nil {
 			return false, err
 		}
 	}

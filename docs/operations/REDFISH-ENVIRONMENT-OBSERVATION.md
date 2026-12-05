@@ -812,3 +812,47 @@ both charge sets on the current CREATE fence, retain on expiry/ambiguous
 release, and prove competing reservations on PostgreSQL before an
 AdmissionCheck candidate. No database schema, production grants, endpoint,
 scheduler integration or equipment control is added by this increment.
+
+## Joint electrical/cooling shadow candidate: one atomic facility hold
+
+The existing opt-in thermal candidate schema can now be provisioned in
+**joint mode**. `ReserveFacilityShadowCandidate` uses the same facility row,
+Allocation/CREATE fence, thermal reservation identity and normalized cooling
+charges; it adds signed electrical evidence and independent electrical scope
+charges in the same READ COMMITTED transaction. This is not a second
+reservation authority. Thermal-only facilities retain their existing candidate
+path. Facility pins are immutable; choose the mode at initial fixture
+provisioning, not by converting an existing hold or changing a budget.
+
+- A joint-mode pin includes the complete topology-content SHA-256, exact
+  cooling and electrical budget revision/digests, and both expiries.
+  Independently authorized base commitments must exclude all shadow holds.
+  Both budget and demand signatures were previously checked by the
+  immutable verified receipt; no tenant-provided charge rows are accepted.
+- The facility mutex serializes all writers before checking the existing
+  CREATE/Workload/Allocation fence. The thermal-only writer fails closed on
+  a joint pin; a deferred constraint trigger additionally prevents
+  committing a thermal-only reservation or an incomplete electrical charge
+  manifest in joint mode. Missing paired
+  historical evidence is rejected, not interpreted as extra capacity.
+- Aggregate each dimension independently: facility/rack/all feed constraints
+  for electrical watts, facility/cooling domain/CDU for thermal watts.
+  Use numeric sums of bigint charges; a single violated constraint denies
+  the entire transaction. The two dimensions are not physically additive.
+- Store exactly one allocation hold and the electrical budget/demand signed
+  bytes, signatures, digests, host charge manifest and normalized charges.
+  Replays must match both sets and every normalized charge. The stored hold
+  expires at the earliest receipt/pin deadline, rounded down. Check the DB
+  clock after lock waits and writes. Expiry never removes either charge.
+- The disposable PostgreSQL gate exercises real signed synthetic claims,
+  two independent cross-tenant bottlenecks (shared feed and CDU), denial in
+  either dimension, rollback and injected power-write failure, lock-wait
+  expiry of just the electrical demand, exact replay, changed intent,
+  current CREATE fencing, historical charge integrity and thermal bypass
+  denial. The candidate is not a physical capacity measurement.
+
+No production numbered migration, runtime grant, endpoint, provider
+dispatch permission, budget rollover/refund, scheduler modification or OT
+control is introduced. A joint hold is still a disconnected shadow candidate,
+not a safe-to-run assertion. Current signer revocation and physical wiring,
+equipment limits and cooling performance need independent validation.

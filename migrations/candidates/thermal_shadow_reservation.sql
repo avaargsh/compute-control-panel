@@ -13,7 +13,21 @@ CREATE TABLE ccp_thermal_shadow_candidate.facility_budgets (
     budget_revision text NOT NULL CHECK (budget_revision ~ '^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$'),
     budget_sha256 text NOT NULL CHECK (budget_sha256 ~ '^sha256:[a-f0-9]{64}$'),
     expires_at timestamptz NOT NULL CHECK (pg_catalog.isfinite(expires_at)),
-    UNIQUE (facility_id, topology_revision, budget_revision, budget_sha256)
+    -- Joint facilities must be provisioned as such at creation. No mode
+    -- switch or pin rotation; thermal-only writers must reject this mode.
+    joint_topology_sha256 text,
+    power_budget_revision text,
+    power_budget_sha256 text,
+    power_expires_at timestamptz,
+    CHECK (
+        (joint_topology_sha256 IS NULL AND power_budget_revision IS NULL AND power_budget_sha256 IS NULL AND power_expires_at IS NULL)
+        OR (joint_topology_sha256 IS NOT NULL AND joint_topology_sha256 ~ '^sha256:[a-f0-9]{64}$'
+            AND power_budget_revision IS NOT NULL AND power_budget_revision ~ '^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$'
+            AND power_budget_sha256 IS NOT NULL AND power_budget_sha256 ~ '^sha256:[a-f0-9]{64}$'
+            AND power_expires_at IS NOT NULL AND pg_catalog.isfinite(power_expires_at))
+    ),
+    UNIQUE (facility_id, topology_revision, budget_revision, budget_sha256),
+    UNIQUE (facility_id, joint_topology_sha256, power_budget_revision, power_budget_sha256)
 );
 
 CREATE TABLE ccp_thermal_shadow_candidate.reservations (
@@ -68,6 +82,90 @@ CREATE TABLE ccp_thermal_shadow_candidate.charges (
 );
 CREATE INDEX thermal_shadow_charges_facility_scope
     ON ccp_thermal_shadow_candidate.charges(facility_id, scope_kind, domain_id, source_id, cdu_id);
+-- Joint evidence extends the one existing Allocation hold: not a second
+-- reservation namespace. All writes share the same facility row mutex.
+CREATE TABLE ccp_thermal_shadow_candidate.joint_evidence (
+    allocation_id text PRIMARY KEY,
+    facility_id text NOT NULL,
+    topology_sha256 text NOT NULL,
+    power_budget_revision text NOT NULL,
+    power_budget_sha256 text NOT NULL,
+    power_demand_sha256 text NOT NULL,
+    power_budget_payload bytea NOT NULL CHECK (octet_length(power_budget_payload) > 0),
+    power_budget_signature bytea NOT NULL CHECK (octet_length(power_budget_signature) = 64),
+    power_demand_payload bytea NOT NULL CHECK (octet_length(power_demand_payload) > 0),
+    power_demand_signature bytea NOT NULL CHECK (octet_length(power_demand_signature) = 64),
+    power_host_charges jsonb NOT NULL CHECK (CASE WHEN pg_catalog.jsonb_typeof(power_host_charges)='array'
+        THEN pg_catalog.jsonb_array_length(power_host_charges) > 0 ELSE FALSE END),
+    CHECK (power_budget_sha256 = 'sha256:' || pg_catalog.encode(pg_catalog.sha256(power_budget_payload),'hex')),
+    CHECK (power_demand_sha256 = 'sha256:' || pg_catalog.encode(pg_catalog.sha256(power_demand_payload),'hex')),
+    UNIQUE (allocation_id, facility_id),
+    FOREIGN KEY (allocation_id, facility_id)
+        REFERENCES ccp_thermal_shadow_candidate.reservations(allocation_id, facility_id),
+    FOREIGN KEY (facility_id, topology_sha256, power_budget_revision, power_budget_sha256)
+        REFERENCES ccp_thermal_shadow_candidate.facility_budgets(facility_id, joint_topology_sha256, power_budget_revision, power_budget_sha256)
+);
+CREATE TABLE ccp_thermal_shadow_candidate.power_charges (
+    allocation_id text NOT NULL,
+    facility_id text NOT NULL,
+    scope_kind text NOT NULL,
+    scope_id text NOT NULL,
+    watts bigint NOT NULL CHECK (watts > 0),
+    PRIMARY KEY (allocation_id, scope_kind, scope_id),
+    FOREIGN KEY (allocation_id, facility_id)
+        REFERENCES ccp_thermal_shadow_candidate.joint_evidence(allocation_id, facility_id),
+    CHECK ((scope_kind='facility' AND scope_id='')
+        OR (scope_kind IN ('rack','power-domain') AND scope_id ~ '^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$'))
+);
+CREATE INDEX thermal_shadow_power_charges_facility_scope
+    ON ccp_thermal_shadow_candidate.power_charges(facility_id, scope_kind, scope_id);
+-- Defer the pair check until commit so both dimensions can be written in
+-- either transaction order after the base reservation insert. Even an older
+-- thermal-only writer cannot commit a hold against a joint-mode pin.
+CREATE FUNCTION ccp_thermal_shadow_candidate.require_joint_evidence()
+RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $guard$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM ccp_thermal_shadow_candidate.facility_budgets b
+        WHERE b.facility_id=NEW.facility_id AND b.joint_topology_sha256 IS NOT NULL
+    ) THEN
+        IF NOT EXISTS (
+            SELECT 1 FROM ccp_thermal_shadow_candidate.joint_evidence j
+            WHERE j.allocation_id=NEW.allocation_id AND j.facility_id=NEW.facility_id
+        ) THEN
+            RAISE EXCEPTION 'joint shadow hold requires electrical evidence' USING ERRCODE='23514';
+        END IF;
+        -- The normalized electrical rows must account for the full
+        -- persisted host manifest. Signature and topology trust still
+        -- originate from the independently verified receipt, not SQL.
+        IF EXISTS (
+            WITH expected AS (
+                SELECT item->'Scope'->>'Kind' AS scope_kind, item->'Scope'->>'ID' AS scope_id,
+                    sum((item->>'Watts')::bigint) AS watts
+                FROM ccp_thermal_shadow_candidate.joint_evidence j
+                CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(j.power_host_charges) AS e(item)
+                WHERE j.allocation_id=NEW.allocation_id AND j.facility_id=NEW.facility_id
+                GROUP BY 1,2
+            ), actual AS (
+                SELECT scope_kind,scope_id,watts
+                FROM ccp_thermal_shadow_candidate.power_charges
+                WHERE allocation_id=NEW.allocation_id AND facility_id=NEW.facility_id
+            )
+            SELECT 1 FROM expected e FULL JOIN actual a USING (scope_kind,scope_id)
+            WHERE e.scope_kind IS NULL OR a.scope_kind IS NULL OR e.watts IS DISTINCT FROM a.watts
+        ) THEN
+            RAISE EXCEPTION 'joint shadow hold electrical charge manifest mismatch' USING ERRCODE='23514';
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$guard$;
+REVOKE ALL ON FUNCTION ccp_thermal_shadow_candidate.require_joint_evidence() FROM PUBLIC;
+CREATE CONSTRAINT TRIGGER thermal_joint_requires_evidence
+    AFTER INSERT ON ccp_thermal_shadow_candidate.reservations
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION ccp_thermal_shadow_candidate.require_joint_evidence();
+ALTER TABLE ccp_thermal_shadow_candidate.reservations ENABLE ALWAYS TRIGGER thermal_joint_requires_evidence;
+
 REVOKE ALL ON ALL TABLES IN SCHEMA ccp_thermal_shadow_candidate FROM PUBLIC;
 
 -- Phase 4B3A: a journal of successful per-device release preflights. This
@@ -109,7 +207,7 @@ REVOKE ALL ON FUNCTION ccp_thermal_shadow_candidate.reject_history_mutation() FR
 DO $guards$
 DECLARE relation_name text;
 BEGIN
-    FOREACH relation_name IN ARRAY ARRAY['reservations','charges','release_preflights'] LOOP
+    FOREACH relation_name IN ARRAY ARRAY['facility_budgets','reservations','charges','joint_evidence','power_charges','release_preflights'] LOOP
         EXECUTE pg_catalog.format(
             'CREATE TRIGGER thermal_history_no_rewrite BEFORE UPDATE OR DELETE ON ccp_thermal_shadow_candidate.%I FOR EACH ROW EXECUTE FUNCTION ccp_thermal_shadow_candidate.reject_history_mutation()', relation_name);
         EXECUTE pg_catalog.format(
