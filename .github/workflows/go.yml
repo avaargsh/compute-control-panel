@@ -186,6 +186,7 @@ jobs:
           grep -F 'facility_ledger_projection=PASS durable_create=bound pre_dispatch_commit=true live_unknown_retained=true stale_denied=true busy_operation=nowait reconnect=verified production=false' "$log"
           grep -F 'facility_release_candidate=PASS postgres=real terminal_outbox=verified rollback=verified exact_replay=verified fresh_reuse=verified production=false' "$log"
           grep -F 'facility_release_lineage=PASS deterministic_id=true durable_delete=true exact_receipt=true forged_denied=true historical_revocation=non_actuating production=false' "$log"
+          grep -F 'facility_qualification_candidate=PASS postgres=real non_real_denied=true receipt_pinned=true concurrent_revocation=denied held_retained=true production=false' "$log"
           grep -Eq '^--- PASS: TestFacilityCapacityReservationCandidatePostgres ' "$log"
           if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
       - name: Require Go pool grant reader PostgreSQL contract (no skip)

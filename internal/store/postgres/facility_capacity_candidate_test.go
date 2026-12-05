@@ -54,8 +54,10 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 		t.Helper()
 		exec(`INSERT INTO public.compute_facility_capacity_domains
 			(domain_id,kind,revision,rated_watts,qualified_watts,operational_watts,safety_margin_watts,
-			 unmanaged_watts,actual_managed_watts,evidence_digest,valid_until)
-			VALUES($1,$2,1,$3,$3,$3,0,0,0,'sha256:' || repeat('a',64),clock_timestamp()+interval '10 minutes')`, id, kind, limit)
+			 unmanaged_watts,actual_managed_watts,evidence_digest,valid_until,
+			 qualification_state,qualification_evidence_type,qualification_revision,qualification_evidence_digest,qualification_valid_until)
+			VALUES($1,$2,1,$3,$3,$3,0,0,0,'sha256:' || repeat('a',64),clock_timestamp()+interval '10 minutes',
+			 'QUALIFIED','REAL',1,'sha256:' || repeat('b',64),clock_timestamp()+interval '10 minutes')`, id, kind, limit)
 		return facilityDemand{Domain: facility.Domain{ID: id, Kind: kind}, Revision: 1, Watts: 10_000}
 	}
 	newRequest := func(demands ...facilityDemand) facilityReserveRequest {
@@ -299,6 +301,114 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 	assertCommitDenied(commit, errFacilityCapacity)
 	exec("UPDATE public.compute_facility_capacity_domains SET operational_watts=25000 WHERE domain_id=$1", cc.Domain.ID)
 	assertState(commit, "RESERVED", 2)
+
+	// Qualification and telemetry are independent. Fixtures labeled REAL
+	// exercise the policy; no fixture constitutes actual facility evidence.
+	qp := seed("qual-power", facility.Power, 20_000)
+	qc := seed("qual-cooling", facility.Cooling, 20_000)
+	q := newRequest(qp, qc)
+	// A cooling domain with a large nominal limit but no qualification
+	// cannot be bypassed by a valid power domain.
+	exec(`UPDATE public.compute_facility_capacity_domains SET qualification_state='UNQUALIFIED',
+		qualification_evidence_type=NULL,qualification_revision=NULL,qualification_evidence_digest=NULL,qualification_valid_until=NULL
+		WHERE domain_id=$1`, qc.Domain.ID)
+	assertDenied(q, errFacilityFence)
+	assertCount(q.AllocationID, 0)
+	exec(`UPDATE public.compute_facility_capacity_domains SET qualification_state='QUALIFIED',
+		qualification_evidence_type='SIMULATED',qualification_revision=1,qualification_evidence_digest='sha256:' || repeat('b',64),
+		qualification_valid_until=clock_timestamp()+interval '10 minutes' WHERE domain_id=$1`, qc.Domain.ID)
+	assertDenied(q, errFacilityFence)
+	exec("UPDATE public.compute_facility_capacity_domains SET qualification_evidence_type='LAB' WHERE domain_id=$1", qc.Domain.ID)
+	assertDenied(q, errFacilityFence)
+	exec("UPDATE public.compute_facility_capacity_domains SET qualification_evidence_type='REAL',qualification_valid_until=clock_timestamp()-interval '1 second' WHERE domain_id=$1", qc.Domain.ID)
+	assertDenied(q, errFacilityFence)
+	assertCount(q.AllocationID, 0)
+	exec("UPDATE public.compute_facility_capacity_domains SET qualification_valid_until=clock_timestamp()+interval '10 minutes' WHERE domain_id=$1", qc.Domain.ID)
+	if created, err := repo.reserveFacilityCandidate(ctx, q); !created || err != nil {
+		t.Fatalf("qualified reserve: %t %v", created, err)
+	}
+	var qualifiedUntil time.Time
+	if err := db.QueryRowContext(ctx, "SELECT qualification_valid_until FROM public.compute_facility_capacity_domains WHERE domain_id=$1", qc.Domain.ID).Scan(&qualifiedUntil); err != nil {
+		t.Fatal(err)
+	}
+	exec("UPDATE public.compute_facility_capacity_domains SET qualification_evidence_type='SIMULATED' WHERE domain_id=$1", qc.Domain.ID)
+	assertCommitDenied(q, errFacilityFence)
+	exec("UPDATE public.compute_facility_capacity_domains SET qualification_evidence_type='REAL',qualification_revision=2 WHERE domain_id=$1", qc.Domain.ID)
+	assertCommitDenied(q, errFacilityFence)
+	exec("UPDATE public.compute_facility_capacity_domains SET qualification_revision=1,qualification_evidence_digest='sha256:' || repeat('c',64) WHERE domain_id=$1", qc.Domain.ID)
+	assertCommitDenied(q, errFacilityFence)
+	exec(`UPDATE public.compute_facility_capacity_domains SET qualification_evidence_digest='sha256:' || repeat('b',64),
+		qualification_valid_until=clock_timestamp()+interval '20 minutes' WHERE domain_id=$1`, qc.Domain.ID)
+	assertCommitDenied(q, errFacilityFence)
+	exec(`UPDATE public.compute_facility_capacity_domains SET qualification_valid_until=$2,
+		qualified_watts=19000,operational_watts=19000 WHERE domain_id=$1`, qc.Domain.ID, qualifiedUntil)
+	assertCommitDenied(q, errFacilityFence)
+	exec("UPDATE public.compute_facility_capacity_domains SET qualified_watts=20000,operational_watts=20000 WHERE domain_id=$1", qc.Domain.ID)
+	// Revocation serialized before commit must win; the transaction re-reads
+	// the locked current row, not the old receipt. Preserve the held charge.
+	revoker, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer revoker.Rollback()
+	if _, err := revoker.ExecContext(ctx, "UPDATE public.compute_facility_capacity_domains SET qualification_state='REVOKED' WHERE domain_id=$1", qc.Domain.ID); err != nil {
+		t.Fatal(err)
+	}
+	revokedCommit := make(chan result, 1)
+	go func() {
+		changed, err := reconnected.commitFacilityCandidate(ctx, q)
+		revokedCommit <- result{q, changed, err}
+	}()
+	for {
+		var waiting int
+		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM pg_catalog.pg_stat_activity
+			WHERE datname=current_database() AND pid<>pg_backend_pid() AND wait_event_type='Lock'
+			AND query LIKE '%FROM public.compute_facility_capacity_domains%'`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting == 1 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("commit did not contend with revocation")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if err := revoker.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-revokedCommit; got.created || !errors.Is(got.err, errFacilityFence) {
+		t.Fatalf("revocation did not fence commit: %t %v", got.created, got.err)
+	}
+	assertState(q, "RESERVED", 2)
+	assertDenied(newRequest(qp, qc), errFacilityFence)
+	var receiptCount int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM public.compute_facility_capacity_reservations
+		WHERE allocation_id=$1 AND qualification_evidence_type='REAL' AND qualification_revision=1
+		AND qualification_evidence_digest='sha256:' || repeat('b',64) AND qualification_watts=20000`, q.AllocationID).Scan(&receiptCount); err != nil || receiptCount != 2 {
+		t.Fatalf("qualification receipt was lost: %d %v", receiptCount, err)
+	}
+	// Requalification must not erase the old hold. A different exact claim
+	// consumes only remaining headroom and can be committed.
+	exec("UPDATE public.compute_facility_capacity_domains SET qualification_state='QUALIFIED',qualification_revision=2 WHERE domain_id=$1", qc.Domain.ID)
+	assertCommitDenied(q, errFacilityFence)
+	q2 := newRequest(qp, qc)
+	if created, err := repo.reserveFacilityCandidate(ctx, q2); !created || err != nil {
+		t.Fatalf("new qualification reserve: %t %v", created, err)
+	}
+	if changed, err := repo.commitFacilityCandidate(ctx, q2); !changed || err != nil {
+		t.Fatalf("new qualification commit: %t %v", changed, err)
+	}
+	assertDenied(newRequest(qp, qc), errFacilityCapacity)
+	// Receipt history replays remain non-actuating; no release on revocation.
+	exec("UPDATE public.compute_facility_capacity_domains SET qualification_state='REVOKED' WHERE domain_id=$1", qc.Domain.ID)
+	if changed, err := reconnected.commitFacilityCandidate(ctx, q2); changed || err != nil {
+		t.Fatalf("historical replay after revocation: %t %v", changed, err)
+	}
+	assertState(q, "RESERVED", 2)
+	assertState(q2, "COMMITTED", 2)
+	t.Log("facility_qualification_candidate=PASS postgres=real non_real_denied=true receipt_pinned=true concurrent_revocation=denied held_retained=true production=false")
 
 	// A constraint failure during the UPDATE must roll back all state changes.
 	exec(`ALTER TABLE public.compute_facility_capacity_reservations ADD CONSTRAINT fixture_commit_failure
@@ -718,7 +828,7 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 
 	// Evidence expiry does not waive the terminal fence, nor does it prevent
 	// consuming a durable terminal result. New admission still fails closed.
-	exec("UPDATE public.compute_facility_capacity_domains SET revision=2,valid_until=clock_timestamp()-interval '1 second' WHERE domain_id=$1", rp.Domain.ID)
+	exec("UPDATE public.compute_facility_capacity_domains SET revision=2,valid_until=clock_timestamp()-interval '1 second',qualification_state='REVOKED' WHERE domain_id=$1", rp.Domain.ID)
 	exec(`ALTER TABLE public.compute_facility_capacity_reservations ADD CONSTRAINT fixture_release_failure
 		CHECK (domain_id<>'i-release-cooling' OR state<>'RELEASED')`)
 	pgErr = nil
@@ -750,7 +860,8 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 	var releasedCount int
 	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM public.compute_facility_capacity_reservations
 		WHERE allocation_id=$1 AND state='RELEASED' AND release_event_id=$2 AND release_evidence_digest='sha256:' || repeat('d',64)
-		AND released_at>=committed_at AND evidence_digest='sha256:' || repeat('a',64)`, release.AllocationID, eventID).Scan(&releasedCount); err != nil || releasedCount != 2 {
+		AND released_at>=committed_at AND evidence_digest='sha256:' || repeat('a',64)
+		AND qualification_evidence_type='REAL' AND qualification_revision=1 AND qualification_evidence_digest='sha256:' || repeat('b',64)`, release.AllocationID, eventID).Scan(&releasedCount); err != nil || releasedCount != 2 {
 		t.Fatalf("release receipts %d: %v", releasedCount, err)
 	}
 	if changed, err := repo.releaseFacilityCandidate(ctx, release, eventID); changed || err != nil {
@@ -766,6 +877,8 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 	assertDenied(competitor, errFacilityFence)
 	exec("UPDATE public.compute_facility_capacity_domains SET revision=3,valid_until=clock_timestamp()+interval '1 minute' WHERE domain_id=$1", rp.Domain.ID)
 	competitor.Demands[0].Revision = 3
+	assertDenied(competitor, errFacilityFence)
+	exec("UPDATE public.compute_facility_capacity_domains SET qualification_state='QUALIFIED',qualification_revision=2 WHERE domain_id=$1", rp.Domain.ID)
 	// An unexpected physical load still blocks reuse even after the
 	// accounting release. Only a new proven budget can authorize a claim.
 	exec("UPDATE public.compute_facility_capacity_domains SET actual_managed_watts=1 WHERE domain_id=$1", rp.Domain.ID)

@@ -13,7 +13,17 @@ CREATE TABLE public.compute_facility_capacity_domains (
     actual_managed_watts BIGINT CHECK (actual_managed_watts >= 0),
     evidence_digest TEXT NOT NULL CHECK (evidence_digest ~ '^sha256:[a-f0-9]{64}$'),
     valid_until TIMESTAMPTZ NOT NULL CHECK (isfinite(valid_until)),
-    PRIMARY KEY (domain_id, kind)
+    -- Independent site qualification; telemetry cannot substitute for a
+    -- qualification receipt. Only administrative fixture inputs exist here.
+    qualification_state TEXT NOT NULL DEFAULT 'UNQUALIFIED'
+        CHECK (qualification_state IN ('UNQUALIFIED','QUALIFIED','REVOKED')),
+    qualification_evidence_type TEXT CHECK (qualification_evidence_type IN ('REAL','LAB','SIMULATED')),
+    qualification_revision BIGINT CHECK (qualification_revision > 0),
+    qualification_evidence_digest TEXT CHECK (qualification_evidence_digest ~ '^sha256:[a-f0-9]{64}$'),
+    qualification_valid_until TIMESTAMPTZ CHECK (isfinite(qualification_valid_until)),
+    PRIMARY KEY (domain_id, kind),
+    CHECK (num_nonnulls(qualification_evidence_type,qualification_revision,qualification_evidence_digest,qualification_valid_until) IN (0,4)),
+    CHECK (qualification_state<>'QUALIFIED' OR qualification_revision IS NOT NULL)
 );
 
 -- Each entry preserves one immutable budget receipt on an existing Allocation.
@@ -33,6 +43,11 @@ CREATE TABLE public.compute_facility_capacity_reservations (
     watts BIGINT NOT NULL CHECK (watts > 0),
     evidence_digest TEXT NOT NULL CHECK (evidence_digest ~ '^sha256:[a-f0-9]{64}$'),
     evidence_valid_until TIMESTAMPTZ NOT NULL CHECK (isfinite(evidence_valid_until)),
+    qualification_evidence_type TEXT NOT NULL CHECK (qualification_evidence_type='REAL'),
+    qualification_revision BIGINT NOT NULL CHECK (qualification_revision > 0),
+    qualification_evidence_digest TEXT NOT NULL CHECK (qualification_evidence_digest ~ '^sha256:[a-f0-9]{64}$'),
+    qualification_valid_until TIMESTAMPTZ NOT NULL CHECK (isfinite(qualification_valid_until)),
+    qualification_watts BIGINT NOT NULL CHECK (qualification_watts >= watts),
     reserved_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     state TEXT NOT NULL DEFAULT 'RESERVED' CHECK (state IN ('RESERVED','COMMITTED','RELEASED')),
     committed_at TIMESTAMPTZ,
@@ -46,9 +61,10 @@ CREATE TABLE public.compute_facility_capacity_reservations (
         REFERENCES public.compute_operations (compute_operation_id, workload_id, tenant_id, provider_id, desired_generation),
     FOREIGN KEY (domain_id, kind)
         REFERENCES public.compute_facility_capacity_domains (domain_id, kind),
-    CHECK (reserved_at < evidence_valid_until),
+    CHECK (reserved_at < evidence_valid_until AND reserved_at < qualification_valid_until),
     CHECK (committed_at IS NULL OR (isfinite(committed_at)
-           AND reserved_at <= committed_at AND committed_at < evidence_valid_until)),
+           AND reserved_at <= committed_at AND committed_at < evidence_valid_until
+           AND committed_at < qualification_valid_until)),
     CHECK ((state='RESERVED' AND committed_at IS NULL) OR
            (state='COMMITTED' AND committed_at IS NOT NULL) OR state='RELEASED'),
     CHECK ((state<>'RELEASED' AND released_at IS NULL AND release_event_id IS NULL

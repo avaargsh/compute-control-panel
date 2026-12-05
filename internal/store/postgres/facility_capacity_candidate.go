@@ -61,23 +61,53 @@ func canonicalFacilityDemands(p facilityReserveRequest) ([]facilityDemand, error
 	return demands, nil
 }
 
-type facilityLockedDomain struct {
-	snapshot   facility.BudgetSnapshot
+// Qualification is an independent, administrator-supplied candidate receipt.
+// Labels are not proof of actual facility readiness. The unmounted ledger
+// accepts only a qualified site receipt labeled REAL, never caller opt-ins
+// for LAB or SIMULATED claims. Qualification issuance is outside this path.
+type facilityQualificationReceipt struct {
+	revision   int64
 	digest     string
 	validUntil time.Time
+	watts      int64
+}
+
+func (q facilityQualificationReceipt) same(other facilityQualificationReceipt) bool {
+	return q.revision == other.revision && q.digest == other.digest &&
+		q.watts == other.watts && q.validUntil.Equal(other.validUntil)
+}
+
+type facilityLockedDomain struct {
+	snapshot                  facility.BudgetSnapshot
+	digest                    string
+	validUntil                time.Time
+	qualificationState        string
+	qualificationEvidenceType string
+	qualification             facilityQualificationReceipt
 }
 
 func lockFacilityDomain(ctx context.Context, tx *sql.Tx, d facilityDemand) (facilityLockedDomain, error) {
 	var l facilityLockedDomain
-	var unmanaged, actual sql.NullInt64
+	var unmanaged, actual, qualificationRevision sql.NullInt64
+	var qualificationType, qualificationDigest sql.NullString
+	var qualificationUntil sql.NullTime
 	l.snapshot.Domain = d.Domain
 	err := tx.QueryRowContext(ctx, `SELECT revision,rated_watts,qualified_watts,operational_watts,
-		safety_margin_watts,unmanaged_watts,actual_managed_watts,evidence_digest,valid_until
+		safety_margin_watts,unmanaged_watts,actual_managed_watts,evidence_digest,valid_until,
+		qualification_state,qualification_evidence_type,qualification_revision,qualification_evidence_digest,qualification_valid_until
 		FROM public.compute_facility_capacity_domains WHERE domain_id=$1 AND kind=$2 FOR UPDATE`,
 		d.Domain.ID, d.Domain.Kind).Scan(&l.snapshot.Revision, &l.snapshot.RatedWatts, &l.snapshot.QualifiedWatts,
-		&l.snapshot.OperationalWatts, &l.snapshot.SafetyMarginWatts, &unmanaged, &actual, &l.digest, &l.validUntil)
+		&l.snapshot.OperationalWatts, &l.snapshot.SafetyMarginWatts, &unmanaged, &actual, &l.digest, &l.validUntil,
+		&l.qualificationState, &qualificationType, &qualificationRevision, &qualificationDigest, &qualificationUntil)
 	if err != nil {
 		return facilityLockedDomain{}, err
+	}
+	// The same lock is used for release, which must not be blocked by
+	// missing, expired or revoked qualification. Only new holds check it.
+	l.qualificationEvidenceType = qualificationType.String
+	l.qualification = facilityQualificationReceipt{
+		revision: qualificationRevision.Int64, digest: qualificationDigest.String,
+		validUntil: qualificationUntil.Time, watts: l.snapshot.QualifiedWatts,
 	}
 	if unmanaged.Valid {
 		l.snapshot.UnmanagedWatts = &unmanaged.Int64
@@ -142,12 +172,14 @@ func lockFacilityAcceptedCreate(ctx context.Context, tx *sql.Tx, p facilityReser
 }
 
 type facilityReceipt struct {
-	digest     string
-	validUntil time.Time
+	digest        string
+	validUntil    time.Time
+	qualification facilityQualificationReceipt
 }
 
 func readFacilityReceipts(ctx context.Context, tx *sql.Tx, p facilityReserveRequest) ([]facilityDemand, map[facility.Domain]facilityReceipt, string, string, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT domain_id,kind,domain_revision,watts,state,evidence_digest,evidence_valid_until,create_operation_id
+	rows, err := tx.QueryContext(ctx, `SELECT domain_id,kind,domain_revision,watts,state,evidence_digest,evidence_valid_until,create_operation_id,
+		qualification_revision,qualification_evidence_digest,qualification_valid_until,qualification_watts
 		FROM public.compute_facility_capacity_reservations WHERE allocation_id=$1 AND tenant_id=$2`, p.AllocationID, p.TenantID)
 	if err != nil {
 		return nil, nil, "", "", err
@@ -159,7 +191,8 @@ func readFacilityReceipts(ctx context.Context, tx *sql.Tx, p facilityReserveRequ
 		var d facilityDemand
 		var state, createID string
 		var proof facilityReceipt
-		if err := rows.Scan(&d.Domain.ID, &d.Domain.Kind, &d.Revision, &d.Watts, &state, &proof.digest, &proof.validUntil, &createID); err != nil {
+		if err := rows.Scan(&d.Domain.ID, &d.Domain.Kind, &d.Revision, &d.Watts, &state, &proof.digest, &proof.validUntil, &createID,
+			&proof.qualification.revision, &proof.qualification.digest, &proof.qualification.validUntil, &proof.qualification.watts); err != nil {
 			rows.Close()
 			return nil, nil, "", "", err
 		}
@@ -255,12 +288,15 @@ func (r *Repository) reserveOrCommitFacilityCandidate(ctx context.Context, p fac
 		if err != nil {
 			return false, err
 		}
-		if l.snapshot.Revision != d.Revision {
+		if l.snapshot.Revision != d.Revision || l.qualificationState != "QUALIFIED" ||
+			l.qualificationEvidenceType != "REAL" || l.qualification.revision <= 0 ||
+			!validSHA256Digest(l.qualification.digest) || l.qualification.validUntil.IsZero() {
 			return false, errFacilityFence
 		}
 		if commit {
 			proof := receipts[d.Domain]
-			if l.digest != proof.digest || !l.validUntil.Equal(proof.validUntil) {
+			if l.digest != proof.digest || !l.validUntil.Equal(proof.validUntil) ||
+				!l.qualification.same(proof.qualification) {
 				return false, errFacilityFence
 			}
 		}
@@ -285,7 +321,7 @@ func (r *Repository) reserveOrCommitFacilityCandidate(ctx context.Context, p fac
 		return false, err
 	}
 	for _, l := range locked {
-		if !now.Before(l.validUntil) {
+		if !now.Before(l.validUntil) || !now.Before(l.qualification.validUntil) {
 			return false, errFacilityFence
 		}
 	}
@@ -311,10 +347,12 @@ func (r *Repository) reserveOrCommitFacilityCandidate(ctx context.Context, p fac
 	for i, d := range demands {
 		l := locked[i]
 		if _, err := tx.ExecContext(ctx, `INSERT INTO public.compute_facility_capacity_reservations
-			(allocation_id,workload_id,tenant_id,provider_id,desired_generation,create_operation_id,domain_id,kind,domain_revision,watts,evidence_digest,evidence_valid_until,reserved_at)
-			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,clock_timestamp())`,
+			(allocation_id,workload_id,tenant_id,provider_id,desired_generation,create_operation_id,domain_id,kind,domain_revision,watts,evidence_digest,evidence_valid_until,
+			qualification_evidence_type,qualification_revision,qualification_evidence_digest,qualification_valid_until,qualification_watts,reserved_at)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'REAL',$13,$14,$15,$16,clock_timestamp())`,
 			p.AllocationID, p.WorkloadID, p.TenantID, p.ProviderID, p.Generation, create.ID, d.Domain.ID, d.Domain.Kind,
-			d.Revision, d.Watts, l.digest, l.validUntil); err != nil {
+			d.Revision, d.Watts, l.digest, l.validUntil,
+			l.qualification.revision, l.qualification.digest, l.qualification.validUntil, l.qualification.watts); err != nil {
 			return false, err
 		}
 	}
