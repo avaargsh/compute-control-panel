@@ -17,6 +17,7 @@ api_host="${CCP_RELIST_API_HOST:?}"
 api_port="${CCP_RELIST_API_PORT:?}"
 binding_role_dsn="postgres://ccp_kueue_job_binding:kueue-binding-ci-only@127.0.0.1:${pg_port}/postgres?sslmode=disable"
 journal_dsn="postgres://postgres:compute-ci@127.0.0.1:${pg_port}/postgres?sslmode=disable"
+worker_dsn="postgres://ccp_delete_worker_smoke:delete-worker-ci-only@127.0.0.1:${pg_port}/postgres?sslmode=disable"
 [[ "$binding_role_dsn" != "$journal_dsn" ]] || { echo "relist journal login must not be the binding login" >&2; exit 1; }
 smoke="$dir/kueue-provider-smoke"
 [[ -x "$smoke" ]] || { echo "missing kueue-provider-smoke" >&2; exit 1; }
@@ -24,6 +25,11 @@ smoke="$dir/kueue-provider-smoke"
 run_relist() {
   local outfile="$1"
   shift
+  local acceptance_dsn="$journal_dsn" delete_dsn=""
+  if [[ "${2:-}" == delete || "${2:-}" == recover-delete ]]; then
+    acceptance_dsn=""
+    delete_dsn="$worker_dsn"
+  fi
   set +e
   CCP_DISPOSABLE_KIND_SMOKE=1 \
     POD_NAMESPACE="$ns" \
@@ -32,7 +38,8 @@ run_relist() {
     CCP_KUEUE_SA_CA="$dir/kube-ca.crt" \
     CCP_KUEUE_SA_TOKEN="$dir/sa.token" \
     CCP_KUEUE_BINDING_DSN="$binding_role_dsn" \
-    CCP_KUEUE_JOURNAL_DSN="$journal_dsn" \
+    CCP_KUEUE_JOURNAL_DSN="$acceptance_dsn" \
+    CCP_KUEUE_DELETE_WORKER_DSN="$delete_dsn" \
     CCP_KUEUE_RELIST_PRIOR="${CCP_KUEUE_RELIST_PRIOR:-}" \
     CCP_KUEUE_RELIST_RESTART="${CCP_KUEUE_RELIST_RESTART:-}" \
     "$smoke" "$@" >"$outfile" 2>"$outfile.err"
@@ -44,6 +51,11 @@ run_relist() {
 sigkill_relist() {
   local outfile="$1"
   shift
+  local acceptance_dsn="$journal_dsn" delete_dsn=""
+  if [[ "${2:-}" == delete || "${2:-}" == recover-delete ]]; then
+    acceptance_dsn=""
+    delete_dsn="$worker_dsn"
+  fi
   CCP_DISPOSABLE_KIND_SMOKE=1 \
     POD_NAMESPACE="$ns" \
     KUBERNETES_SERVICE_HOST="$api_host" \
@@ -51,7 +63,8 @@ sigkill_relist() {
     CCP_KUEUE_SA_CA="$dir/kube-ca.crt" \
     CCP_KUEUE_SA_TOKEN="$dir/sa.token" \
     CCP_KUEUE_BINDING_DSN="$binding_role_dsn" \
-    CCP_KUEUE_JOURNAL_DSN="$journal_dsn" \
+    CCP_KUEUE_JOURNAL_DSN="$acceptance_dsn" \
+    CCP_KUEUE_DELETE_WORKER_DSN="$delete_dsn" \
     "$smoke" "$@" >"$outfile" 2>"$outfile.err" &
   local pid=$!
   local ready=false
@@ -87,6 +100,36 @@ workload_for_job() {
     | if length == 1 then .[0] else empty end'
 }
 
+# The disposable harness (not the Worker credential) observes the same
+# ClusterQueue on both sides of DELETE. Require a stable queue resourceVersion
+# around each workload list; never compare resourceVersions numerically.
+relist_quota_snapshot() {
+  local phase="$1" q w q2
+  q="$(kubectl --request-timeout=10s get clusterqueue ccp-smoke -o json)" || return 1
+  # kubectl get -o json may rebuild a generic List and lose the API list RV.
+  # The native unpaginated endpoint preserves authoritative ListMeta.
+  w="$(kubectl --request-timeout=10s get --raw /apis/kueue.x-k8s.io/v1beta1/workloads)" || return 1
+  q2="$(kubectl --request-timeout=10s get clusterqueue ccp-smoke -o json)" || return 1
+  if ! jq -nce --argjson q "$q" --argjson w "$w" --argjson q2 "$q2" \
+    --arg uid "$workload_uid" --arg job "$job_uid" --arg ns "$ns" --arg phase "$phase" \
+    -f scripts/kueue_relist_quota_snapshot.jq; then
+    jq -nc --argjson q "$q" --argjson q2 "$q2" --argjson w "$w" --arg uid "$workload_uid" --arg phase "$phase" \
+      '{phase:$phase,kind:$w.kind,apiVersion:$w.apiVersion,listRV:$w.metadata.resourceVersion,continued:(($w.metadata.continue // "") != ""),queueRV:$q.metadata.resourceVersion,queueRVAfter:$q2.metadata.resourceVersion,admitted:$q.status.admittedWorkloads,reserving:$q.status.reservingWorkloads,target:[$w.items[]? | select(.metadata.uid == $uid) | {uid:.metadata.uid,conditions:.status.conditions,admission:.status.admission}]}' >&2
+    return 1
+  fi
+}
+relist_quota_converged() {
+  jq -se '
+    .[0] as $b | .[1] as $a |
+    $b.phase == "before" and $a.phase == "after" and
+    $a.queue_uid == $b.queue_uid and $a.queue_rv != $b.queue_rv and
+    $a.job_uid == $b.job_uid and $a.workload_uid == $b.workload_uid and
+    $a.other_reservations == $b.other_reservations and
+    $a.admitted_workloads == ($b.admitted_workloads - 1) and
+    $a.reserving_workloads == ($b.reserving_workloads - 1)' \
+    "$dir/relist-quota-before.json" "$dir/relist-quota-after.json" >/dev/null
+}
+
 echo "relist: record a queued Job observation, then stop CCP"
 if ! run_relist "$dir/relist-record.json" relist record; then
   cat "$dir/relist-record.json.err" >&2 || true
@@ -95,6 +138,7 @@ fi
 jq -e '
   .phase == "record" and (.projection == "NOT_READY" or .projection == "UNKNOWN") and
   .result == "RESOURCE_PRESENT" and .status == "UNKNOWN" and .pin_durable == true and
+  .allocation_id == "allocation-kind-relist" and .allocation_phase == "PENDING" and
   (.workload_uid | type == "string" and length > 0) and
   (.workload_resource_version | type == "string" and length > 0) and
   (.job_uid | type == "string" and length > 0) and
@@ -155,6 +199,12 @@ for _ in $(seq 1 90); do
 done
 admitted_for_job || { echo "job was not admitted while CCP was stopped" >&2; exit 1; }
 pod_placed_for_job || { echo "pod was not scheduled while CCP was stopped" >&2; exit 1; }
+# This is the inert CPU pause container, not GPU execution or Allocation READY.
+kubectl -n "$ns" wait --for=condition=Ready pod -l "batch.kubernetes.io/controller-uid=$job_uid" --timeout=120s
+kubectl -n "$ns" get pods -l "batch.kubernetes.io/controller-uid=$job_uid" -o json | jq -e '
+  [.items[] | select(.status.phase == "Running" and
+    (.status.containerStatuses | length) == 1 and
+    all(.status.containerStatuses[]; .state.running != null))] | length == 1' >/dev/null
 kubectl -n "$ns" annotate job "$job_name" ccp.example/relist-watch=dropped --overwrite >/dev/null
 live_job_rv="$(kubectl -n "$ns" get job "$job_name" -o jsonpath='{.metadata.resourceVersion}')"
 [[ -n "$live_job_rv" && "$live_job_rv" != "$recorded_job_rv" ]] || {
@@ -237,6 +287,42 @@ admitted_for_job || { echo "converged job is no longer admitted" >&2; exit 1; }
   exit 1
 }
 
+echo "relist: recover accepted CREATE by Inspect, without promoting Allocation"
+if ! run_relist "$dir/relist-recover-create.json" relist recover-create; then
+  cat "$dir/relist-recover-create.json.err" >&2 || true
+  exit 1
+fi
+jq -e --arg uid "$job_uid" --arg name "$job_name" '
+  .phase == "recover-create" and .status == "SUCCEEDED" and .result == "RESOURCE_PRESENT" and
+  .projection == "NOT_READY" and .pin_durable == true and .job_uid == $uid and .job_name == $name and
+  .operation_id == "ccp-kind-relist-create" and
+  .allocation_id == "allocation-kind-relist" and .allocation_phase == "PENDING" and
+  .allocated == false and .active == false and .ready == false and
+  .costable == false and .released == false and .release_attested == false' \
+  "$dir/relist-recover-create.json" >/dev/null
+# Independent catalog checks: exactly the accepted Workload/Allocation/Operation,
+# initial dispatch events, and one typed reconciliation for the live Job UID.
+[[ "$(docker exec -e PGPASSWORD=compute-ci "$pg_name" psql -U postgres -d postgres -tA -v ON_ERROR_STOP=1 -c \
+  "SELECT w.observed_phase || '|' || a.phase || '|' || o.status || '|' || o.provider_resource_uid
+   FROM public.compute_workloads w
+   JOIN public.compute_allocations a ON a.tenant_id=w.tenant_id AND a.allocation_id=w.latest_allocation_id AND a.workload_id=w.workload_id
+   JOIN public.compute_operations o ON o.tenant_id=a.tenant_id AND o.allocation_id=a.allocation_id AND o.workload_id=w.workload_id AND o.provider_id=a.provider_id
+   WHERE w.tenant_id='tenant-a' AND w.workload_id='workload-relist' AND a.allocation_id='allocation-kind-relist' AND o.compute_operation_id='ccp-kind-relist-create'")" == "ACCEPTED|PENDING|SUCCEEDED|$job_uid" ]] || {
+  echo "accepted CREATE projection or pinned UID differs from durable rows" >&2; exit 1
+}
+[[ "$(docker exec -e PGPASSWORD=compute-ci "$pg_name" psql -U postgres -d postgres -tA -v ON_ERROR_STOP=1 -c \
+  "SELECT count(*) || '|' || coalesce(min(provider_resource_uid),'') FROM public.compute_resource_observations WHERE tenant_id='tenant-a' AND compute_operation_id='ccp-kind-relist-create' AND operation_result='RESOURCE_PRESENT'")" == "1|$job_uid" ]] || {
+  echo "expected exactly one matching provider observation" >&2; exit 1
+}
+[[ "$(docker exec -e PGPASSWORD=compute-ci "$pg_name" psql -U postgres -d postgres -tA -v ON_ERROR_STOP=1 -c \
+  "SELECT count(*) FILTER (WHERE event_type='compute.workload.accepted.v1') || '|' ||
+          count(*) FILTER (WHERE event_type='compute.operation.pending.v1') || '|' ||
+          count(*) FILTER (WHERE event_type='compute.operation.reconciled.v1')
+   FROM public.compute_outbox_events WHERE tenant_id='tenant-a' AND aggregate_id IN ('workload-relist','ccp-kind-relist-create')")" == "1|1|1" ]] || {
+  echo "expected exactly three acceptance/reconciliation events" >&2; exit 1
+}
+echo "workload_kueue_acceptance=PASS postgres=real kind=real accepted_before_apply=true cpu_pod_running=true create=SUCCEEDED allocation=PENDING ready=false physical_gpu=false"
+
 echo "relist: journaled UID-fenced DELETE, then a fresh Inspect"
 kubectl -n "$ns" get job "$job_name" -o json | jq '
   .spec |= (
@@ -254,12 +340,86 @@ kubectl -n "$ns" get job "$job_name" -o json | jq '
     metadata: {name: .metadata.name, namespace: .metadata.namespace, annotations: .metadata.annotations, labels: .metadata.labels},
     spec: .spec
   }' > "$dir/relist-successor-template.json"
+# Independently provision the worker in the disposable PostgreSQL database.
+# Never install the candidate through the default migration runner.
+docker exec -e PGPASSWORD=compute-ci "$pg_name" psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+  -c "CREATE ROLE ccp_delete_worker NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS" \
+  -c "CREATE ROLE ccp_delete_worker_smoke LOGIN PASSWORD 'delete-worker-ci-only' NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS" \
+  -c "GRANT ccp_delete_worker TO ccp_delete_worker_smoke WITH INHERIT TRUE, SET FALSE, ADMIN FALSE" >/dev/null
+docker exec -i -e PGPASSWORD=compute-ci "$pg_name" psql -U postgres -d postgres -v ON_ERROR_STOP=1 --single-transaction -f - \
+  < migrations/candidates/delete_worker_role.sql >/dev/null
+if ! run_relist "$dir/relist-accept-delete.json" relist accept-delete; then
+  cat "$dir/relist-accept-delete.json.err" >&2 || true
+  exit 1
+fi
+jq -e --arg uid "$job_uid" --arg name "$job_name" '
+  .phase == "accept-delete" and .status == "PENDING" and .pin_durable == true and
+  .job_uid == $uid and .job_name == $name and .target_uid == $uid and
+  .operation_id == "ccp-kind-relist-delete" and .acknowledged == false and .released == false' \
+  "$dir/relist-accept-delete.json" >/dev/null
+# The DELETE must already be accepted atomically in the new generation;
+# the old Allocation is only RELEASING and remains in generation 1.
+check_delete_projection() {
+  local status="$1"
+  [[ "$(docker exec -e PGPASSWORD=compute-ci "$pg_name" psql -U postgres -d postgres -tA -v ON_ERROR_STOP=1 -c \
+    "SELECT w.desired_generation || '|' || w.desired_state || '|' || w.observed_phase || '|' ||
+            a.desired_generation || '|' || a.phase || '|' || d.desired_generation || '|' ||
+            d.status || '|' || (d.allocation_id IS NULL)::text || '|' || d.target_resource_uid || '|' ||
+            (SELECT count(*) FROM public.compute_allocations x WHERE x.tenant_id=w.tenant_id AND x.workload_id=w.workload_id)
+     FROM public.compute_workloads w
+     JOIN public.compute_allocations a ON a.tenant_id=w.tenant_id AND a.allocation_id=w.latest_allocation_id AND a.workload_id=w.workload_id
+     JOIN public.compute_operations d ON d.tenant_id=w.tenant_id AND d.workload_id=w.workload_id AND d.provider_id=a.provider_id
+     WHERE w.tenant_id='tenant-a' AND w.workload_id='workload-relist' AND a.allocation_id='allocation-kind-relist'
+       AND d.compute_operation_id='ccp-kind-relist-delete' AND d.operation_kind='DELETE'")" == "2|DELETE_REQUESTED|RELEASING|1|RELEASING|2|$status|true|$job_uid|1" ]]
+}
+check_delete_projection PENDING || { echo "delete was not accepted in a new generation before Apply" >&2; exit 1; }
+[[ "$(docker exec -e PGPASSWORD=compute-ci "$pg_name" psql -U postgres -d postgres -tA -v ON_ERROR_STOP=1 -c \
+  "SELECT count(*) FROM public.compute_outbox_events d
+   JOIN public.compute_outbox_events w ON w.event_id=d.causation_id AND w.tenant_id=d.tenant_id AND w.payload=d.payload
+   WHERE d.tenant_id='tenant-a' AND d.aggregate_id='ccp-kind-relist-delete' AND d.aggregate_version=1
+     AND d.event_type='compute.operation.pending.v1' AND d.payload->>'operation_kind'='DELETE'
+     AND d.payload->>'create_operation_id'='ccp-kind-relist-create'
+     AND d.payload->>'historical_allocation_id'='allocation-kind-relist'
+     AND d.payload->>'desired_generation'='2' AND w.aggregate_id='workload-relist'
+     AND w.aggregate_version=2 AND w.event_type='compute.workload.delete_requested.v1'")" == 1 ]] || {
+  echo "atomic causal DELETE outbox pair missing" >&2; exit 1
+}
+# Negative startup checks must run before an executor can dispatch the Job.
+for invalid_dsn in "" "$binding_role_dsn" "$journal_dsn" "$worker_dsn"; do
+  if worker_dsn="$invalid_dsn" run_relist "$dir/relist-worker-rejected.json" relist recover-delete; then
+    echo "DELETE executor accepted missing, unrelated, elevated or unmapped worker credentials" >&2
+    exit 1
+  fi
+  grep -q 'DELETE worker' "$dir/relist-worker-rejected.json.err"
+  check_delete_projection PENDING || { echo "rejected executor changed the journal" >&2; exit 1; }
+done
+docker exec -e PGPASSWORD=compute-ci "$pg_name" psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c \
+  "INSERT INTO public.compute_delete_worker_tenants(login_role,login_name,tenant_id)
+   SELECT oid,rolname,'tenant-a' FROM pg_catalog.pg_roles WHERE rolname='ccp_delete_worker_smoke'" >/dev/null
+[[ "$(kubectl -n "$ns" get job "$job_name" -o jsonpath='{.metadata.uid}')" == "$job_uid" ]] || {
+  echo "Job changed before restricted dispatch" >&2; exit 1
+}
+# Capture the exact admitted Workload before the restricted process mutates it.
+quota_before=false
+for _ in $(seq 1 60); do
+  if relist_quota_snapshot before >"$dir/relist-quota-before.json.tmp"; then
+    mv "$dir/relist-quota-before.json.tmp" "$dir/relist-quota-before.json"
+    quota_before=true
+    break
+  fi
+  sleep 2
+done
+[[ "$quota_before" == true ]] || { echo "no stable pre-DELETE quota observation" >&2; exit 1; }
+relist_pod_uid="$(kubectl --request-timeout=10s -n "$ns" get pods -o json | jq -er --arg job "$job_uid" '
+  [.items[] | select(any(.metadata.ownerReferences[]?; .kind == "Job" and .uid == $job))]
+  | if length == 1 then .[0].metadata.uid | select(type == "string" and length > 0) else empty end')"
 sigkill_relist "$dir/relist-delete.json" relist delete --hold
 jq -e --arg uid "$job_uid" --arg name "$job_name" '
   .phase == "delete" and .status == "UNKNOWN" and .tombstone_durable == true and
   .acknowledged == true and .job_uid == $uid and .job_name == $name and
   .target_uid == $uid and .released == false and .ready == false and
   .operation_id == "ccp-kind-relist-delete"' "$dir/relist-delete.json" >/dev/null
+check_delete_projection UNKNOWN || { echo "scoped DELETE did not enter UNKNOWN" >&2; exit 1; }
 job_uid_absent() {
   kubectl -n "$ns" get jobs -o json | jq -e --arg uid "$job_uid" 'all(.items[]; .metadata.uid != $uid)' >/dev/null
 }
@@ -276,10 +436,56 @@ if ! run_relist "$dir/relist-recover-delete.json" relist recover-delete; then
 fi
 jq -e --arg uid "$job_uid" '
   .phase == "recover-delete" and .status == "SUCCEEDED" and .result == "TARGET_ABSENT" and
-  .target_uid == $uid and .absence_observed == true and .job_uid == "" and
+  .allocation_id == "allocation-kind-relist" and .allocation_phase == "RELEASING" and
+  .target_uid == $uid and .absence_observed == true and .sweep_recovered == true and .job_uid == "" and
   .allocated == false and .active == false and .ready == false and
   .costable == false and .released == false and .release_attested == false' \
   "$dir/relist-recover-delete.json" >/dev/null
+
+check_delete_projection SUCCEEDED || { echo "target absence promoted or changed release state" >&2; exit 1; }
+# The acceptance/audit login, not the executor, checks the complete evidence.
+[[ "$(docker exec -e PGPASSWORD=compute-ci "$pg_name" psql -U postgres -d postgres -tA -v ON_ERROR_STOP=1 -c \
+  "SELECT count(*) || '|' || count(*) FILTER (WHERE operation_result='TARGET_ABSENT'
+       AND source='kubernetes-https-readonly-unattested' AND adapter_version='kueue-v1beta1-single-pod-v1'
+       AND coalesce(provider_resource_uid,'')='' AND coalesce(details->>'ReasonCode','')=''
+       AND coalesce(details->>'TargetResourceUID','')=(
+         SELECT target_resource_uid FROM public.compute_operations
+         WHERE tenant_id='tenant-a' AND compute_operation_id='ccp-kind-relist-delete'))
+   FROM public.compute_resource_observations
+   WHERE tenant_id='tenant-a' AND compute_operation_id='ccp-kind-relist-delete'")" == "1|1" ]] || {
+  echo "TARGET_ABSENT evidence mismatch" >&2; exit 1
+}
+[[ "$(docker exec -e PGPASSWORD=compute-ci "$pg_name" psql -U postgres -d postgres -tA -v ON_ERROR_STOP=1 -c \
+  "SELECT count(*) || '|' || count(*) FILTER (WHERE event_type='compute.operation.reconciled.v1')
+   FROM public.compute_outbox_events WHERE tenant_id='tenant-a'
+     AND aggregate_type='compute_operation' AND aggregate_id='ccp-kind-relist-delete'")" == "2|1" ]] || {
+  echo "DELETE reconciliation event mismatch" >&2; exit 1
+}
+# A successful operation is not enough: wait for actual controller accounting
+# and GC of the original Workload/Pod, without allowing a different reservation
+# to explain the decrease in queue counters. This remains CPU-only observation.
+quota_after=false
+for _ in $(seq 1 60); do
+  if relist_quota_snapshot after >"$dir/relist-quota-after.json.tmp"; then
+    mv "$dir/relist-quota-after.json.tmp" "$dir/relist-quota-after.json"
+    if relist_quota_converged && kubectl --request-timeout=10s -n "$ns" get pods -o json | jq -e \
+      --arg pod "$relist_pod_uid" --arg job "$job_uid" '
+      all(.items[]; .metadata.uid != $pod and
+        (any(.metadata.ownerReferences[]?; .kind == "Job" and .uid == $job) | not))' >/dev/null; then
+      quota_after=true
+      break
+    fi
+  fi
+  sleep 2
+done
+[[ "$quota_after" == true ]] || { echo "original workload/pod quota did not converge after DELETE" >&2; exit 1; }
+check_delete_projection SUCCEEDED || { echo "quota observation unexpectedly changed Allocation" >&2; exit 1; }
+echo "workload_kueue_delete_quota=PASS postgres=real kind=real same_queue_uid=true original_workload_absent=true original_pod_absent=true admitted_delta=-1 reserving_delta=-1 other_reservations_unchanged=true allocation=RELEASING physical_gpu=false"
+echo "relist_quota_before=$(cat "$dir/relist-quota-before.json")"
+echo "relist_quota_after=$(cat "$dir/relist-quota-after.json")"
+echo "workload_kueue_delete_worker=PASS postgres=real kind=real login=tenant_scoped acceptance=separate restart=inspect_only elevated_login=rejected unmapped_login=rejected physical_gpu=false"
+echo "workload_kueue_delete=PASS postgres=real kind=real create_generation=1 delete_generation=2 absence=TARGET_ABSENT allocation=RELEASING released=false physical_gpu=false"
+echo "workload_kueue_delete_runner=PASS postgres=real kind=real recovery=periodic_scan adapter=inspect_only allocation=RELEASING released=false physical_gpu=false"
 
 echo "relist: same-name successor stays in place"
 kubectl apply -f "$dir/relist-successor-template.json" >/dev/null

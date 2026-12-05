@@ -1,0 +1,101 @@
+import copy
+import json
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).parent))
+from review_migration_snapshot import review
+
+
+class ReviewTests(unittest.TestCase):
+    def setUp(self):
+        self.repo = "avaargsh/compute-control-panel"
+        self.number = "275"
+        self.head = "a" * 40
+        self.main = "b" * 40
+        self.source = self.repo
+        self.pr = {"number": 275, "state": "open", "base": {"repo": {"full_name": self.repo}},
+                   "head": {"sha": self.head, "repo": {"full_name": self.source}}}
+        self.main_seen = self.main
+        self.baseline = [{"path": "migrations/0001_init.sql", "type": "blob", "sha": "1" * 40}]
+        self.candidate = copy.deepcopy(self.baseline)
+
+    def get(self, route):
+        if route == f"repos/{self.repo}/pulls/275":
+            return copy.deepcopy(self.pr)
+        if route == f"repos/{self.repo}/branches/main":
+            return {"commit": {"sha": self.main_seen}}
+        self.fail(f"unexpected route: {route}")
+
+    def files(self, repo, sha):
+        if (repo, sha) == (self.repo, self.main):
+            return copy.deepcopy(self.baseline)
+        if (repo, sha) == (self.source, self.head):
+            return copy.deepcopy(self.candidate)
+        self.fail("unexpected tree metadata request")
+
+    def run_review(self):
+        return review(self.repo, self.number, self.head, self.main, get=self.get, tree=self.files)
+
+    def test_exact_snapshot_passes(self):
+        result = self.run_review()
+        self.assertEqual(result["status"], "PASS")
+        self.assertEqual(result["assessment"], "manual_advisory_only")
+
+    def test_legal_append_passes(self):
+        self.candidate.append({"path": "migrations/0002_extra.sql", "type": "blob", "sha": "2" * 40})
+        self.assertEqual(self.run_review()["migration_versions_head"], 2)
+
+    def test_applied_content_rewrite_rejected(self):
+        self.candidate[0]["sha"] = "2" * 40
+        self.assertIn("rewrites immutable", self.run_review()["problems"][0])
+
+    def test_applied_deletion_rejected(self):
+        self.candidate.clear()
+        self.assertIn("is missing", self.run_review()["problems"][0])
+
+    def test_duplicate_rejected(self):
+        self.candidate.append({"path": "migrations/0001_duplicate.sql", "type": "blob", "sha": "2" * 40})
+        self.assertEqual(self.run_review()["status"], "FAIL")
+
+    def test_branch_move_rejected_before_fetching_trees(self):
+        self.main_seen = "0" * 40
+        self.files = lambda *a: self.fail("must fail before reading trees")
+        with self.assertRaisesRegex(ValueError, "main moved"):
+            self.run_review()
+
+    def test_candidate_move_rejected_after_fetching_trees(self):
+        files = self.files
+        def move(repo, sha):
+            value = files(repo, sha)
+            if sha == self.head:
+                self.pr["head"]["sha"] = "0" * 40
+            return value
+        self.files = move
+        with self.assertRaisesRegex(ValueError, "head does not match"):
+            self.run_review()
+
+    def test_closed_pr_rejected(self):
+        self.pr["state"] = "closed"
+        with self.assertRaisesRegex(ValueError, "open PR"):
+            self.run_review()
+
+    def test_non_numeric_input_rejected(self):
+        self.number = "275?evil"
+        with self.assertRaisesRegex(ValueError, "invalid repository or PR"):
+            self.run_review()
+
+    def test_missing_fork_rejected(self):
+        self.pr["head"]["repo"] = None
+        with self.assertRaisesRegex(ValueError, "unavailable"):
+            self.run_review()
+
+    def test_fork_tree_is_read_as_metadata_only(self):
+        self.source = "fork-owner/example"
+        self.pr["head"]["repo"]["full_name"] = self.source
+        self.assertEqual(self.run_review()["status"], "PASS")
+
+
+if __name__ == "__main__":
+    unittest.main()

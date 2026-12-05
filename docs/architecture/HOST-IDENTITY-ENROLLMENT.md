@@ -82,7 +82,7 @@ The transport identity is a **dedicated machine certificate**, not a workload/Co
 
 Migration `0024_host_session_subject_grants.sql` creates `compute_host_identity_subject_grants` and its append-only audit table.
 
-- A DBA/operator provisions a grant only after independent enrollment approval. The row binds one dedicated host URI subject (whose machine-id is an external identity, not necessarily the internal HostID) to one immutable HostID/Provider/cluster/native Node UID tuple and records the owning tenant. Subject is a primary key and HostID is unique, so one host certificate cannot silently become a shared identity for multiple hosts, nor can one HostID be silently rebound to another subject.
+- A DBA/operator provisions a grant only after independent enrollment approval. The row binds one dedicated host URI subject (whose canonical machine-id must equal the immutable internal HostID under migration 0024) to one immutable HostID/Provider/cluster/native Node UID tuple and records the owning tenant. Subject is a primary key and HostID is unique, so one host certificate cannot silently become a shared identity for multiple hosts, nor can one HostID be silently rebound to another subject.
 - Grants are not created by the host endpoint. Runtime writer credentials cannot SELECT/INSERT/UPDATE/DELETE/TRUNCATE grants or read the audit table. The grant owner remains a separate administrative boundary.
 - Revocation is a one-way `revoked_at` / reason update. A trigger assigns the database timestamp and appends an audit event with `session_user`; grants and audit history cannot be deleted or truncated.
 - The authenticated SQL wrappers accept only the verified certificate subject. They resolve the exact grant and fixed `compute-host-agent` service in PostgreSQL; tenant/service are not caller-supplied parameters. They acquire a transaction-scoped shared advisory lock keyed by subject. The revocation trigger acquires the matching exclusive lock, so an in-flight start/heartbeat commits before revocation, while a request queued behind revocation observes the revoked grant.
@@ -95,7 +95,7 @@ Provisioning is an administrative operation, not an API. Example shape (replace 
 INSERT INTO public.compute_host_identity_subject_grants
     (subject, tenant_id, service_name, host_id, provider_id, cluster_scope, node_uid, expires_at)
 VALUES
-    ('spiffe://ccp.example/host/<machine-id>', '<tenant-id>', 'compute-host-agent',
+    ('spiffe://ccp.example/host/<internal-host-id>', '<tenant-id>', 'compute-host-agent',
      '<internal-host-id>', '<provider-id>', '<cluster-scope>', '<native-node-uid>', '<authorization-expiry>');
 ```
 
@@ -148,6 +148,24 @@ This is an internal software identity and durable session boundary only. It does
 ## Session verification
 
 The exact-source PostgreSQL 16 acceptance suite proves first epoch issuance, database-generated ID/time, active predecessor rejection after repository restart, expiry-gated epoch increment, concurrent first-start single-winner CAS, Provider Drain rejection, heartbeat monotonicity, exact replay idempotency, conflict rejection, unchanged session expiry, function-only restricted LOGIN access, immutable history and SECURITY DEFINER/ACL catalog boundaries. CI requires these tests to run without SKIP.
+
+The exact-source Go validation also requires the standalone HostSession HTTP
+handler to pass `TestHostSessionIngressRestrictedPostgresLifecycle` without
+SKIP. This disposable end-to-end test uses actual TLS 1.3 with ephemeral
+dedicated CA, CRL and client certificate, two independently provisioned
+tenant/Provider/Node tuples, and the distinct execute-only
+`ccp_host_session_writer` LOGIN. The HTTP response is matched to the exact
+persisted immutable binding, session ID/epoch, original database receipt time
+and server-computed canonical heartbeat digest. Restarting the test listener
+and opening a new SQL connection, start and heartbeat replays return the
+original durable fence/receipt without additional rows; changed intent and
+cross-host reuse reject. An unregistered subject or workload certificate is
+denied; after committed grant revocation both replay and new writes reject
+and the original audit/rows remain intact while the other tenant is
+unaffected. This closes the software mTLS-to-PostgreSQL path only; the test
+does not mount a production ingress, provision an independent machine
+authority, attest a physical Node/GPU, attach GPU readings to a heartbeat,
+or certify CRL distribution/rollback across restarts.
 
 ## HostIdentity binding verification
 

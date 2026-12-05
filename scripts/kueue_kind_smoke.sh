@@ -1380,6 +1380,7 @@ export CCP_KUEUE_RELEASE_SEED="$dir/m2-release-seed.json"
 jq -e --arg sha "$CCP_SMOKE_SOURCE_COMMIT" '
   .ccp_commit == $sha and .ccp_commit_source == "CI_CHECKOUT_UNATTESTED" and
   .pre_delete_queue_history_persisted == true and
+  .create_generation == 7 and .delete_generation == 8 and
   (.pre_delete_snapshot_digest | test("^sha256:[0-9a-f]{64}$"))' \
   "$dir/m1-single-workload-dra.json" >/dev/null
 jq -e '.release_seed' "$dir/m1-single-workload-dra.json" > "$CCP_KUEUE_RELEASE_SEED"
@@ -1417,7 +1418,9 @@ if kubectl -n "$ns" get job "$admission_job_name" >/dev/null 2>&1; then
 fi
 
 # Observe controller GC of the exact generated Claim after the pinned Job
-# DELETE. Its absence leaves the existing unallocation contract unproven.
+# DELETE. A stable composite API snapshot can be complete even when the
+# Claim UID is absent. Absence still cannot prove Claim unallocation,
+# provider/driver release, physical GPU readiness or cost finality.
 generated_claim_absent() {
   local body
   body="$(kubectl --request-timeout=10s -n "$ns" get resourceclaim "$CCP_KUEUE_DRA_CLAIM" --ignore-not-found -o json)" || return 1
@@ -1433,13 +1436,14 @@ single_workload_release_report() {
     .ccp_commit_source == "CI_CHECKOUT_UNATTESTED" and
     .pre_delete_queue_history_reloaded == true and
     $prior[0].pre_delete_queue_history_persisted == true and
+    .operation_generation == $prior[0].delete_generation and
     .device.driver == $prior[0].device.driver and .device.pool == $prior[0].device.pool and .device.device == $prior[0].device.device and
     .case_id == "M2-SINGLE-WORKLOAD-RELEASE" and .release_status == "UNKNOWN" and
     .job_uid == $job and .pod_owner_job_uid == $job and .pod_uid == $pod and .resourceclaim_uid == $claim and
     .provider_target_absent == true and .pod_absent == true and .quota_cleared == true and
     .claim_unallocated == null and .claim_uid_absent == true and
     (.resource_versions.resourceclaim_list | type == "string" and length > 0) and
-    .api_snapshot_complete == false and
+    .api_snapshot_complete == true and (.evidence_errors == {}) and
     .provider_absence_verified == null and .driver_unprepare_verified == null and
     .physical_gpu_verified == false and .allocation_ready == false and .allocation_released == false and .cost_final == false
   ' "$dir/m2-single-workload-release.json" >/dev/null
@@ -1516,7 +1520,14 @@ bash scripts/pd_jobset_dra_kind_smoke.sh
 bash scripts/pd_jobset_activation_gate_kind_smoke.sh
 # Actual GET/CREATE-only ServiceAccount HTTPS, in-memory pin fixture only.
 bash scripts/pd_jobset_provider_kind_smoke.sh
-# Real PG16 + canonical staging child, SIGKILL and inspect-first, no hardware.
+# Expose only this disposable PG container on the private Kind Docker
+# network, not a host-published remote listener. The Pod uses restricted
+# credentials with the same DB, reaching it through its private address.
+docker network connect kind "$pg_name"
+pd_pod_pg_host="$(docker inspect --format '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$pg_name")"
+[[ "$pd_pod_pg_host" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+# Real PG16 + canonical staging child, installed Deployment cleanup and recovery, no hardware.
+CCP_PD_KIND_POD_PG_HOST="$pd_pod_pg_host" \
 CCP_PD_KIND_ADMIN_DSN="$binding_dsn" \
 CCP_PD_KIND_BINDING_DSN="$binding_role_dsn" \
 CCP_PD_KIND_API_URL="https://${api_host}:${api_port}" \

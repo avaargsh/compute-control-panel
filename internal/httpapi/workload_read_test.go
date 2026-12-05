@@ -102,7 +102,7 @@ func performWorkloadRead(handler http.Handler, method, path string) *httptest.Re
 	return recorder
 }
 
-func TestWorkloadAPIHandlerComposesCreateAndAuthenticatedReadRoutes(t *testing.T) {
+func TestWorkloadAPIHandlerComposesCreateReadAndDeleteRoutes(t *testing.T) {
 	principal, createAuthorizer, selector, acceptanceRepo := newAcceptanceFixture()
 	readAuthorizer := &testWorkloadReadAuthorizer{}
 	readRepository := &testWorkloadReadRepository{
@@ -124,6 +124,7 @@ func TestWorkloadAPIHandlerComposesCreateAndAuthenticatedReadRoutes(t *testing.T
 			},
 		},
 	}
+	_, deleteAuthorizer, deleteRepository := newDeleteFixture()
 	authenticator := testPrincipalAuthenticator{principal: principal}
 	handler, err := NewWorkloadAPIHandler(
 		WorkloadCreateDependencies{
@@ -138,6 +139,7 @@ func TestWorkloadAPIHandlerComposesCreateAndAuthenticatedReadRoutes(t *testing.T
 			Authorizer:    readAuthorizer,
 			Repository:    readRepository,
 		},
+		WorkloadDeleteDependencies{Authenticator: authenticator, Authorizer: deleteAuthorizer, Repository: deleteRepository, IDs: &sequentialWorkloadIDs{}},
 	)
 	if err != nil {
 		t.Fatalf("NewWorkloadAPIHandler: %v", err)
@@ -168,6 +170,10 @@ func TestWorkloadAPIHandlerComposesCreateAndAuthenticatedReadRoutes(t *testing.T
 		readAuthorizer.calls != 1 {
 		t.Fatalf("GET did not stay in authenticated read scope: tenant=%q workload=%q authorizer=%d",
 			readRepository.tenantID, readRepository.workloadID, readAuthorizer.calls)
+	}
+	deleted := performDelete(handler, expectedLocation, "", "delete-key")
+	if deleted.Code != 202 || deleteAuthorizer.calls != 1 || deleteRepository.writes != 1 {
+		t.Fatalf("DELETE route status=%d body=%s", deleted.Code, deleted.Body)
 	}
 }
 

@@ -54,7 +54,18 @@ class WorkflowTriggerTest(unittest.TestCase):
             "types: [opened, synchronize, reopened, ready_for_review, edited]",
             source,
         )
+        invocation = next(line for line in source.splitlines() if "kueue_kind_gate.py scope" in line)
+        self.assertTrue(invocation.rstrip().endswith('"$HEAD_SHA" >> "$GITHUB_OUTPUT"'))
+        self.assertNotIn("EVENT_ACTION:", source)
+        self.assertNotIn("BASE_REF_CHANGED:", source)
 
+    def test_same_head_kind_runs_are_serialized_and_superseded(self):
+        source = WORKFLOW.read_text(encoding="utf-8")
+        group = next(line for line in source.splitlines() if "group: kueue-kind-" in line)
+        self.assertIn("github.event.action", group)
+        self.assertIn("github.event.changes.base.ref", group)
+        self.assertNotIn("head.sha", group)
+        self.assertIn("cancel-in-progress: true", source)
 
     def test_stacked_identity_console_and_pool_targets_without_widening_push(self):
         source = WORKFLOW.read_text(encoding="utf-8")

@@ -185,6 +185,14 @@ func (r *Repository) CreateOperation(ctx context.Context, o operation.Operation,
 // the domain's legal transition rules by supplying arbitrary next states.
 func (r *Repository) mutateOperation(ctx context.Context, tenantID, operationID string, expectedVersion uint64,
 	transition func(operation.Operation, time.Time) (operation.Operation, error)) (operation.Operation, error) {
+	return r.mutateOperationWithDeleteEvent(ctx, tenantID, operationID, expectedVersion, "", transition)
+}
+
+// The nonempty event ID adds the ordinary DELETE acceptance fence to the
+// same transaction as the operation lease transition. Existing low-level
+// journal methods remain available to their explicit fixture/recovery callers.
+func (r *Repository) mutateOperationWithDeleteEvent(ctx context.Context, tenantID, operationID string, expectedVersion uint64, deleteEventID string,
+	transition func(operation.Operation, time.Time) (operation.Operation, error)) (operation.Operation, error) {
 	if strings.TrimSpace(tenantID) == "" || strings.TrimSpace(operationID) == "" ||
 		expectedVersion == 0 || expectedVersion > math.MaxInt64 {
 		return operation.Operation{}, operation.ErrInvalid
@@ -202,6 +210,13 @@ func (r *Repository) mutateOperation(ctx context.Context, tenantID, operationID 
 	}
 	if current.Version != expectedVersion {
 		return operation.Operation{}, operation.ErrStale
+	}
+	// Take the DELETE acceptance/projection locks before sampling the
+	// database clock. Waiting for a lock must not authorize an expired lease.
+	if deleteEventID != "" {
+		if err := verifyAcceptedDeleteDispatch(ctx, tx, current, deleteEventID); err != nil {
+			return operation.Operation{}, err
+		}
 	}
 	var databaseNow time.Time
 	if err := tx.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&databaseNow); err != nil {

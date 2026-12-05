@@ -83,8 +83,12 @@ jobs:
           done < <(gofmt -l .)
       - name: Test cross-branch migration compatibility policy
         run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
+      - name: Test offline release-license collector (real Go fixture)
+        run: python3 scripts/test-collect-release-licenses.py
       - name: Verify module checksums
         run: go mod verify
+      - name: Verify Go module graph is tidy
+        run: go mod tidy -diff
       - name: Provision dedicated database roles in disposable CI database
         env:
           PGPASSWORD: compute-ci
@@ -167,6 +171,7 @@ jobs:
         env:
           PGPASSWORD: compute-ci
           CCP_POOL_REHEARSAL_DISPOSABLE_CI: '1'
+          CCP_POOL_REHEARSAL_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           set -euo pipefail
           log="$(mktemp)"
@@ -176,6 +181,8 @@ jobs:
           grep -Ex 'pool_migration_main_baseline_sha=[a-f0-9]{40}' "$log"
           grep -Fx 'pool_migration_rehearsal=PASS postgres=real runner=existing current_main=verified fresh=verified rollback=verified history=preserved replay=noop checksum_drift=denied host_routes=installed production=false' "$log"
           grep -Fx 'pool_full_install_cli=PASS postgres=real paths=upgrade,fresh host_routes=required listener=none production=false' "$log"
+          grep -Fx 'pool_backup_restore=PASS postgres=real format=custom ledger=preserved replay=noop pool_preflight=passed roles=existing candidate_sql=source_only production=false' "$log"
+          grep -Fx 'pool_backup_restore_data=PASS identity=preserved grants=active,revoked audit=preserved sequence=preserved restricted_write=denied production=false' "$log"
       - name: Require real mTLS Pool HTTP and independent PostgreSQL logins
         shell: bash
         env:
@@ -413,6 +420,98 @@ jobs:
             exit 1
           fi
           printf 'verified_authenticated_host_session_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
+          # Exercise the same real authorization wrappers via the production
+          # handler over TLS 1.3, rather than transferring stub-test evidence.
+          go test -race -count=1 -v -run '^TestHostSessionIngressRestrictedPostgresLifecycle$' ./internal/httpapi | tee host-session-ingress-pg.log
+          grep -F -- '--- PASS: TestHostSessionIngressRestrictedPostgresLifecycle' host-session-ingress-pg.log
+          grep -F -- 'host_session_ingress=PASS tls=1.3 postgres=real writer=restricted identity=bound restart=replayed foreign=denied revoked=denied audit=verified physical_gpu=false' host-session-ingress-pg.log
+          if grep -F -- '--- SKIP:' host-session-ingress-pg.log; then
+            echo 'authenticated ingress PostgreSQL acceptance was skipped' >&2
+            exit 1
+          fi
+      - name: Require Workload registration and Provider Drain HTTP admission fence (no skip)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+          CCP_PROVIDER_HTTP_CI: '1'
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v -run '^(TestCreateWorkloadMapsProviderDrainRace|TestProviderDrainWorkloadRestrictedPostgres)$' ./internal/httpapi | tee provider-drain-http-pg.log
+          grep -F -- '--- PASS: TestCreateWorkloadMapsProviderDrainRace' provider-drain-http-pg.log
+          grep -F -- '--- PASS: TestProviderDrainWorkloadRestrictedPostgres' provider-drain-http-pg.log
+          grep -F -- 'provider_drain_http=PASS mtls=1.3 postgres=real logins=separate unregistered=503 retry_registered=202 stale_selection=503 new_acceptance=denied replay=stable writes=1/1/1/2 audit=2 workload_policy=fixture physical_gpu=false' provider-drain-http-pg.log
+          if grep -F -- '--- SKIP:' provider-drain-http-pg.log; then exit 1; fi
+          printf 'verified_provider_drain_http_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
+      - name: Require authenticated Workload DELETE PostgreSQL contract (no skip)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+          CCP_PROVIDER_HTTP_CI: '1'
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v -run '^TestWorkloadDeleteRestrictedPostgres$' ./internal/httpapi | tee workload-delete-http-pg.log
+          grep -F -- '--- PASS: TestWorkloadDeleteRestrictedPostgres' workload-delete-http-pg.log
+          grep -F -- 'workload_delete_http=PASS mtls=1.3 postgres=real logins=separate unresolved=409 foreign=404 policy=403 revoked=404 replay=stable writes=1/2 allocation=RELEASING guard=fixture provider=fixture physical_gpu=false' workload-delete-http-pg.log
+          if grep -F -- '--- SKIP:' workload-delete-http-pg.log; then exit 1; fi
+          printf 'verified_workload_delete_http_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
+      - name: Require durable acceptance before Kueue Apply (no skip)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v -run '^TestRelistAcceptedCreatePostgres$' ./cmd/kueue-provider-smoke | tee workload-kueue-pg.log
+          grep -F -- '--- PASS: TestRelistAcceptedCreatePostgres' workload-kueue-pg.log
+          grep -F -- 'relist_acceptance_pg=PASS postgres=real apply_after_commit=true unknown_provider=denied drain=denied replay=no_apply lost_ack=UNKNOWN recovery=SUCCEEDED allocation=PENDING adapter=fixture physical_gpu=false' workload-kueue-pg.log
+          if grep -F -- '--- SKIP:' workload-kueue-pg.log; then exit 1; fi
+          printf 'verified_workload_kueue_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
+      - name: Require committed DELETE event dispatch and inspect-first recovery (no skip)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v -run '^TestAcceptedDeleteDispatchPostgres$' ./cmd/kueue-provider-smoke | tee accepted-delete-dispatch-pg.log
+          grep -F -- '--- PASS: TestAcceptedDeleteDispatchPostgres' accepted-delete-dispatch-pg.log
+          grep -F -- 'accepted_delete_dispatch_pg=PASS postgres=real event=durable causal=verified claim_start=fenced fingerprint=verified drain=teardown duplicate=one_apply lost_wrong_ack=UNKNOWN stale=denied inspect=SUCCEEDED allocation=RELEASING adapter=fixture physical_gpu=false' accepted-delete-dispatch-pg.log
+          if grep -F -- '--- SKIP:' accepted-delete-dispatch-pg.log; then exit 1; fi
+          printf 'verified_accepted_delete_dispatch_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
+      - name: Require accepted DELETE durable wake-up sweep (no skip)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v -run '^TestAcceptedDeleteSweepPostgres$' ./cmd/kueue-provider-smoke | tee accepted-delete-sweep-pg.log
+          grep -F -- '--- PASS: TestAcceptedDeleteSweepPostgres' accepted-delete-sweep-pg.log
+          grep -F -- 'accepted_delete_sweep_pg=PASS postgres=real publication=ACKED fixture_broker=true pending_published=processed unpublished=processed expired=inspect_only active=excluded corrupt=isolated pagination=bounded no_effect=retry tenant=isolated release=RELEASING physical_gpu=false' accepted-delete-sweep-pg.log
+          grep -F -- 'accepted_delete_runner_pg=PASS postgres=real query_deadline=bounded retry=delayed cursor=rotated corrupt=isolated expired=inspect_first no_effect=retry cancellation=stopped release=RELEASING physical_gpu=false' accepted-delete-sweep-pg.log
+          if grep -F -- '--- SKIP:' accepted-delete-sweep-pg.log; then exit 1; fi
+          printf 'verified_accepted_delete_sweep_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
+      - name: Require restricted DELETE worker role PostgreSQL contract (no skip)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+          CCP_DELETE_WORKER_ROLE_CI: '1'
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v -run '^TestAcceptedDeleteWorkerRolePostgres$' ./cmd/kueue-provider-smoke | tee accepted-delete-worker-role-pg.log
+          grep -F -- '--- PASS: TestAcceptedDeleteWorkerRolePostgres' accepted-delete-worker-role-pg.log
+          grep -F -- 'accepted_delete_worker_role_pg=PASS postgres=real database=isolated login=restricted tenants=2 unbound=denied guc=ignored role_switch=denied rls_bypass=denied provider_scope=verified nonworker_acl=preserved revoked=denied accepted_only=true projection_writes=denied authority_writes=denied recovery=SUCCEEDED release=RELEASING production_grant=false physical_gpu=false' accepted-delete-worker-role-pg.log
+          if grep -F -- '--- SKIP:' accepted-delete-worker-role-pg.log; then exit 1; fi
+          printf 'verified_accepted_delete_worker_role_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
+      - name: Require atomic DELETE intent PostgreSQL contract (no skip)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v -run '^TestAcceptWorkloadDelete' ./internal/store/postgres | tee workload-delete-pg.log
+          for test in TestAcceptWorkloadDeleteAtomicAndReconcilesWithoutRelease TestAcceptWorkloadDeleteRejectsUnprovenOrConflictingTarget TestAcceptWorkloadDeleteOutboxFailureRollsBackAndConcurrentReplay TestAcceptWorkloadDeleteRequiresDurableCausalEvents; do
+            grep -F -- "--- PASS: $test " workload-delete-pg.log
+          done
+          if grep -F -- '--- SKIP:' workload-delete-pg.log; then exit 1; fi
+          printf 'verified_workload_delete_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
       - name: Require real PostgreSQL release Generation/UID fence test (no skip)
         shell: bash
         env:
@@ -497,6 +596,9 @@ jobs:
             echo 'historical release evidence PostgreSQL acceptance was skipped' >&2
             exit 1
           fi
+          for test in TestReadHistoricalReleaseOperations/fenced_same_transaction TestReadHistoricalReleaseOperations/fixed_snapshot_rejected TestReadHistoricalReleaseOperations/fixed_snapshot_rejected/Repeatable_Read TestReadHistoricalReleaseOperations/fixed_snapshot_rejected/Serializable TestReadHistoricalReleaseOperations/stale_delete_version_rejected; do
+            grep -F -- "--- PASS: $test " release-history-pg.log
+          done
           printf 'verified_release_history_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
       - name: Require real PostgreSQL correlated release bridge acceptance (no skip)
         shell: bash
@@ -524,6 +626,24 @@ jobs:
             echo 'real PostgreSQL recorded receipt reader acceptance was skipped' >&2
             exit 1
           fi
+      - name: Require immutable DRA receipt restart recovery (no skip)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v -run '^TestRecoverRecordedDRAUnpreparePostgres$' ./internal/provider | tee dra-receipt-recovery-pg.log
+          for test in TestRecoverRecordedDRAUnpreparePostgres TestRecoverRecordedDRAUnpreparePostgres/missing_receipt TestRecoverRecordedDRAUnpreparePostgres/unchecked_role_denied TestRecoverRecordedDRAUnpreparePostgres/restart_exact_receipt TestRecoverRecordedDRAUnpreparePostgres/wrong_route_scope TestRecoverRecordedDRAUnpreparePostgres/forged_record_payload TestRecoverRecordedDRAUnpreparePostgres/revoked_signer; do
+            grep -F -- "--- PASS: $test " dra-receipt-recovery-pg.log
+          done
+          for field in tenant provider allocation cluster namespace source event; do
+            grep -F -- "--- PASS: TestRecoverRecordedDRAUnpreparePostgres/wrong_route_scope/$field " dra-receipt-recovery-pg.log
+          done
+          if grep -F -- '--- SKIP:' dra-receipt-recovery-pg.log; then
+            echo 'recorded receipt recovery skipped: no evidence' >&2
+            exit 1
+          fi
+          printf 'verified_dra_receipt_recovery_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
       - name: Require authenticated DRA receipt tenant isolation (no skip)
         shell: bash
         run: |
@@ -549,6 +669,21 @@ jobs:
             echo 'signed/current same-transaction PG test was skipped: no acceptance evidence' >&2
             exit 1
           fi
+      - name: Require revocation-first DRA receipt PostgreSQL race (no skip)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v -run '^TestDRAReceiptRevocationWinsBeforeSourceLock$' ./internal/provider | tee dra-revocation-first-pg.log
+          for test in TestDRAReceiptRevocationWinsBeforeSourceLock TestDRAReceiptRevocationWinsBeforeSourceLock/journal_append TestDRAReceiptRevocationWinsBeforeSourceLock/recorded_preflight TestDRAReceiptRevocationWinsBeforeSourceLock/repeatable_read TestDRAReceiptRevocationWinsBeforeSourceLock/serializable; do
+            grep -F -- "--- PASS: $test " dra-revocation-first-pg.log
+          done
+          if grep -F -- '--- SKIP:' dra-revocation-first-pg.log; then
+            echo 'revocation-first race test skipped: no evidence' >&2
+            exit 1
+          fi
+          printf 'verified_dra_revocation_first_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
       - name: Require tenant and Provider scoped receipt snapshot lookup (no skip)
         shell: bash
         env:
@@ -583,6 +718,51 @@ jobs:
             exit 1
           fi
           printf 'verified_dra_history_registry_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
+      - name: Require same-transaction history authority locks (no skip)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v -run '^TestDRAHistorySameTxPostgres$' ./internal/httpapi | tee dra-history-same-tx.log
+          for test in TestDRAHistorySameTxPostgres TestDRAHistorySameTxPostgres/holds_both_locks TestDRAHistorySameTxPostgres/collector_revoked_first TestDRAHistorySameTxPostgres/provider_revoked_first TestDRAHistorySameTxPostgres/repeatable_read TestDRAHistorySameTxPostgres/serializable TestDRAHistorySameTxPostgres/reader_denied TestDRAHistorySameTxPostgres/lock_only_role TestDRAHistorySameTxPostgres/stored_pair; do
+            grep -F -- "--- PASS: $test " dra-history-same-tx.log
+          done
+          if grep -F -- '--- SKIP:' dra-history-same-tx.log; then
+            echo 'history same-transaction evidence skipped' >&2
+            exit 1
+          fi
+          printf 'verified_dra_history_same_tx_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
+      - name: Require three-source DRA release evidence in one PostgreSQL transaction (no skip)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v -run '^TestDRAReleaseEvidenceSameTxPostgres$' ./internal/httpapi | tee dra-release-same-tx.log
+          for test in TestDRAReleaseEvidenceSameTxPostgres TestDRAReleaseEvidenceSameTxPostgres/independent_signers TestDRAReleaseEvidenceSameTxPostgres/reused_driver_key TestDRAReleaseEvidenceSameTxPostgres/history_expires_while_driver_locked TestDRAReleaseEvidenceSameTxPostgres/independent_signers/stale_operation TestDRAReleaseEvidenceSameTxPostgres/independent_signers/tampered_queue TestDRAReleaseEvidenceSameTxPostgres/independent_signers/tampered_driver TestDRAReleaseEvidenceSameTxPostgres/independent_signers/revoked_collector; do
+            grep -F -- "--- PASS: $test " dra-release-same-tx.log
+          done
+          if grep -F -- '--- SKIP:' dra-release-same-tx.log; then
+            echo 'three-source release evidence skipped' >&2
+            exit 1
+          fi
+          printf 'verified_dra_release_same_tx_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
+      - name: Require atomic DRA release commit and replay PostgreSQL acceptance (no skip)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v -run '^TestDRAReleaseCommitPostgres$' ./internal/httpapi | tee dra-release-commit.log
+          for test in TestDRAReleaseCommitPostgres TestDRAReleaseCommitPostgres/restart_receipt_readback TestDRAReleaseCommitPostgres/evidence_roles_cannot_release TestDRAReleaseCommitPostgres/evidence_roles_cannot_release/receipt_ingest_login TestDRAReleaseCommitPostgres/evidence_roles_cannot_release/kueue_binding_login TestDRAReleaseCommitPostgres/evidence_roles_cannot_release/history_reader_nologin TestDRAReleaseCommitPostgres/stale_evidence_no_write TestDRAReleaseCommitPostgres/outbox_failure_rolls_back TestDRAReleaseCommitPostgres/concurrent_exact_replay TestDRAReleaseCommitPostgres/exact_replay_and_conflicting_evidence; do
+            grep -F -- "--- PASS: $test " dra-release-commit.log
+          done
+          if grep -F -- '--- SKIP:' dra-release-commit.log; then
+            echo 'atomic release commit acceptance skipped' >&2
+            exit 1
+          fi
+          printf 'verified_dra_release_commit_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
       - name: Require scoped historical resolver and live observation correlation (no skip)
         shell: bash
         run: |
