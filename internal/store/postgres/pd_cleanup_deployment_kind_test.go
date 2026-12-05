@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -153,6 +154,16 @@ type pdCleanupTermination struct {
 	ContainerID string
 }
 
+type pdCleanupContainerState struct {
+	Running    *struct{}
+	Terminated *pdCleanupTermination
+}
+
+type pdCleanupContainerStatus struct {
+	Name, ContainerID string
+	State, LastState  pdCleanupContainerState
+}
+
 type pdCleanupPod struct {
 	Metadata struct{ Name, UID string }
 	Spec     struct {
@@ -173,12 +184,65 @@ type pdCleanupPod struct {
 		}
 	}
 	Status struct {
-		ContainerStatuses []struct {
-			Name, ContainerID string
-			State, LastState  struct {
-				Terminated *pdCleanupTermination
-			}
+		ContainerStatuses []pdCleanupContainerStatus
+	}
+}
+
+// A log can become visible before the Pod status contains the runtime ID.
+// Only a currently running, fully identified worker is a valid CRI target.
+func cleanupRuntimeID(p pdCleanupPod) (string, bool) {
+	if p.Metadata.Name == "" || p.Metadata.UID == "" || len(p.Status.ContainerStatuses) != 1 {
+		return "", false
+	}
+	s := p.Status.ContainerStatuses[0]
+	raw, ok := strings.CutPrefix(s.ContainerID, "containerd://")
+	if s.Name != "worker" || s.State.Running == nil || s.State.Terminated != nil || !ok || len(raw) != 64 {
+		return "", false
+	}
+	if _, err := hex.DecodeString(raw); err != nil {
+		return "", false
+	}
+	return raw, true
+}
+
+func sameCleanupRuntime(before, after pdCleanupPod) bool {
+	a, aOK := cleanupRuntimeID(before)
+	b, bOK := cleanupRuntimeID(after)
+	return aOK && bOK && a == b && before.Metadata.Name == after.Metadata.Name && before.Metadata.UID == after.Metadata.UID
+}
+
+func TestPDCleanupRuntimeIdentity(t *testing.T) {
+	decode := func(uid, id, state string) pdCleanupPod {
+		t.Helper()
+		var p pdCleanupPod
+		raw := fmt.Sprintf(`{"metadata":{"uid":%q,"name":"worker-pod"},"status":{"containerStatuses":[{"name":"worker","containerID":%q,"state":%s}]}}`, uid, id, state)
+		if err := json.Unmarshal([]byte(raw), &p); err != nil {
+			t.Fatal(err)
 		}
+		return p
+	}
+	id := "containerd://" + strings.Repeat("ab", 32)
+	running := `{"running":{"startedAt":"2026-12-05T00:00:00Z"}}`
+	stable := decode("pod-uid", id, running)
+	if got, ok := cleanupRuntimeID(stable); !ok || got != strings.Repeat("ab", 32) || !sameCleanupRuntime(stable, stable) {
+		t.Fatal("stable live container identity rejected")
+	}
+	for _, tc := range []struct {
+		name, uid, id, state string
+	}{
+		{"log precedes container ID", "pod-uid", "", running},
+		{"waiting", "pod-uid", id, `{"waiting":{"reason":"ContainerCreating"}}`},
+		{"terminated", "pod-uid", id, `{"terminated":{"exitCode":0}}`},
+		{"malformed ID", "pod-uid", "containerd://" + strings.Repeat("zz", 32), running},
+		{"replacement container", "pod-uid", "containerd://" + strings.Repeat("cd", 32), running},
+		{"replacement Pod", "new-pod-uid", id, running},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			other := decode(tc.uid, tc.id, tc.state)
+			if sameCleanupRuntime(stable, other) || sameCleanupRuntime(other, stable) {
+				t.Fatal("unstable runtime identity accepted")
+			}
+		})
 	}
 }
 
@@ -237,12 +301,22 @@ func (d *pdCleanupDeployment) awaitEvent(ctx context.Context, eventID, status st
 		if len(pods) > 1 {
 			d.t.Fatal("more than one exact-scope worker Pod")
 		}
-		if len(pods) == 1 && len(pods[0].Status.ContainerStatuses) == 1 {
+		if len(pods) == 1 {
 			p := pods[0]
-			last = d.logs(ctx, p.Metadata.Name, false)
-			if cleanupLog(last, "pd_cleanup_event", eventID, status) {
-				d.assertPod(p)
-				return p
+			if _, ok := cleanupRuntimeID(p); ok {
+				last = d.logs(ctx, p.Metadata.Name, false)
+				if cleanupLog(last, "pd_cleanup_event", eventID, status) {
+					// Bracket the log read with exact Pod UID and running
+					// container ID observations; retry on replacement or lag.
+					current := d.pods(ctx)
+					if len(current) > 1 {
+						d.t.Fatal("more than one exact-scope worker Pod")
+					}
+					if len(current) == 1 && sameCleanupRuntime(p, current[0]) {
+						d.assertPod(current[0])
+						return current[0]
+					}
+				}
 			}
 		}
 		select {
@@ -259,11 +333,11 @@ func (d *pdCleanupDeployment) awaitEvent(ctx context.Context, eventID, status st
 func (d *pdCleanupDeployment) stopContainer(ctx context.Context, p pdCleanupPod, timeout, exit int) {
 	d.t.Helper()
 	d.assertPod(p)
-	id := p.Status.ContainerStatuses[0].ContainerID
-	rawID, ok := strings.CutPrefix(id, "containerd://")
-	if !ok || len(rawID) != 64 {
+	rawID, ok := cleanupRuntimeID(p)
+	if !ok {
 		d.t.Fatal("missing actual disposable container ID")
 	}
+	id := p.Status.ContainerStatuses[0].ContainerID
 	if out, err := exec.CommandContext(ctx, "docker", "exec", p.Spec.NodeName, "crictl", "stop", fmt.Sprintf("--timeout=%d", timeout), rawID).CombinedOutput(); err != nil {
 		d.t.Fatalf("fixture CRI stop failed: %v: %s", err, out)
 	}

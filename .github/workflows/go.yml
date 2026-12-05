@@ -72,6 +72,37 @@ jobs:
             printf 'Unformatted Go files:\n%s\n' "$unformatted"
             exit 1
           fi
+      - name: Require CRL checkpoint authority contract (no skip)
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v -run '^TestHostRevocation(Checkpoint|SignedAnchor|AnchorSigner|RuntimeRefresh|RuntimeEffectFence|RuntimeLifecycle)' ./internal/hostidentity | tee host-revocation-checkpoint.log
+          for test in TestHostRevocationCheckpointRejectsRestartRollback TestHostRevocationCheckpointCASPublication TestHostRevocationCheckpointCASRejectsUnsafeOrUnconfirmed TestHostRevocationCheckpointCASConcurrentPublishersHaveOneWinner TestHostRevocationCheckpointCanonicalIssuerOrder TestHostRevocationCheckpointPinnedLoad TestHostRevocationSignedAnchorChallenge TestHostRevocationAnchorSignerReadsCommittedScope TestHostRevocationCheckpointReconcile TestHostRevocationRuntimeRefresh TestHostRevocationRuntimeRefreshFencesPendingAndChangedAnchor TestHostRevocationRuntimeEffectFence TestHostRevocationRuntimeEffectFenceConcurrent TestHostRevocationRuntimeLifecycleScheduler TestHostRevocationRuntimeLifecycleCloseCancelsEffect TestHostRevocationRuntimeLifecycleRefreshLockCancellation; do
+            grep -F -- "--- PASS: $test " host-revocation-checkpoint.log
+          done
+          if grep -F -- '--- SKIP:' host-revocation-checkpoint.log; then exit 1; fi
+          echo 'host_crl_checkpoint_contract=PASS cas=test_authority durability=unverified listener=none production=false'
+      - name: Require isolated HostSession listener lifecycle (no skip)
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v -run '^(TestHostSessionListenerLifecycle|TestHostSessionServiceConfig|TestHostSessionCredentialDirectory|TestHostRevocationAnchorHTTPS|TestHostRevocationAnchorListenerLifecycle|TestHostRevocationAnchorServiceConfig|TestHostRevocationAnchorServiceCredentialDirectory)$' ./internal/httpapi | tee host-session-listener.log
+          grep -F -- '--- PASS: TestHostSessionListenerLifecycle' host-session-listener.log
+          grep -F -- '--- PASS: TestHostSessionServiceConfig' host-session-listener.log
+          grep -F -- '--- PASS: TestHostSessionCredentialDirectory' host-session-listener.log
+          grep -F -- '--- PASS: TestHostRevocationAnchorHTTPS' host-session-listener.log
+          grep -F -- '--- PASS: TestHostRevocationAnchorListenerLifecycle' host-session-listener.log
+          grep -F -- '--- PASS: TestHostRevocationAnchorServiceConfig' host-session-listener.log
+          grep -F -- '--- PASS: TestHostRevocationAnchorServiceCredentialDirectory' host-session-listener.log
+          if grep -F -- '--- SKIP:' host-session-listener.log; then exit 1; fi
+      - name: Require standalone Host Anchor process configuration (no skip)
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v -run '^(TestLoadConfig|TestServeAuthorityListenersLifecycle)$' ./cmd/host-anchor | tee host-anchor-config.log
+          grep -F -- '--- PASS: TestLoadConfig' host-anchor-config.log
+          grep -F -- '--- PASS: TestServeAuthorityListenersLifecycle' host-anchor-config.log
+          if grep -F -- '--- SKIP:' host-anchor-config.log; then exit 1; fi
       - name: Show Go formatting diff on failure
         if: failure()
         shell: bash
@@ -137,6 +168,36 @@ jobs:
           grep -F 'versioned_pool_concurrency=PASS postgres=real lock=observed restricted_login=denied production_grant=false' "$log"
           grep -Eq '^--- PASS: TestVersionedPoolCandidateConcurrency ' "$log"
           if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
+      - name: Require global facility capacity reservation rehearsal (disposable database)
+        shell: bash
+        env:
+          PGPASSWORD: compute-ci
+          CCP_FACILITY_LEDGER_CI_DSN: postgres://postgres:compute-ci@127.0.0.1:5432/ccp_facility_ledger_ci?sslmode=disable
+        run: |
+          set -euo pipefail
+          createdb --host=127.0.0.1 --username=postgres ccp_facility_ledger_ci
+          log="$(mktemp)"
+          trap 'rm -f "$log"; dropdb --host=127.0.0.1 --username=postgres --force ccp_facility_ledger_ci' EXIT
+          DATABASE_URL="$CCP_FACILITY_LEDGER_CI_DSN" go run ./cmd/migrate
+          psql --host=127.0.0.1 --username=postgres --dbname=ccp_facility_ledger_ci --set=ON_ERROR_STOP=1 --single-transaction --file=migrations/candidates/facility_capacity_ledger.sql
+          go test -race -count=1 -v -run '^TestFacilityCapacityReservationCandidatePostgres$' ./internal/store/postgres | tee "$log"
+          grep -F 'facility_ledger_candidate=PASS postgres=real global_lock=observed atomic_rollback=verified replay=verified expired_retained=true restricted_read=denied production=false' "$log"
+          grep -F 'facility_commit_candidate=PASS postgres=real single_transition=verified rollback=verified committed_accounting=verified expired_replay=non_actuating production=false' "$log"
+          grep -F 'facility_ledger_projection=PASS durable_create=bound pre_dispatch_commit=true live_unknown_retained=true stale_denied=true busy_operation=nowait reconnect=verified production=false' "$log"
+          grep -F 'facility_release_candidate=PASS postgres=real terminal_outbox=verified rollback=verified exact_replay=verified fresh_reuse=verified production=false' "$log"
+          grep -F 'facility_release_lineage=PASS deterministic_id=true durable_delete=true exact_receipt=true forged_denied=true historical_revocation=non_actuating production=false' "$log"
+          grep -F 'facility_telemetry_refresh=PASS postgres=real expired_hold_revalidated=true immutable_origin=true source_change_denied=true derate_denied=true admission_rechecked=true production=false' "$log"
+          grep -F 'facility_prometheus_candidate=PASS postgres=real http=synthetic signed_ingest=verified cross_key=denied replay=non_actuating overbudget=denied production=false' "$log"
+          grep -F 'facility_telemetry_source=PASS postgres=real immutable_identity=true irreversible_revocation=true rotation_fenced=true revocation_race=denied held_retained=true production=false' "$log"
+          grep -F 'facility_telemetry_candidate=PASS postgres=real signed_scope=verified monotonic=verified projection_atomic=verified outage_denied=true held_retained=true production=false' "$log"
+          grep -F 'facility_topology_candidate=PASS postgres=real scoped_hosts=verified full_union=verified receipt_pinned=true revoked_held=true production=false' "$log"
+          grep -F 'facility_qualification_candidate=PASS postgres=real non_real_denied=true receipt_pinned=true concurrent_revocation=denied held_retained=true production=false' "$log"
+          grep -F 'facility_admission_candidate=PASS postgres=real committed_reused=true uid_pin=required denied_retained=true no_status_write=true production=false' "$log"
+          grep -F 'facility_admission_source=PASS postgres=real signed_scope=verified tampering=denied lock_expiry=denied concurrent_revocation=denied held_retained=true production=false' "$log"
+          grep -F 'facility_admission_issuer=PASS postgres=real api=https_fixture durable_pin=required native_relist=verified credential_rotation=verified no_status_write=true production=false' "$log"
+          grep -F 'facility_admission_decision=PASS postgres=real exact_snapshot=bound replay=non_actuating basis_change=denied immutable=verified reconnect=verified rollback=verified revocation=denied production=false' "$log"
+          grep -Eq '^--- PASS: TestFacilityCapacityReservationCandidatePostgres ' "$log"
+          if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
       - name: Require Go pool grant reader PostgreSQL contract (no skip)
         shell: bash
         env:
@@ -183,6 +244,18 @@ jobs:
           grep -Fx 'pool_full_install_cli=PASS postgres=real paths=upgrade,fresh host_routes=required listener=none production=false' "$log"
           grep -Fx 'pool_backup_restore=PASS postgres=real format=custom ledger=preserved replay=noop pool_preflight=passed roles=existing candidate_sql=source_only production=false' "$log"
           grep -Fx 'pool_backup_restore_data=PASS identity=preserved grants=active,revoked audit=preserved sequence=preserved restricted_write=denied production=false' "$log"
+      - name: Require same-cluster HostObserver migration rehearsal
+        shell: bash
+        env:
+          PGPASSWORD: compute-ci
+          CCP_OBSERVER_REHEARSAL_DISPOSABLE_CI: '1'
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          bash -n scripts/host_observer_migration_rehearsal_ci.sh
+          bash scripts/host_observer_migration_rehearsal_ci.sh | tee "$log"
+          grep -Fx 'host_observer_migration=PASS postgres=real databases=2 roles=shared unsafe=denied rollback=verified fresh=verified upgrade=verified replay=noop checksum_drift=denied candidate_sql=source_only production=false' "$log"
       - name: Require real mTLS Pool HTTP and independent PostgreSQL logins
         shell: bash
         env:
@@ -321,6 +394,19 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+      anchor-postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: anchor-ci
+          POSTGRES_USER: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6, immutable commit
         with:
@@ -422,13 +508,85 @@ jobs:
           printf 'verified_authenticated_host_session_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
           # Exercise the same real authorization wrappers via the production
           # handler over TLS 1.3, rather than transferring stub-test evidence.
-          go test -race -count=1 -v -run '^TestHostSessionIngressRestrictedPostgresLifecycle$' ./internal/httpapi | tee host-session-ingress-pg.log
+          go test -race -count=1 -v -run '^(TestHostSessionIngressRestrictedPostgresLifecycle|TestHostSessionIngressRuntimeRejectsStaleRequestBeforeEffect)$' ./internal/httpapi | tee host-session-ingress-pg.log
           grep -F -- '--- PASS: TestHostSessionIngressRestrictedPostgresLifecycle' host-session-ingress-pg.log
+          grep -F -- '--- PASS: TestHostSessionIngressRuntimeRejectsStaleRequestBeforeEffect' host-session-ingress-pg.log
+          grep -F -- 'host_session_runtime_fence=PASS tls=1.3 connection=reused postgres=real writer=restricted replay=stable revoked=denied rows=unchanged anchor=fixture production=false' host-session-ingress-pg.log
           grep -F -- 'host_session_ingress=PASS tls=1.3 postgres=real writer=restricted identity=bound restart=replayed foreign=denied revoked=denied audit=verified physical_gpu=false' host-session-ingress-pg.log
           if grep -F -- '--- SKIP:' host-session-ingress-pg.log; then
             echo 'authenticated ingress PostgreSQL acceptance was skipped' >&2
             exit 1
           fi
+      - name: Require dual PostgreSQL CRL authority through HostSession (no skip)
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+          CCP_DISPOSABLE_HOST_CRL_TEST: '1'
+          CCP_HOST_CRL_ANCHOR_DSN: postgres://postgres:anchor-ci@127.0.0.1:5433/postgres?sslmode=disable
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v -run '^TestHostSessionIngressDualPostgresRuntimeLifecycle$' ./internal/httpapi | tee host-session-dual-crl.log
+          grep -F -- '--- PASS: TestHostSessionIngressDualPostgresRuntimeLifecycle' host-session-dual-crl.log
+          grep -F -- 'host_session_dual_crl=PASS tls=1.3 clusters=2 signer=committed reader=restricted writer=restricted stale=denied recovery=verified revoked=denied connection=reused rows=unchanged replay=stable production=false' host-session-dual-crl.log
+          if grep -F -- '--- SKIP:' host-session-dual-crl.log; then exit 1; fi
+          printf 'verified_host_session_dual_crl_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
+      - name: Require managed HostSession listener and dual PostgreSQL (no skip)
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+          CCP_DISPOSABLE_HOST_CRL_TEST: '1'
+          CCP_HOST_CRL_ANCHOR_DSN: postgres://postgres:anchor-ci@127.0.0.1:5433/postgres?sslmode=disable
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v -run '^TestHostSessionListenerDualPostgresLifecycle$' ./internal/httpapi | tee host-session-managed-dual.log
+          grep -F -- '--- PASS: TestHostSessionListenerDualPostgresLifecycle' host-session-managed-dual.log
+          grep -F -- 'host_session_managed_dual=PASS tls=1.3 clusters=2 writer=restricted refresh=automatic stale=503 recovered=true revoked=401 connection=reused rows=unchanged shutdown=closed production=false' host-session-managed-dual.log
+          if grep -F -- '--- SKIP:' host-session-managed-dual.log; then exit 1; fi
+          printf 'verified_host_session_managed_dual_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
+      - name: Require managed HostSession network anchor and dual PostgreSQL (no skip)
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+          CCP_DISPOSABLE_HOST_CRL_TEST: '1'
+          CCP_HOST_CRL_ANCHOR_DSN: postgres://postgres:anchor-ci@127.0.0.1:5433/postgres?sslmode=disable
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v -run '^TestHostSessionListenerNetworkAnchorDualPostgres$' ./internal/httpapi | tee host-session-network-dual.log
+          grep -F -- '--- PASS: TestHostSessionListenerNetworkAnchorDualPostgres' host-session-network-dual.log
+          grep -F -- 'host_session_network_dual=PASS tls=1.3 clusters=2 anchor=https signer=committed reader=restricted writer=restricted unavailable=503 recovered=true stale=503 revoked=401 connection=reused rows=unchanged shutdown=closed production=false' host-session-network-dual.log
+          if grep -F -- '--- SKIP:' host-session-network-dual.log; then exit 1; fi
+          printf 'verified_host_session_network_dual_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
+      - name: Require real CRL checkpoint PostgreSQL CAS (no skip)
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+          CCP_DISPOSABLE_HOST_CRL_TEST: '1'
+          CCP_HOST_CRL_ANCHOR_DSN: postgres://postgres:anchor-ci@127.0.0.1:5433/postgres?sslmode=disable
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v -run '^TestHostCRLAuthorityPostgresCAS$' ./internal/store/postgres | tee host-crl-postgres.log
+          grep -F -- '--- PASS: TestHostCRLAuthorityPostgresCAS' host-crl-postgres.log
+          grep -F -- 'host_crl_postgres_cas=PASS postgres=real login=distinct missing=denied raw_access=denied concurrent=single_winner reconnect=verified rollback=verified digest=denied stale=denied production=false' host-crl-postgres.log
+          grep -F -- 'host_crl_reader_anchor=PASS postgres=real login=distinct cas=denied raw_access=denied pinned=verified stale_anchor=denied restored_payload=denied production=false' host-crl-postgres.log
+          grep -F -- 'host_crl_independent_anchor=PASS postgres=real clusters=2 signer=committed rollback=denied mismatch=denied catchup=verified reconnect=verified production=false' host-crl-postgres.log
+          grep -F -- 'host_crl_reconcile=PASS postgres=real clusters=2 authority_first=verified stale_primary=denied recovery=verified replay=noop production=false' host-crl-postgres.log
+          if grep -F -- '--- SKIP:' host-crl-postgres.log; then exit 1; fi
+      - name: Require actual HostObserver LOGIN on disposable PostgreSQL (no skip)
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+          CCP_DISPOSABLE_HOST_OBSERVER_TEST: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v -run '^TestHostObserverCandidateRolePreflight$' ./internal/store/postgres | tee host-observer-role.log
+          grep -F -- '--- PASS: TestHostObserverCandidateRolePreflight' host-observer-role.log
+          grep -F -- 'host_observer_role_preflight=PASS clean_reuse=verified unsafe_roles=denied production=false' host-observer-role.log
+          if grep -F -- '--- SKIP:' host-observer-role.log; then exit 1; fi
+          go test -race -count=1 -v -run '^TestHostObserverCandidateActualLogin$' ./internal/store/postgres | tee host-observer-login.log
+          grep -F -- '--- PASS: TestHostObserverCandidateActualLogin' host-observer-login.log
+          grep -F -- 'host_observer_login=PASS postgres=real login=distinct reconnect=verified replay=verified latest=verified foreign=denied revoked=denied drain=denied raw_access=denied production=false' host-observer-login.log
+          grep -F -- 'host_observer_expiry=PASS clock=postgres session=stale successor=unknown grant=denied binding=exact production=false' host-observer-login.log
+          if grep -F -- '--- SKIP:' host-observer-login.log; then exit 1; fi
       - name: Require Workload registration and Provider Drain HTTP admission fence (no skip)
         shell: bash
         env:
@@ -780,3 +938,115 @@ jobs:
             exit 1
           fi
           printf 'verified_dra_historical_resolver_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
+
+  host-anchor-executable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: anchor-ci
+          POSTGRES_USER: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      CGO_ENABLED: '0'
+      GOWORK: 'off'
+      GOFLAGS: '-mod=readonly -trimpath'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 immutable commit
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6 immutable commit
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Build exact-source standalone authority
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse --verify HEAD)" = "$EXPECTED_SOURCE_SHA"
+          test "$(go env GOVERSION)" = go1.27.4
+          go mod download
+          go mod verify
+          git diff --exit-code -- go.mod go.sum
+          preview="$RUNNER_TEMP/ccp-host-anchor-preview"
+          mkdir -m 0700 "$preview"
+          go build -buildvcs=true -o "$preview/host-anchor" ./cmd/host-anchor
+          go version -m "$preview/host-anchor" | tee "$preview/build-info.txt"
+          grep -F "vcs.revision=$EXPECTED_SOURCE_SHA" "$preview/build-info.txt"
+          grep -F 'vcs.modified=false' "$preview/build-info.txt"
+          printf 'CCP_HOST_ANCHOR_TEST_BINARY=%s\n' "$preview/host-anchor" >> "$GITHUB_ENV"
+      - name: Enable verified TLS on the isolated PostgreSQL service
+        shell: bash
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          PGPASSWORD: anchor-ci
+        run: |
+          set -euo pipefail
+          tls="$RUNNER_TEMP/ccp-anchor-pg-tls"
+          mkdir -m 0700 "$tls"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+            -subj '/CN=127.0.0.1' -addext 'subjectAltName=IP:127.0.0.1' \
+            -keyout "$tls/server.key" -out "$tls/server.crt"
+          docker cp "$tls/server.key" "$POSTGRES_CONTAINER:/tmp/ccp-anchor-server.key"
+          docker cp "$tls/server.crt" "$POSTGRES_CONTAINER:/tmp/ccp-anchor-server.crt"
+          docker exec --user root "$POSTGRES_CONTAINER" sh -ec 'chown postgres:postgres /tmp/ccp-anchor-server.key /tmp/ccp-anchor-server.crt; chmod 0600 /tmp/ccp-anchor-server.key; chmod 0644 /tmp/ccp-anchor-server.crt'
+          psql 'postgres://postgres@127.0.0.1:5433/postgres?sslmode=disable' -v ON_ERROR_STOP=1 \
+            -c "ALTER SYSTEM SET ssl_cert_file = '/tmp/ccp-anchor-server.crt'" \
+            -c "ALTER SYSTEM SET ssl_key_file = '/tmp/ccp-anchor-server.key'" \
+            -c 'ALTER SYSTEM SET ssl = on' -c 'SELECT pg_reload_conf()'
+          dsn="postgres://postgres:anchor-ci@127.0.0.1:5433/postgres?sslmode=verify-full&sslrootcert=$tls/server.crt"
+          for attempt in $(seq 1 20); do
+            if [[ "$(psql "$dsn" -v ON_ERROR_STOP=1 -Atc 'SELECT ssl FROM pg_catalog.pg_stat_ssl WHERE pid=pg_catalog.pg_backend_pid()' 2>/dev/null)" == t ]]; then
+              printf 'CCP_HOST_ANCHOR_PROCESS_TEST_DSN=%s\n' "$dsn" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo 'disposable PostgreSQL verify-full connection was not established' >&2
+          exit 1
+      - name: Require deployed executable proof, TLS denial and bounded exit (no skip)
+        shell: bash
+        env:
+          CCP_DISPOSABLE_HOST_ANCHOR_PROCESS_TEST: '1'
+        run: |
+          set -euo pipefail
+          preview="$RUNNER_TEMP/ccp-host-anchor-preview"
+          go test -count=1 -v -run '^TestHostAnchorExecutablePostgres$' ./cmd/host-anchor | tee "$preview/process-test.txt"
+          grep -F -- '--- PASS: TestHostAnchorExecutablePostgres ' "$preview/process-test.txt"
+          grep -F -- 'host_anchor_executable=PASS postgres=tls-verify-full login=restricted process=independent proof=committed challenge=bound unpinned=denied bad_pg_ca=denied sigterm=clean production=false' "$preview/process-test.txt"
+          if grep -F -- '--- SKIP:' "$preview/process-test.txt"; then exit 1; fi
+      - name: Require zero advisory findings in the validated standalone binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          preview="$RUNNER_TEMP/ccp-host-anchor-preview"
+          export GOBIN="$RUNNER_TEMP/ccp-anchor-scanner"
+          mkdir -m 0700 "$GOBIN"
+          GOFLAGS='' go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          go version -m "$GOBIN/govulncheck" | tee "$preview/scanner-build-info.txt"
+          grep -E 'mod[[:space:]]+golang.org/x/vuln[[:space:]]+v1\.10\.0([[:space:]]|$)' "$preview/scanner-build-info.txt"
+          "$GOBIN/govulncheck" -db https://vuln.go.dev -show verbose -mode binary "$preview/host-anchor" | tee "$preview/vulnerability.txt"
+          if grep -Eq '^Vulnerability #[0-9]+:' "$preview/vulnerability.txt"; then exit 1; fi
+          grep -F 'No vulnerabilities found.' "$preview/vulnerability.txt"
+          cp cmd/host-anchor/README.md "$preview/README.md"
+          printf 'source_sha=%s\nproduction=false\nsignature_verified=false\ncandidate_sql=source_only\n' "$EXPECTED_SOURCE_SHA" > "$preview/context.txt"
+          (cd "$preview" && sha256sum host-anchor README.md build-info.txt process-test.txt scanner-build-info.txt vulnerability.txt context.txt > SHA256SUMS)
+      - name: Retain standalone executable preview (not a release)
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 immutable commit
+        with:
+          name: ccp-host-anchor-preview-${{ github.event.pull_request.head.sha || github.sha }}-linux-amd64
+          path: ${{ runner.temp }}/ccp-host-anchor-preview/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
