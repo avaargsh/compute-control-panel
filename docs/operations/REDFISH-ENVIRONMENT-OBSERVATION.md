@@ -274,3 +274,108 @@ SLO is asserted, and no OT register, control API or scheduler is mounted.
 Before any thermal budget, independently verify wiring, measurement
 bounds, operating conditions, validity of each fluid profile, and actual
 available cooling capacity with facility owners and lab measurements.
+
+## Phase 3C: Prometheus text exposition (read-only, opt-in)
+
+The existing one-shot command retains JSON by default. For an independently
+provisioned CDU use `-format prometheus` (chassis mode still supports JSON only):
+
+```sh
+redfish-observe -endpoint https://cdu.example.invalid \
+  -cdu 1 -source cdu-lab-1 -ca /path/to/cdu-ca.pem \
+  -username ccp-readonly -password-file /path/to/password \
+  -ttl 30s -format prometheus
+```
+
+This emits one complete Prometheus 0.0.4 gauge frame on stdout, or exits
+nonzero on source/validation/write failure. No HTTP listener, background
+polling, new runtime dependencies, deployment manifests or normal release
+packaging changes are added. A trusted in-process facilities consumer can
+instead call `RenderCoolingDomainMetrics(observation, profiles, now)`, which
+uses the existing scoped heat projection and raw device read in the same frame.
+The CLI does not fabricate a topology or calibration to export derived heat.
+The domain function is not wired to a public/tenant API.
+
+### Metric families and units
+
+| Metric suffix after `ccp_cdu_` | Meaning |
+|---|---|
+| `power_watts` | Reported CDU electrical power |
+| `flow_cubic_meters_per_second` | Signed reported flow (L/min divided by 60000) |
+| `supply_temperature_celsius`, `return_temperature_celsius`, `differential_temperature_celsius` | Reported temperatures/difference |
+| `supply_pressure_pascals`, `return_pressure_pascals`, `differential_pressure_pascals` | Reported pressure/difference (kPa multiplied by 1000) |
+| `reported_heat_watts` | Device-reported heat removal (kW multiplied by 1000) |
+| `modeled_heat_watts`, `modeled_heat_lower_watts`, `modeled_heat_upper_watts` | Signed diagnostic estimate and conditional input-error interval, domain path only |
+| `heat_model_available`, `heat_model_unavailable_info` | Estimate presence and bounded reason, domain path only |
+| `health_info`, `health_rollup_info`, `state_info` | One reported state with value 1; absent/unrecognized state becomes `unknown` |
+| `connector_group_present`, `connector_info` | Presence of selected reported resources |
+| `leak_detection_present`, `leak_detector_list_present`, `leak_detector_count` | Resource/list presence and counts of reported detector states; not leak-free or hazard detection proof |
+| `collection_finished_timestamp_seconds`, `export_expires_timestamp_seconds` | Local poll completion and strict expiry; never sensor sample time |
+| `cooling_domain_info` | Provisioned facility/domain membership, domain path only |
+
+Physical numeric labels are `source_id,cdu_id` with `side,connector_id`
+where relevant. State and reason labels are bounded categories. Full raw
+state strings, URI, response digest, detector names, profile revision and
+topology revision stay in diagnostic data, not time-series labels. Optional
+missing values emit no numeric sample; explicit zero remains zero. Unknown
+leak lists do not emit zero counts. Counts are limited to reported entries
+classified as OK/Warning/Critical/unknown, not a complete detector inventory.
+All metrics are gauges; none are limits, available capacity or energy counters.
+Fractions and timestamps are not derived from an assumed sensor sampling rate.
+
+Each CDU is emitted once per successful domain frame; its shared memberships
+are distinct info series. Do not collect overlapping domain frames, or raw
+and domain frames for the same CDU, as independent physical observations.
+Choose a single collection owner per physical CDU. Do not sum primary and
+secondary heat or use membership joins to duplicate heat/power across domains.
+The full series frame is deterministic, rejects duplicate labelsets,
+nonfinite readings or unit-conversion overflow. Format validity was also
+checked locally by the Prometheus Python client text parser 0.22.1 on raw
+and modeled HTTPS fixture frames.
+
+### Example textfile collector integration
+
+For a restricted existing **node_exporter textfile collector**, choose one
+dedicated, operator-owned path per physical CDU. Run the command at an
+operator-chosen interval compatible with the bounded poll deadline and TTL.
+Publish by atomic rename within the same filesystem only on success;
+never redirect directly into the live .prom file. For example (paths and
+endpoint are placeholders):
+
+```sh
+dir=/path/to/approved/textfile-directory
+target="$dir/ccp_cdu_lab_1.prom"
+tmp=$(mktemp "$dir/.ccp-cdu.XXXXXX") || exit 1
+trap 'rm -f "$tmp"' EXIT
+if redfish-observe -endpoint https://cdu.example.invalid -cdu 1 \
+     -source cdu-lab-1 -ca /path/to/cdu-ca.pem -username ccp-readonly \
+     -password-file /path/to/password -ttl 30s -format prometheus > "$tmp"; then
+  # Set permissions for your restricted textfile collector, before publication.
+  mv -f "$tmp" "$target"
+else
+  # Remove only this dedicated stale frame (not other collectors' files).
+  rm -f "$target"
+  exit 1
+fi
+```
+
+Even if a process dies and an old file survives, scrape time cannot renew
+the underlying observation. For any numeric or status use, gate by the
+export expiry at query time, using scrape target labels plus physical ID:
+
+```promql
+ccp_cdu_reported_heat_watts
+and on (job, instance, source_id, cdu_id)
+(ccp_cdu_export_expires_timestamp_seconds > time())
+```
+
+The domain path applies the earliest source expiry to every CDU frame.
+Missing/expired metrics must be treated as unknown, never as zero load or
+healthy state. Clock synchronization and restricted scrape access remain
+operator obligations. The one-shot CLI and fixture parser checks do not
+constitute verification against a deployed node_exporter, Prometheus
+server, real CDU or thermal admission system.
+
+Format and naming references:
+[Prometheus exposition formats](https://prometheus.io/docs/instrumenting/exposition_formats/)
+and [metric and label naming](https://prometheus.io/docs/practices/naming/).

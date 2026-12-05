@@ -1,4 +1,4 @@
-// redfish-observe reads one BMC-reported chassis EnvironmentMetrics resource.
+// redfish-observe reads one BMC-reported chassis or CDU observation.
 // It does not establish hardware identity, health, or scheduling eligibility.
 package main
 
@@ -43,7 +43,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return nil
 	}
 	var cfg observation.RedfishConfig
-	var caFile, passwordFile, cduID string
+	var caFile, passwordFile, cduID, format string
 	f := flag.NewFlagSet("redfish-observe", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	f.StringVar(&cfg.Endpoint, "endpoint", "", "BMC HTTPS origin")
@@ -53,6 +53,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	f.StringVar(&caFile, "ca", "", "trusted BMC CA PEM file")
 	f.StringVar(&cfg.Username, "username", "", "read-only BMC username")
 	f.StringVar(&passwordFile, "password-file", "", "BMC password file, not a command-line secret")
+	f.StringVar(&format, "format", "json", "output format: json, or prometheus (CDU only)")
 	f.DurationVar(&cfg.TTL, "ttl", 30*time.Second, "maximum collection age (not sensor age)")
 	if err := f.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -65,6 +66,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if f.NArg() != 0 || cfg.Endpoint == "" || (cfg.ChassisID == "") == (cduID == "") || cfg.SourceID == "" || caFile == "" || cfg.Username == "" || passwordFile == "" || cfg.TTL <= 0 {
 		return errors.New("exactly one of -chassis or -cdu and all identity and credential flags are required")
+	}
+	if format != "json" && (format != "prometheus" || cduID == "") {
+		return errors.New("unsupported output format; prometheus requires -cdu")
 	}
 	ca, err := readFileBounded(caFile, 1<<20)
 	if err != nil {
@@ -86,6 +90,17 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		}
 		snapshot, err := r.Collect(ctx)
 		if err != nil {
+			return err
+		}
+		if format == "prometheus" {
+			frame, err := observation.RenderCDUMetrics(snapshot, time.Now().UTC())
+			if err != nil {
+				return err
+			}
+			n, err := out.Write(frame)
+			if err == nil && n != len(frame) {
+				return io.ErrShortWrite
+			}
 			return err
 		}
 		return json.NewEncoder(out).Encode(snapshot)

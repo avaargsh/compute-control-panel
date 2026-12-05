@@ -57,6 +57,9 @@ func TestRunReadOnly(t *testing.T) {
 	if err := run(context.Background(), append(args, "unexpected"), &out); err == nil || out.Len() != 0 {
 		t.Fatal("accepted invalid args")
 	}
+	if err := run(context.Background(), append(args, "-format", "prometheus"), &out); err == nil || out.Len() != 0 {
+		t.Fatal("unexpected chassis prometheus format")
+	}
 	if requests.Load() != 1 {
 		t.Fatalf("unexpected BMC requests: %d", requests.Load())
 	}
@@ -65,8 +68,13 @@ func TestRunReadOnly(t *testing.T) {
 func TestRunCDUReadOnly(t *testing.T) {
 	const resource = "/redfish/v1/ThermalEquipment/CDUs/1"
 	var requests atomic.Int32
+	var fail atomic.Bool
 	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
+		if fail.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		u, p, ok := r.BasicAuth()
 		if r.Method != "GET" || r.URL.Path != resource || !ok || u != "observer" || p != "fixture-secret" {
 			w.WriteHeader(403)
@@ -99,5 +107,22 @@ func TestRunCDUReadOnly(t *testing.T) {
 	out.Reset()
 	if err := run(context.Background(), append(args, "-chassis", "1"), &out); err == nil || out.Len() != 0 || requests.Load() != 1 {
 		t.Fatal("ambiguous flags contacted source")
+	}
+	out.Reset()
+	if err := run(context.Background(), append(args, "-format", "prometheus"), &out); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(out.Bytes(), []byte(`ccp_cdu_health_info{cdu_id="1",source_id="lab-cdu",state="critical"} 1`)) ||
+		!bytes.Contains(out.Bytes(), []byte(`ccp_cdu_connector_group_present{cdu_id="1",side="primary",source_id="lab-cdu"} 0`)) ||
+		bytes.Contains(out.Bytes(), []byte("fixture-secret")) || bytes.Contains(out.Bytes(), []byte("ccp_cdu_modeled_heat_watts")) {
+		t.Fatalf("unexpected metrics: %s", out.Bytes())
+	}
+	out.Reset()
+	if err := run(context.Background(), append(args, "-format", "unknown"), &out); err == nil || out.Len() != 0 || requests.Load() != 2 {
+		t.Fatal("unsupported format contacted source")
+	}
+	fail.Store(true)
+	if err := run(context.Background(), append(args, "-format", "prometheus"), &out); err == nil || out.Len() != 0 || requests.Load() != 3 {
+		t.Fatal("failed source emitted a partial successful frame")
 	}
 }
