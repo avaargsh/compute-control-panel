@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -17,13 +18,14 @@ var ErrThermalShadowReleaseUnproven = errors.New("thermal shadow release preflig
 // declaration, an advanced operation, a terminal phase or even a recorded
 // per-device preflight never means that the shadow charge can be returned.
 type ThermalShadowHoldStatus struct {
-	FacilityID, BudgetRevision, BudgetSHA256, DemandSHA256 string
-	EvidenceExpiresAt                                      time.Time
-	EvidenceExpired                                        bool
-	WorkloadPhase, AllocationPhase                         string
-	CreateStatus                                           operation.Status
-	ReleasePreflightCount                                  int64
-	Held                                                   bool
+	FacilityID, TopologyRevision, BudgetRevision, BudgetSHA256, DemandSHA256 string
+	EvidenceExpiresAt                                                        time.Time
+	EvidenceExpired                                                          bool
+	WorkloadPhase, AllocationPhase                                           string
+	CreateStatus                                                             operation.Status
+	ReleasePreflightCount                                                    int64
+	HostCharges                                                              []observation.ThermalHostCharge
+	Held                                                                     bool
 }
 
 // InspectThermalShadowHold reads one exact existing candidate. Caller must
@@ -34,18 +36,31 @@ func (r *Repository) InspectThermalShadowHold(ctx context.Context, s observation
 		return ThermalShadowHoldStatus{}, ErrThermalShadowReleaseUnproven
 	}
 	var out ThermalShadowHoldStatus
-	err := r.db.QueryRowContext(ctx, `SELECT h.facility_id,h.budget_revision,h.budget_sha256,h.demand_sha256,h.evidence_expires_at,
+	var payload, signature, hostJSON, aggregateJSON []byte
+	// One SELECT snapshot includes the immutable host declaration and
+	// aggregate charges. Do not consult live topology or refresh expiry.
+	err := r.db.QueryRowContext(ctx, `SELECT h.facility_id,h.topology_revision,h.budget_revision,h.budget_sha256,h.demand_sha256,h.evidence_expires_at,
 		h.evidence_expires_at <= pg_catalog.clock_timestamp(),w.observed_phase,a.phase,c.status,
-		(SELECT count(*) FROM ccp_thermal_shadow_candidate.release_preflights p WHERE p.allocation_id=h.allocation_id)
+		(SELECT count(*) FROM ccp_thermal_shadow_candidate.release_preflights p WHERE p.allocation_id=h.allocation_id),
+		h.demand_payload,h.demand_signature,h.host_charges,
+		(SELECT COALESCE(jsonb_agg(jsonb_build_object('Scope',jsonb_build_object('Kind',g.scope_kind,'DomainID',g.domain_id,
+			'SourceID',g.source_id,'CDUID',g.cdu_id),'DemandWatts',g.watts)),'[]'::jsonb)
+			FROM ccp_thermal_shadow_candidate.charges g WHERE g.allocation_id=h.allocation_id)
 		FROM ccp_thermal_shadow_candidate.reservations h
 		JOIN public.compute_workloads w ON w.tenant_id=h.tenant_id AND w.workload_id=h.workload_id
 		JOIN public.compute_allocations a ON a.allocation_id=h.allocation_id AND a.tenant_id=h.tenant_id AND a.workload_id=h.workload_id AND a.provider_id=h.provider_id
 		JOIN public.compute_operations c ON c.compute_operation_id=h.create_operation_id AND c.tenant_id=h.tenant_id AND c.workload_id=h.workload_id AND c.provider_id=h.provider_id
 		WHERE h.tenant_id=$1 AND h.workload_id=$2 AND h.allocation_id=$3 AND h.provider_id=$4 AND w.project_id=$5 AND a.pool_id=$6 AND h.facility_id=$7`,
 		s.TenantID, s.WorkloadID, s.AllocationID, s.ProviderID, s.ProjectID, s.PoolID, facilityID).Scan(
-		&out.FacilityID, &out.BudgetRevision, &out.BudgetSHA256, &out.DemandSHA256, &out.EvidenceExpiresAt, &out.EvidenceExpired,
-		&out.WorkloadPhase, &out.AllocationPhase, &out.CreateStatus, &out.ReleasePreflightCount)
+		&out.FacilityID, &out.TopologyRevision, &out.BudgetRevision, &out.BudgetSHA256, &out.DemandSHA256, &out.EvidenceExpiresAt, &out.EvidenceExpired,
+		&out.WorkloadPhase, &out.AllocationPhase, &out.CreateStatus, &out.ReleasePreflightCount, &payload, &signature, &hostJSON, &aggregateJSON)
 	if err != nil {
+		return ThermalShadowHoldStatus{}, ErrThermalShadowReleaseUnproven
+	}
+	var aggregate []observation.ThermalConstraintAssessment
+	if json.Unmarshal(hostJSON, &out.HostCharges) != nil || json.Unmarshal(aggregateJSON, &aggregate) != nil ||
+		observation.CheckHistoricalThermalPlacement(s, out.FacilityID, out.TopologyRevision, out.BudgetSHA256, out.DemandSHA256,
+			payload, signature, out.HostCharges, aggregate) != nil {
 		return ThermalShadowHoldStatus{}, ErrThermalShadowReleaseUnproven
 	}
 	out.Held = true

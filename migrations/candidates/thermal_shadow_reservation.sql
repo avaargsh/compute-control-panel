@@ -30,6 +30,13 @@ CREATE TABLE ccp_thermal_shadow_candidate.reservations (
     budget_revision text NOT NULL,
     budget_sha256 text NOT NULL,
     demand_sha256 text NOT NULL CHECK (demand_sha256 ~ '^sha256:[a-f0-9]{64}$'),
+    -- Historical exact signing bytes, not credentials. The digest binds the
+    -- allocation/host demand; signature trust is checked independently.
+    demand_payload bytea NOT NULL CHECK (octet_length(demand_payload) > 0),
+    demand_signature bytea NOT NULL CHECK (octet_length(demand_signature) = 64),
+    host_charges jsonb NOT NULL CHECK (CASE WHEN pg_catalog.jsonb_typeof(host_charges)='array'
+        THEN pg_catalog.jsonb_array_length(host_charges) > 0 ELSE FALSE END),
+    CHECK (demand_sha256 = 'sha256:' || pg_catalog.encode(pg_catalog.sha256(demand_payload),'hex')),
     recorded_at timestamptz NOT NULL CHECK (pg_catalog.isfinite(recorded_at)),
     evidence_expires_at timestamptz NOT NULL CHECK (pg_catalog.isfinite(evidence_expires_at)),
     CHECK (recorded_at < evidence_expires_at),

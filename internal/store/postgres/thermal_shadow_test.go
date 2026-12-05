@@ -44,10 +44,11 @@ func TestThermalShadowReservationPostgres(t *testing.T) {
 	type hostPlan struct {
 		binding observation.ThermalAllocationBinding
 		host    hostidentity.ObservationScope
+		extra   hostidentity.ObservationScope
 	}
 	plans := make([]hostPlan, 5)
 	facility := "thermal-" + randomSuffix(t)
-	routes := make([]observation.FacilityHostRoute, 0, len(plans))
+	routes := make([]observation.FacilityHostRoute, 0, 2*len(plans))
 	limits := []observation.ThermalBudgetLimit{
 		{Scope: observation.ThermalConstraintScope{Kind: observation.ThermalConstraintFacility}, EnvelopeWatts: 100000},
 		{Scope: observation.ThermalConstraintScope{Kind: observation.ThermalConstraintCDU, SourceID: "shared-source", CDUID: "shared"}, EnvelopeWatts: 20000, CommittedWatts: 8000},
@@ -65,7 +66,10 @@ func TestThermalShadowReservationPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 		host := hostidentity.ObservationScope{TenantID: scope.TenantID, ProviderID: scope.ProviderID, HostID: fmt.Sprintf("host-%d", i), ClusterScope: "cluster-a", NodeUID: fmt.Sprintf("node-%d", i)}
-		plans[i] = hostPlan{binding, host}
+		extra := host
+		extra.HostID += "-extra"
+		extra.NodeUID += "-extra"
+		plans[i] = hostPlan{binding, host, extra}
 		domain := fmt.Sprintf("domain-%d", i)
 		domains = append(domains, domain)
 		// Constructors only: intentionally unusable HTTPS destinations. No
@@ -75,6 +79,11 @@ func TestThermalShadowReservationPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 		routes = append(routes, observation.FacilityHostRoute{Host: host, FacilityID: facility, RackID: fmt.Sprintf("rack-%d", i), PowerDomainIDs: []string{"power"}, CoolingDomainIDs: []string{domain}, Redfish: reader})
+		extraReader, err := observation.NewRedfishReader(observation.RedfishConfig{Endpoint: fmt.Sprintf("https://bmc-extra-%d.example.invalid", i), SourceID: fmt.Sprintf("bmc-extra-%d", i), ChassisID: "1", Roots: x509.NewCertPool(), Username: "fixture", Password: "fixture", TTL: time.Minute})
+		if err != nil {
+			t.Fatal(err)
+		}
+		routes = append(routes, observation.FacilityHostRoute{Host: extra, FacilityID: facility, RackID: fmt.Sprintf("rack-%d-extra", i), PowerDomainIDs: []string{"power"}, CoolingDomainIDs: []string{domain}, Redfish: extraReader})
 		limits = append(limits, observation.ThermalBudgetLimit{Scope: observation.ThermalConstraintScope{Kind: observation.ThermalConstraintDomain, DomainID: domain}, EnvelopeWatts: 20000})
 	}
 	cdu, err := observation.NewCDURedfishReader(observation.CDURedfishConfig{Endpoint: "https://shared-cdu.example.invalid", SourceID: "shared-source", CDUID: "shared", Roots: x509.NewCertPool(), Username: "fixture", Password: "fixture", TTL: time.Minute})
@@ -113,9 +122,14 @@ func TestThermalShadowReservationPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 		sum := sha256.Sum256(bb)
+		hosts := []observation.HostThermalDemand{{Host: plans[i].host, UpperWatts: watts}}
+		if watts > 1 {
+			hosts[0].UpperWatts = watts / 2
+			hosts = append(hosts, observation.HostThermalDemand{Host: plans[i].extra, UpperWatts: watts - watts/2})
+		}
 		d := observation.ThermalDemandClaim{KeyID: "demand-key", Allocation: plans[i].binding, BudgetSHA256: "sha256:" + hex.EncodeToString(sum[:]), Demand: observation.ThermalDemand{
 			TopologyRevision: "topology-1", FacilityID: facility, DemandRevision: fmt.Sprintf("demand-%d", i), AuthorityID: "profile-owner", EvidenceID: fmt.Sprintf("profile-%d", i),
-			ObservedAt: now.Add(-time.Second), ExpiresAt: expires, Hosts: []observation.HostThermalDemand{{Host: plans[i].host, UpperWatts: watts}}}}
+			ObservedAt: now.Add(-time.Second), ExpiresAt: expires, Hosts: hosts}}
 		dbb, err := observation.ThermalDemandSigningBytes(d)
 		if err != nil {
 			t.Fatal(err)
@@ -140,15 +154,17 @@ func TestThermalShadowReservationPostgres(t *testing.T) {
 	}
 	counts := func(wantReservations, wantCharges int, wantCDU int64) {
 		t.Helper()
-		var reservations, charges int
+		var reservations, charges, hostCharges int
 		var watts int64
 		if err := db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM ccp_thermal_shadow_candidate.reservations WHERE facility_id=$1),
-			count(*),COALESCE(sum(watts) FILTER (WHERE scope_kind='cdu'),0)
-			FROM ccp_thermal_shadow_candidate.charges WHERE facility_id=$1`, facility).Scan(&reservations, &charges, &watts); err != nil {
+			count(*),COALESCE(sum(watts) FILTER (WHERE scope_kind='cdu'),0),
+			(SELECT COALESCE(sum(pg_catalog.jsonb_array_length(host_charges)),0)
+			 FROM ccp_thermal_shadow_candidate.reservations WHERE facility_id=$1)
+			FROM ccp_thermal_shadow_candidate.charges WHERE facility_id=$1`, facility).Scan(&reservations, &charges, &watts, &hostCharges); err != nil {
 			t.Fatal(err)
 		}
-		if reservations != wantReservations || charges != wantCharges || watts != wantCDU {
-			t.Fatalf("reservations/charges/CDU watts = %d/%d/%d, want %d/%d/%d", reservations, charges, watts, wantReservations, wantCharges, wantCDU)
+		if reservations != wantReservations || charges != wantCharges || watts != wantCDU || hostCharges != 6*wantReservations {
+			t.Fatalf("reservations/charges/CDU watts/host charges = %d/%d/%d/%d, want %d/%d/%d/%d", reservations, charges, watts, hostCharges, wantReservations, wantCharges, wantCDU, 6*wantReservations)
 		}
 	}
 	deny(v0, ErrThermalShadowUnproven) // independent facility pin is required
@@ -283,6 +299,23 @@ func TestThermalShadowReservationPostgres(t *testing.T) {
 	deny(sign(winner, 7000, longExpiry, budget), ErrIdempotencyConflict)
 	counts(1, 3, 8000)
 
+	recovered, err := r.InspectThermalShadowHold(ctx, plans[winner].binding.Scope, facility)
+	if err != nil || !recovered.Held || recovered.TopologyRevision != "topology-1" ||
+		!slices.Equal(recovered.HostCharges, win.Assessment().HostCharges) || len(recovered.HostCharges) != 6 {
+		t.Fatalf("multi-host placement recovery %+v %v", recovered, err)
+	}
+	// Reusing a topology revision with different rack mapping must not
+	// reinterpret an existing signed demand even if the aggregate is equal.
+	originalTopology := topology
+	changedRoutes := slices.Clone(routes)
+	changedRoutes[2*winner].RackID = "different-rack"
+	topology, err = observation.NewFacilityTopology("topology-1", changedRoutes, []observation.FacilityCDURoute{{FacilityID: facility, CoolingDomainIDs: domains, Redfish: cdu}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deny(sign(winner, 8000, longExpiry, budget), ErrIdempotencyConflict)
+	topology = originalTopology
+
 	// An exact 4 kW remaining charge fits; its evidence expiry cannot make
 	// capacity available. The subsequent 1 W charge must still fail.
 	fill := sign(loser, 4000, dbNow().Add(3*time.Second), budget)
@@ -312,6 +345,16 @@ func TestThermalShadowReservationPostgres(t *testing.T) {
 	}
 	counts(2, 6, 12000)
 	checkThermalShadowReleasePreflight(t, ctx, db, r, plans[loser].binding, facility)
+	afterRelease, err := r.InspectThermalShadowHold(ctx, plans[loser].binding.Scope, facility)
+	if err != nil || !afterRelease.Held || !afterRelease.EvidenceExpired ||
+		!slices.Equal(afterRelease.HostCharges, fill.Assessment().HostCharges) {
+		t.Fatalf("expired placement changed after release preflight %+v %v", afterRelease, err)
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE ccp_thermal_shadow_candidate.reservations SET host_charges='[]'::jsonb WHERE allocation_id=$1", plans[winner].binding.Scope.AllocationID); err == nil {
+		t.Fatal("host evidence rewrite unexpectedly accepted")
+	}
+	t.Log("thermal_shadow_placement=PASS postgres=real hosts_per_hold=2 shared_cdu=12000 historical_manifest=immutable topology_drift=denied physical_release=false")
+
 	deny(sign(2, 1, longExpiry, budget), ErrThermalShadowExceeded)
 	counts(2, 6, 12000)
 	t.Log("thermal_shadow=PASS postgres=real shared_cdu=12000 concurrent_winners=1 replay=immutable rollback=atomic expired_holds=retained production_gate=false")

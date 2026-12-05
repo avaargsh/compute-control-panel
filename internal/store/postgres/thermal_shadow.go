@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -85,6 +86,14 @@ func reserveThermalShadowTx(ctx context.Context, tx *sql.Tx, v observation.Verif
 	if !b.Valid() || a.Admitted || len(a.Constraints) == 0 || budgetDigest == "" || demandDigest == "" {
 		return false, ErrThermalShadowUnproven
 	}
+	payload, signature := v.DemandEvidence()
+	if err := observation.CheckHistoricalThermalPlacement(b.Scope, a.FacilityID, a.TopologyRevision, budgetDigest, demandDigest, payload, signature, a.HostCharges, a.Constraints); err != nil {
+		return false, ErrThermalShadowUnproven
+	}
+	hostJSON, err := json.Marshal(a.HostCharges)
+	if err != nil {
+		return false, ErrThermalShadowUnproven
+	}
 	if a.Outcome != observation.ThermalBudgetWithinDeclared && a.Outcome != observation.ThermalBudgetExceeded {
 		return false, ErrThermalShadowUnproven
 	}
@@ -94,7 +103,7 @@ func reserveThermalShadowTx(ctx context.Context, tx *sql.Tx, v observation.Verif
 	// READ COMMITTED gives each subsequent statement a fresh snapshot.
 	var topology, revision, digest string
 	var budgetExpiry time.Time
-	err := tx.QueryRowContext(ctx, `SELECT topology_revision,budget_revision,budget_sha256,expires_at
+	err = tx.QueryRowContext(ctx, `SELECT topology_revision,budget_revision,budget_sha256,expires_at
 		FROM ccp_thermal_shadow_candidate.facility_budgets WHERE facility_id=$1 FOR UPDATE`, a.FacilityID).Scan(&topology, &revision, &digest, &budgetExpiry)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, ErrThermalShadowUnproven
@@ -135,11 +144,13 @@ func reserveThermalShadowTx(ctx context.Context, tx *sql.Tx, v observation.Verif
 	// facilities. The locked authoritative CREATE serializes that key too.
 	var oldFacility, oldBudget, oldDemand string
 	var oldExpiry time.Time
-	err = tx.QueryRowContext(ctx, `SELECT facility_id,budget_sha256,demand_sha256,evidence_expires_at
+	var exactPlacement bool
+	err = tx.QueryRowContext(ctx, `SELECT facility_id,budget_sha256,demand_sha256,evidence_expires_at,
+		demand_payload=$3 AND demand_signature=$4 AND host_charges=$5::jsonb
 		FROM ccp_thermal_shadow_candidate.reservations WHERE allocation_id=$1 AND tenant_id=$2`,
-		b.Scope.AllocationID, b.Scope.TenantID).Scan(&oldFacility, &oldBudget, &oldDemand, &oldExpiry)
+		b.Scope.AllocationID, b.Scope.TenantID, payload, signature, hostJSON).Scan(&oldFacility, &oldBudget, &oldDemand, &oldExpiry, &exactPlacement)
 	if err == nil {
-		if oldFacility != a.FacilityID || oldBudget != budgetDigest || oldDemand != demandDigest {
+		if oldFacility != a.FacilityID || oldBudget != budgetDigest || oldDemand != demandDigest || !exactPlacement {
 			return false, ErrIdempotencyConflict
 		}
 		var count int
@@ -190,10 +201,11 @@ func reserveThermalShadowTx(ctx context.Context, tx *sql.Tx, v observation.Verif
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO ccp_thermal_shadow_candidate.reservations
 		(allocation_id,tenant_id,workload_id,provider_id,generation,create_operation_id,workload_version,allocation_version,
-		 facility_id,topology_revision,budget_revision,budget_sha256,demand_sha256,recorded_at,evidence_expires_at)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+		 facility_id,topology_revision,budget_revision,budget_sha256,demand_sha256,recorded_at,evidence_expires_at,
+		 demand_payload,demand_signature,host_charges)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb)`,
 		b.Scope.AllocationID, b.Scope.TenantID, b.Scope.WorkloadID, b.Scope.ProviderID, b.Generation, b.CreateOperationID, b.WorkloadVersion, b.AllocationVersion,
-		a.FacilityID, a.TopologyRevision, a.BudgetRevision, budgetDigest, demandDigest, now, expires)
+		a.FacilityID, a.TopologyRevision, a.BudgetRevision, budgetDigest, demandDigest, now, expires, payload, signature, hostJSON)
 	if err != nil {
 		return false, err
 	}

@@ -122,10 +122,11 @@ func thermalSignerExpiry(now, observed, expires time.Time, authority, keyID stri
 // Its time window does not prove allocation/key/revision currency after
 // verification. It carries no authorization, reservation or safety permit.
 type VerifiedThermalAssessment struct {
-	assessment                 ThermalBudgetAssessment
-	allocation                 ThermalAllocationBinding
-	budgetSHA256, demandSHA256 string
-	verifiedAt                 time.Time
+	assessment                     ThermalBudgetAssessment
+	allocation                     ThermalAllocationBinding
+	budgetSHA256, demandSHA256     string
+	verifiedAt                     time.Time
+	demandPayload, demandSignature []byte
 }
 
 func (v VerifiedThermalAssessment) Assessment() ThermalBudgetAssessment {
@@ -134,6 +135,7 @@ func (v VerifiedThermalAssessment) Assessment() ThermalBudgetAssessment {
 	}
 	out := v.assessment
 	out.Constraints = slices.Clone(out.Constraints)
+	out.HostCharges = slices.Clone(out.HostCharges)
 	return out
 }
 
@@ -141,6 +143,13 @@ func (v VerifiedThermalAssessment) Allocation() ThermalAllocationBinding { retur
 
 func (v VerifiedThermalAssessment) Digests() (budget, demand string) {
 	return v.budgetSHA256, v.demandSHA256
+}
+
+// DemandEvidence returns independent copies of the exact domain-separated
+// signed demand bytes and signature. This is historical evidence, not a
+// currently trusted public key or an independent placement attestation.
+func (v VerifiedThermalAssessment) DemandEvidence() (payload, signature []byte) {
+	return slices.Clone(v.demandPayload), slices.Clone(v.demandSignature)
 }
 
 func (v VerifiedThermalAssessment) FreshAt(now time.Time) bool {
@@ -209,5 +218,6 @@ func (t *FacilityTopology) AssessSignedThermalBudget(now time.Time,
 		}
 	}
 	return VerifiedThermalAssessment{assessment: assessment, allocation: p.Allocation,
-		budgetSHA256: digest, demandSHA256: thermalPayloadDigest(dPayload), verifiedAt: now}, nil
+		budgetSHA256: digest, demandSHA256: thermalPayloadDigest(dPayload), verifiedAt: now,
+		demandPayload: dPayload, demandSignature: slices.Clone(dSignature)}, nil
 }

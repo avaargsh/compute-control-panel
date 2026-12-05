@@ -281,6 +281,7 @@ jobs:
           grep -F 'thermal_shadow=PASS postgres=real shared_cdu=12000 concurrent_winners=1 replay=immutable rollback=atomic expired_holds=retained production_gate=false' "$log"
           grep -F 'thermal_shadow_release_preflight=PASS postgres=real recorded_absence=exact immutable_history=true revoked_replay=denied hold_retained=true physical_release=false' "$log"
           grep -F 'thermal_shadow_claim_coverage=PASS postgres=real expected_devices=2 partial=denied rollback=atomic replay=immutable physical_release=false' "$log"
+          grep -F 'thermal_shadow_placement=PASS postgres=real hosts_per_hold=2 shared_cdu=12000 historical_manifest=immutable topology_drift=denied physical_release=false' "$log"
           grep -Eq '^--- PASS: TestThermalShadowReservationPostgres ' "$log"
           if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
       - name: Require native NVML CPU stub fixture (no skip)

@@ -671,3 +671,57 @@ authenticated physical deallocation and authoritative terminal lifecycle
 evidence. A whole-Allocation refund and budget revision rollover remain
 blocked until these are established. No production schema, API, or OT
 control is introduced.
+
+## Phase 4B3B.2a: immutable declared host placement and charge provenance
+
+The previous candidate persisted only an aggregate constraint sum. That
+made it impossible to recover which hosts were declared, how each host was
+charged, or distinguish an equal aggregate produced by a different rack
+route. The next candidate preserves exact host provenance without changing
+the existing capacity accounting or lifecycle authority.
+
+- Thermal assessment derives deterministic `HostCharges` from the **same**
+  constraint loop used for aggregate arithmetic: independent HostIdentity
+  scope (tenant/provider/host/cluster/Node UID), provisioned rack, exact
+  facility/cooling-domain/CDU key and full host upper-bound watts. The shared
+  CDU scope is still counted once per host even across overlapping domains.
+  Watts repeated across different constraint scopes are not additive energy.
+- The verified assessment copies the signed demand bytes/signature and host
+  contribution projection; callers cannot mutate the receipt via accessors.
+  The isolated candidate reservation persists the exact domain-separated
+  demand bytes, original signature and host contribution array in its existing
+  immutable row, atomically with aggregate charges. PostgreSQL checks the
+  payload SHA-256 and signature length; the original signature was checked
+  by the verified assessment, not by SQL. No endpoint credentials are stored.
+- Exact replay must match original demand bytes, signature, complete
+  host-to-constraint projection and aggregate charges. Even a same-revision
+  rack drift with identical aggregate watts conflicts. An independently
+  authorized topology remains mandatory: v1 signs the topology **revision**,
+  not a canonical digest of the topology content. This does not prevent
+  an operator from misprovisioning new allocations under the same revision.
+- The existing scoped hold-inspection query loads original placement and
+  aggregate charges in one statement. It checks the canonical payload and
+  digest, exact allocation scope, facility/revision and budget digest, the
+  complete declared host set and per-host watts, unique constraint scopes,
+  consistent racks, mandatory facility/domain/CDU coverage and exact aggregate
+  sums with overflow checks. Historical inspection does not reauthenticate
+  signer trust or query live topology. An inconsistent/missing projection
+  yields an error, never an availability or release decision. Every hold,
+  including expired holds and full Claim preflights, remains charged.
+- Candidate schema only: no numbered migration or upgrade of deployed
+  schema, no new writer role, admission path, scheduler, or OT writes.
+
+The mandatory disposable PostgreSQL test now reserves two declared hosts in
+different racks per successful hold. Two competing 8 kW allocations still
+share 12 kW CDU capacity (one winner, exact 4 kW remainder); the test requires
+atomic rollback, six host contributions per successful hold, exact recovery
+and changed rack replay rejection. Expired evidence and Claim preflight must
+not alter the original host projection or return capacity. Fixtures represent
+declared placement, not physical hardware allocation.
+
+Next gate: independently authenticated, whole-Allocation actual device /
+Pod / Claim / host inventory covering the persisted demand manifest, including
+non-DRA workloads. Actual placement may differ from the signed proposal:
+neither the proposal nor its conserved charge sum proves the entire Allocation
+was released. Whole-Allocation terminal authority, physical deallocation,
+reconciliation and refunds are still held.

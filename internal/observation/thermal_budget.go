@@ -71,6 +71,17 @@ type ThermalConstraintAssessment struct {
 	Fits                                                       bool
 }
 
+// ThermalHostCharge explains a host's full upper bound charged to one
+// facility/cooling constraint. Repeated watts across different scopes are
+// intentional, not additive physical energy. This is declared placement,
+// not observed device assignment.
+type ThermalHostCharge struct {
+	Host   hostidentity.ObservationScope
+	RackID string
+	Scope  ThermalConstraintScope
+	Watts  int64
+}
+
 type ThermalBudgetAssessment struct {
 	Outcome                                             ThermalBudgetOutcome
 	TopologyRevision, FacilityID                        string
@@ -78,6 +89,7 @@ type ThermalBudgetAssessment struct {
 	DemandRevision, DemandAuthorityID, DemandEvidenceID string
 	BudgetObservedAt, DemandObservedAt, ExpiresAt       time.Time
 	Constraints                                         []ThermalConstraintAssessment
+	HostCharges                                         []ThermalHostCharge
 	Admitted                                            bool // Always false: this assessment conveys no grant.
 }
 
@@ -139,6 +151,7 @@ func (t *FacilityTopology) AssessThermalBudget(now time.Time, budget ThermalBudg
 
 	seen := make(map[facilityHostKey]bool, len(demand.Hosts))
 	totals := make(map[ThermalConstraintScope]int64)
+	var hostCharges []ThermalHostCharge
 	for _, h := range demand.Hosts {
 		key := facilityKey(h.Host)
 		r, found := t.routes[key]
@@ -162,6 +175,7 @@ func (t *FacilityTopology) AssessThermalBudget(now time.Time, budget ThermalBudg
 				return unproven, ErrThermalBudgetUnproven
 			}
 			totals[scope] += h.UpperWatts
+			hostCharges = append(hostCharges, ThermalHostCharge{Host: h.Host, RackID: r.RackID, Scope: scope, Watts: h.UpperWatts})
 		}
 	}
 
@@ -170,7 +184,7 @@ func (t *FacilityTopology) AssessThermalBudget(now time.Time, budget ThermalBudg
 		BudgetRevision: budget.BudgetRevision, BudgetAuthorityID: budget.AuthorityID, BudgetEvidenceID: budget.EvidenceID,
 		DemandRevision: demand.DemandRevision, DemandAuthorityID: demand.AuthorityID, DemandEvidenceID: demand.EvidenceID,
 		BudgetObservedAt: budget.ObservedAt, DemandObservedAt: demand.ObservedAt, ExpiresAt: budget.ExpiresAt,
-		Constraints: make([]ThermalConstraintAssessment, 0, len(totals)),
+		Constraints: make([]ThermalConstraintAssessment, 0, len(totals)), HostCharges: hostCharges,
 	}
 	if demand.ExpiresAt.Before(result.ExpiresAt) {
 		result.ExpiresAt = demand.ExpiresAt
@@ -186,17 +200,33 @@ func (t *FacilityTopology) AssessThermalBudget(now time.Time, budget ThermalBudg
 		result.Constraints = append(result.Constraints, c)
 	}
 	sort.Slice(result.Constraints, func(i, j int) bool {
-		a, b := result.Constraints[i].Scope, result.Constraints[j].Scope
-		if a.Kind != b.Kind {
-			return a.Kind < b.Kind
+		return thermalScopeLess(result.Constraints[i].Scope, result.Constraints[j].Scope)
+	})
+	sort.Slice(result.HostCharges, func(i, j int) bool {
+		a, b := result.HostCharges[i], result.HostCharges[j]
+		if a.Host.TenantID != b.Host.TenantID {
+			return a.Host.TenantID < b.Host.TenantID
 		}
-		if a.DomainID != b.DomainID {
-			return a.DomainID < b.DomainID
+		if a.Host.ProviderID != b.Host.ProviderID {
+			return a.Host.ProviderID < b.Host.ProviderID
 		}
-		if a.SourceID != b.SourceID {
-			return a.SourceID < b.SourceID
+		if a.Host.HostID != b.Host.HostID {
+			return a.Host.HostID < b.Host.HostID
 		}
-		return a.CDUID < b.CDUID
+		return thermalScopeLess(a.Scope, b.Scope)
 	})
 	return result, nil
+}
+
+func thermalScopeLess(a, b ThermalConstraintScope) bool {
+	if a.Kind != b.Kind {
+		return a.Kind < b.Kind
+	}
+	if a.DomainID != b.DomainID {
+		return a.DomainID < b.DomainID
+	}
+	if a.SourceID != b.SourceID {
+		return a.SourceID < b.SourceID
+	}
+	return a.CDUID < b.CDUID
 }
