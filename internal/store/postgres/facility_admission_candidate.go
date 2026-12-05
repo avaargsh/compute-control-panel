@@ -16,19 +16,23 @@ import (
 // facility admission. CREATE already dispatched a suspended Job using the
 // pre-dispatch commitment. Re-evaluate the exact committed set, not a second
 // reservation and never an idempotent reserve/commit replay. The administrative
-// envelope establishes conservative coverage; real topology issuance and
-// native evidence source authentication remain outside this candidate. The result is
-// valid only for this observation and transaction, not permission to mutate
+// envelope establishes conservative coverage. An independently registered
+// adapter key authenticates the snapshot, but real topology/source issuance
+// remains outside this candidate. The result is valid only for this
+// observation and transaction, not permission to mutate
 // Kueue status later. In particular no Retry/Rejected is sent to active Jobs.
-func (r *Repository) assessFacilityAdmissionCandidate(ctx context.Context, p facilityReserveRequest, e provider.KueueJobEvidence, checkName, clusterQueue string) (bool, error) {
+func (r *Repository) assessFacilityAdmissionCandidate(ctx context.Context, p facilityReserveRequest, signed provider.SignedFacilityAdmissionObservation) (bool, error) {
 	demands, err := canonicalFacilityDemands(p)
 	if err != nil {
 		return false, err
 	}
-	if err := provider.AssessFacilityAdmissionPending(e, checkName, clusterQueue); err != nil {
+	o := signed.Observation
+	e := o.Evidence
+	if err := provider.AssessFacilityAdmissionPending(e, o.CheckName, o.ClusterQueue); err != nil {
 		return false, err
 	}
-	if e.TenantID != p.TenantID || e.WorkloadID != p.WorkloadID || e.DesiredGeneration != uint64(p.Generation) {
+	if o.TenantID != p.TenantID || o.ProviderID != p.ProviderID || o.AllocationID != p.AllocationID ||
+		e.TenantID != p.TenantID || e.WorkloadID != p.WorkloadID || e.DesiredGeneration != uint64(p.Generation) {
 		return false, errFacilityFence
 	}
 
@@ -49,8 +53,22 @@ func (r *Repository) assessFacilityAdmissionCandidate(ctx context.Context, p fac
 		return false, err
 	}
 	if create.Status != operation.Succeeded || create.ReconcileRequired || create.CleanupRequired ||
+		o.CreateOperationID != create.ID || o.RequestDigest != create.RequestDigest ||
 		create.ProviderResourceID != e.Job.Namespace+"/"+e.Job.Name || create.ProviderResourceUID != e.Job.UID {
 		return false, errFacilityFence
+	}
+	// Lock the independently provisioned source row until the assessment
+	// ends. A revocation that wins the lock becomes visible before success.
+	policy, err := lockFacilityAdmissionSource(ctx, tx, p, o)
+	if err != nil {
+		return false, err
+	}
+	var now time.Time
+	if err := tx.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
+		return false, err
+	}
+	if err := provider.VerifyFacilityAdmissionSource(signed, policy, now); err != nil {
+		return false, err
 	}
 	// The accepted CREATE and immutable acknowledged Job pin must agree.
 	// Query all binding fields, not just a caller-supplied name or UID.
@@ -88,12 +106,12 @@ func (r *Repository) assessFacilityAdmissionCandidate(ctx context.Context, p fac
 		if err != nil {
 			return false, err
 		}
-		if err := requireFacilityTelemetryCandidate(ctx, tx, l); err != nil {
+		if err := requireFacilityTelemetryCandidate(ctx, tx, &l); err != nil {
 			return false, err
 		}
 		proof := receipts[d.Domain]
-		if l.snapshot.Revision != d.Revision || l.digest != proof.digest ||
-			!l.validUntil.Equal(proof.validUntil) || l.qualificationState != "QUALIFIED" ||
+		if !currentFacilityTelemetry(l, proof.telemetry, proof.commitRevision, proof.commitDigest, proof.commitValidUntil) ||
+			l.qualificationState != "QUALIFIED" ||
 			l.qualificationEvidenceType != "REAL" || !l.qualification.same(proof.qualification) || !topology.same(proof.topology) {
 			return false, errFacilityFence
 		}
@@ -109,8 +127,12 @@ func (r *Repository) assessFacilityAdmissionCandidate(ctx context.Context, p fac
 			return false, errFacilityCapacity
 		}
 	}
-	var now time.Time
 	if err := tx.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
+		return false, err
+	}
+	// An assertion that expired while waiting for another domain lock
+	// cannot be revived by its successful initial signature verification.
+	if err := provider.VerifyFacilityAdmissionSource(signed, policy, now); err != nil {
 		return false, err
 	}
 	if !now.Before(topology.validUntil) {
@@ -125,4 +147,31 @@ func (r *Repository) assessFacilityAdmissionCandidate(ctx context.Context, p fac
 		return false, err
 	}
 	return true, nil
+}
+
+func lockFacilityAdmissionSource(ctx context.Context, tx *sql.Tx, p facilityReserveRequest, o provider.FacilityAdmissionObservation) (provider.FacilityAdmissionSourcePolicy, error) {
+	var policy provider.FacilityAdmissionSourcePolicy
+	var maxAge int64
+	var state string
+	var key []byte
+	err := tx.QueryRowContext(ctx, `SELECT s.tenant_id,s.provider_id,s.cluster_scope,s.namespace,s.source_id,s.key_id,
+		s.check_name,s.cluster_queue,s.public_key,s.valid_from,s.valid_until,s.maximum_age_seconds,s.state
+		FROM public.compute_facility_admission_sources s JOIN public.compute_providers p
+		ON p.provider_id=s.provider_id AND p.cluster_scope=s.cluster_scope
+		WHERE s.tenant_id=$1 AND s.provider_id=$2 AND s.cluster_scope=$3 AND s.namespace=$4
+		AND s.source_id=$5 AND s.key_id=$6 FOR SHARE OF s`,
+		p.TenantID, p.ProviderID, o.ClusterScope, o.Evidence.Job.Namespace, o.SourceID, o.KeyID).
+		Scan(&policy.TenantID, &policy.ProviderID, &policy.ClusterScope, &policy.Namespace, &policy.SourceID,
+			&policy.KeyID, &policy.CheckName, &policy.ClusterQueue, &key, &policy.ValidFrom,
+			&policy.ValidUntil, &maxAge, &state)
+	if errors.Is(err, sql.ErrNoRows) {
+		return provider.FacilityAdmissionSourcePolicy{}, provider.ErrInvalidFacilityAdmissionEvidence
+	}
+	if err != nil {
+		return provider.FacilityAdmissionSourcePolicy{}, err
+	}
+	policy.PublicKey = key
+	policy.MaximumAge = time.Duration(maxAge) * time.Second
+	policy.Revoked = state != "ACTIVE"
+	return policy, nil
 }

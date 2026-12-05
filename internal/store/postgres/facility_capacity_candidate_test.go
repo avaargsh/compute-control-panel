@@ -6,6 +6,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"slices"
@@ -544,16 +547,29 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 	// Signed domain inputs are provisioned only in this disposable candidate.
 	// The signature is not physical measurement evidence: these are synthetic
 	// signed samples, not meter/CDU observations.
-	provisionTelemetry := func(d facilityDemand) ed25519.PrivateKey {
+	provisionTelemetrySource := func(d facilityDemand, sourceID string) ed25519.PrivateKey {
 		t.Helper()
 		pub, key, err := ed25519.GenerateKey(nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		exec(`UPDATE public.compute_facility_capacity_domains SET telemetry_mode='SIGNED',
-			telemetry_source_id=$2,telemetry_public_key=$3,telemetry_source_state='ACTIVE'
-			WHERE domain_id=$1 AND kind=$4`, d.Domain.ID, "meter-"+d.Domain.ID, []byte(pub), d.Domain.Kind)
+		if changed, err := repo.registerFacilityTelemetrySourceCandidate(ctx, d.Domain, sourceID, pub); !changed || err != nil {
+			t.Fatalf("enroll telemetry source: %t %v", changed, err)
+		}
+		if changed, err := reconnected.registerFacilityTelemetrySourceCandidate(ctx, d.Domain, sourceID, pub); changed || err != nil {
+			t.Fatalf("replay telemetry enrollment: %t %v", changed, err)
+		}
 		return key
+	}
+	provisionTelemetry := func(d facilityDemand) ed25519.PrivateKey {
+		t.Helper()
+		return provisionTelemetrySource(d, "meter-"+d.Domain.ID)
+	}
+	revokeTelemetry := func(d facilityDemand) {
+		t.Helper()
+		if changed, err := repo.revokeFacilityTelemetrySourceCandidate(ctx, d.Domain, "meter-"+d.Domain.ID); !changed || err != nil {
+			t.Fatalf("revoke telemetry source: %t %v", changed, err)
+		}
 	}
 	makeSample := func(d facilityDemand, rev, watts int64) facility.TelemetrySample {
 		t.Helper()
@@ -587,6 +603,7 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 	missingTelemetry := newRequest(mp, mc)
 	assertDenied(missingTelemetry, errFacilityFence)
 	powerSample := makeSample(mp, 2, 40_000)
+	powerSample.ValidUntil = powerSample.ObservedAt.Add(5 * time.Second)
 	coolingSample := makeSample(mc, 2, 40_000)
 	applyTelemetry(powerSample, ckey, false, errFacilityFence)
 	badSample := powerSample
@@ -644,11 +661,24 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 		t.Fatalf("signed reserve: %t %v", changed, err)
 	}
 	assertState(signedHold, "RESERVED", 2)
-	exec("UPDATE public.compute_facility_capacity_domains SET telemetry_source_state='REVOKED' WHERE domain_id=$1", mp.Domain.ID)
+	// Real database time, not a fabricated receipt: let the original signed
+	// sample expire while its durable held watts remain charged.
+	for {
+		var now time.Time
+		if err := db.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
+			t.Fatal(err)
+		}
+		if !now.Before(powerSample.ValidUntil) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
 	assertCommitDenied(signedHold, errFacilityFence)
-	applyTelemetry(makeSample(mp, 3, 40000), pkey, false, errFacilityFence)
 	assertState(signedHold, "RESERVED", 2)
-	exec("UPDATE public.compute_facility_capacity_domains SET telemetry_source_state='ACTIVE' WHERE domain_id=$1", mp.Domain.ID)
 	// A signed outage is accepted as new evidence but blocks new decisions.
 	outage := makeSample(mp, 3, 0)
 	outage.Quality = facility.TelemetryUnavailable
@@ -683,6 +713,250 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 	}
 	assertState(signedHold, "RESERVED", 2)
 	assertState(freshSigned, "COMMITTED", 2)
+	// Same original trusted source; a derated budget is still insufficient.
+	applyTelemetry(makeSample(mp, 6, 15_000), pkey, true, nil)
+	assertCommitDenied(signedHold, errFacilityCapacity)
+	assertState(signedHold, "RESERVED", 2)
+	refreshed := makeSample(mp, 7, 40_000)
+	applyTelemetry(refreshed, pkey, true, nil)
+	if changed, err := reconnected.commitFacilityCandidate(ctx, signedHold); !changed || err != nil {
+		t.Fatalf("commit original allocation after telemetry refresh: %t %v", changed, err)
+	}
+	assertState(signedHold, "COMMITTED", 2)
+	originalBytes, err := facility.CanonicalTelemetry(powerSample)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refreshBytes, err := facility.CanonicalTelemetry(refreshed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var preserved int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM public.compute_facility_capacity_reservations
+		WHERE allocation_id=$1 AND domain_id=$2 AND domain_revision=2 AND evidence_digest=$3
+		AND commit_domain_revision=7 AND commit_evidence_digest=$4 AND watts=10000
+		AND committed_at>=evidence_valid_until AND committed_at<commit_evidence_valid_until`,
+		signedHold.AllocationID, mp.Domain.ID, telemetryDigest(originalBytes), telemetryDigest(refreshBytes)).Scan(&preserved); err != nil || preserved != 1 {
+		t.Fatalf("independent original and commit evidence: %d %v", preserved, err)
+	}
+	var charged int64
+	if err := db.QueryRowContext(ctx, `SELECT COALESCE(sum(watts),0)::bigint FROM public.compute_facility_capacity_accounting
+		WHERE domain_id=$1 AND accounting_state='COMMITTED'`, mp.Domain.ID).Scan(&charged); err != nil || charged != 20_000 {
+		t.Fatalf("refresh must not deduct again: %d %v", charged, err)
+	}
+	// Independent source-governance domain: do not restore a revoked identity
+	// just to continue the rolling-telemetry exercise above.
+	gp := seed("governed-power", facility.Power, 40_000)
+	gc := seed("governed-cooling", facility.Cooling, 40_000)
+	oldID := "meter-" + gp.Domain.ID
+	oldKey := provisionTelemetry(gp)
+	oldPub := oldKey.Public().(ed25519.PublicKey)
+	nextPub, nextKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextID := oldID + "-v2"
+	assertEnrollmentDenied := func(id string, key ed25519.PublicKey) {
+		t.Helper()
+		if changed, err := repo.registerFacilityTelemetrySourceCandidate(ctx, gp.Domain, id, key); changed || !errors.Is(err, errFacilityFence) {
+			t.Fatalf("source enrollment conflict %s: %t %v", id, changed, err)
+		}
+	}
+	assertEnrollmentDenied(oldID, nextPub)
+	assertEnrollmentDenied(nextID, nextPub) // no overlapping active sources
+	assertEnrollmentDenied("bad\nsource", nextPub)
+	assertEnrollmentDenied("short-key", nextPub[:1])
+	oldSample := makeSample(gp, 2, 40_000)
+	beforeEnrollment := oldSample
+	beforeEnrollment.ObservedAt = oldSample.ObservedAt.Add(-time.Second)
+	beforeEnrollment.ValidUntil = beforeEnrollment.ObservedAt.Add(time.Minute)
+	applyTelemetry(beforeEnrollment, oldKey, false, errFacilityFence)
+	applyTelemetry(oldSample, oldKey, true, nil)
+	gp.Revision = 2
+	oldHold := newRequest(gp, gc)
+	if changed, err := repo.reserveFacilityCandidate(ctx, oldHold); !changed || err != nil {
+		t.Fatalf("governed reserve: %t %v", changed, err)
+	}
+	// A real row lock, not a cached-policy simulation: revocation wins a
+	// concurrent commit and the held watts remain reserved.
+	revoking, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer revoking.Rollback()
+	if _, err := revoking.ExecContext(ctx, `UPDATE public.compute_facility_telemetry_sources SET state='REVOKED'
+		WHERE domain_id=$1 AND kind=$2 AND source_id=$3`, gp.Domain.ID, gp.Domain.Kind, oldID); err != nil {
+		t.Fatal(err)
+	}
+	governanceResults := make(chan result, 1)
+	go func() {
+		changed, err := reconnected.commitFacilityCandidate(ctx, oldHold)
+		governanceResults <- result{created: changed, err: err}
+	}()
+	for {
+		var waiting int
+		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM pg_catalog.pg_stat_activity
+			WHERE datname=current_database() AND pid<>pg_backend_pid() AND wait_event_type='Lock'
+			AND query LIKE '%FROM public.compute_facility_telemetry_sources%' AND query LIKE '%FOR SHARE%'`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting > 0 {
+			break
+		}
+		select {
+		case out := <-governanceResults:
+			t.Fatalf("commit did not await revocation: %t %v", out.created, out.err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if err := revoking.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if out := <-governanceResults; out.created || !errors.Is(out.err, errFacilityFence) {
+		t.Fatalf("revocation lost trust fence: %t %v", out.created, out.err)
+	}
+	assertState(oldHold, "RESERVED", 2)
+	applyTelemetry(oldSample, oldKey, false, errFacilityFence)
+	applyTelemetry(makeSample(gp, 3, 40_000), oldKey, false, errFacilityFence)
+	assertDenied(newRequest(gp, gc), errFacilityFence)
+	assertEnrollmentDenied(oldID, oldPub)
+	assertEnrollmentDenied(oldID, nextPub)
+	assertEnrollmentDenied(nextID, oldPub) // cannot reuse retired key under another label
+	for _, forbidden := range []string{
+		"UPDATE public.compute_facility_telemetry_sources SET state='ACTIVE' WHERE domain_id='governed-power'",
+		"UPDATE public.compute_facility_telemetry_sources SET public_key=decode(repeat('ab',32),'hex') WHERE domain_id='governed-power'",
+		"UPDATE public.compute_facility_telemetry_sources SET enrolled_at=clock_timestamp()-interval '1 day' WHERE domain_id='governed-power'",
+		"UPDATE public.compute_facility_telemetry_sources SET revoked_at=clock_timestamp() WHERE domain_id='governed-power'",
+		"UPDATE public.compute_facility_capacity_domains SET telemetry_mode='FIXTURE' WHERE domain_id='governed-power'",
+		"DELETE FROM public.compute_facility_telemetry_sources WHERE domain_id='governed-power'",
+		"TRUNCATE public.compute_facility_telemetry_sources CASCADE",
+	} {
+		var refusal *pgconn.PgError
+		if _, err := db.ExecContext(ctx, forbidden); !errors.As(err, &refusal) || refusal.Code != "55000" {
+			t.Fatalf("telemetry governance guard bypassed: %s: %v", forbidden, err)
+		}
+	}
+	if changed, err := reconnected.registerFacilityTelemetrySourceCandidate(ctx, gp.Domain, nextID, nextPub); !changed || err != nil {
+		t.Fatalf("enroll successor: %t %v", changed, err)
+	}
+	if changed, err := repo.revokeFacilityTelemetrySourceCandidate(ctx, gp.Domain, oldID); changed || err != nil {
+		t.Fatalf("historical revocation replay: %t %v", changed, err)
+	}
+	assertDenied(newRequest(gp, gc), errFacilityFence) // old projection cannot authorize successor
+	rollover := makeSample(gp, 3, 40_000)
+	rollover.SourceID = nextID
+	backdated := rollover
+	backdated.ObservedAt = oldSample.ObservedAt
+	backdated.ValidUntil = backdated.ObservedAt.Add(time.Minute)
+	applyTelemetry(backdated, nextKey, false, errFacilityFence)
+	reset := rollover
+	reset.Revision = 2
+	applyTelemetry(reset, nextKey, false, errFacilityFence)
+	applyTelemetry(rollover, oldKey, false, errFacilityFence)
+	applyTelemetry(rollover, nextKey, true, nil)
+	assertCommitDenied(oldHold, errFacilityFence)
+	assertState(oldHold, "RESERVED", 2)
+	gp.Revision = 3
+	newHold := newRequest(gp, gc)
+	if changed, err := repo.reserveFacilityCandidate(ctx, newHold); !changed || err != nil {
+		t.Fatalf("successor reserve: %t %v", changed, err)
+	}
+	if changed, err := reconnected.commitFacilityCandidate(ctx, newHold); !changed || err != nil {
+		t.Fatalf("successor commit: %t %v", changed, err)
+	}
+	assertState(newHold, "COMMITTED", 2)
+	var oldCharged, newCharged int64
+	if err := db.QueryRowContext(ctx, `SELECT
+		COALESCE(sum(watts) FILTER (WHERE accounting_state='RESERVED'),0)::bigint,
+		COALESCE(sum(watts) FILTER (WHERE accounting_state='COMMITTED'),0)::bigint
+		FROM public.compute_facility_capacity_accounting WHERE domain_id=$1`, gp.Domain.ID).
+		Scan(&oldCharged, &newCharged); err != nil || oldCharged != 10000 || newCharged != 10000 {
+		t.Fatalf("rotation changed capacity ownership: %d %d %v", oldCharged, newCharged, err)
+	}
+	var retired, active int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE state='REVOKED' AND revoked_at>=enrolled_at),
+		count(*) FILTER(WHERE state='ACTIVE' AND revoked_at IS NULL)
+		FROM public.compute_facility_telemetry_sources WHERE domain_id=$1`, gp.Domain.ID).
+		Scan(&retired, &active); err != nil || retired != 1 || active != 1 {
+		t.Fatalf("durable source history: %d %d %v", retired, active, err)
+	}
+	t.Log("facility_telemetry_source=PASS postgres=real immutable_identity=true irreversible_revocation=true rotation_fenced=true revocation_race=denied held_retained=true production=false")
+	// Exercise the read-only HTTP contract through the same signed ingest and
+	// global budget transaction. All readings are synthetic, not meter/CDU
+	// evidence; PostgreSQL and its locks/constraints are real.
+	pp := seed("prometheus-power", facility.Power, 30_000)
+	pc := seed("prometheus-cooling", facility.Cooling, 30_000)
+	ppkey, pckey := provisionTelemetry(pp), provisionTelemetry(pc)
+	assertDenied(newRequest(pp, pc), errFacilityFence)
+	readProm := func(d facilityDemand) facility.TelemetrySample {
+		t.Helper()
+		input := makeSample(d, 2, 30_000)
+		observed := input.ObservedAt
+		// Keep the synthetic scrape in the past relative to the adapter evaluation.
+		if _, err := db.ExecContext(ctx, "SELECT pg_sleep(0.01)"); err != nil {
+			t.Fatal(err)
+		}
+		seconds := func(at time.Time) string {
+			return fmt.Sprintf("%d.%06d", at.Unix(), at.Nanosecond()/1000)
+		}
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			eval, err := time.Parse(time.RFC3339Nano, req.URL.Query().Get("time"))
+			if err != nil || req.Method != http.MethodGet || req.URL.Path != "/api/v1/query" {
+				t.Errorf("prometheus request: %v", err)
+				http.Error(w, "invalid fixture request", http.StatusBadRequest)
+				return
+			}
+			metrics := []string{"ccp_facility_operational_watts", "ccp_facility_unmanaged_watts", "ccp_facility_actual_managed_watts", "ccp_facility_observed_timestamp_seconds", "ccp_facility_snapshot_revision"}
+			values := []string{"30000", "15000", "0", seconds(observed), "2"}
+			var result []map[string]any
+			for i, metric := range metrics {
+				for _, timestamp := range []bool{false, true} {
+					labels := map[string]string{"source_id": input.SourceID, "domain_id": d.Domain.ID, "kind": string(d.Domain.Kind), "job": "synthetic", "instance": "fixture:9090"}
+					field, value := metric, values[i]
+					if timestamp {
+						field, value = metric+":timestamp", seconds(observed)
+					} else {
+						labels["__name__"] = metric
+					}
+					labels["ccp_adapter_field"] = field
+					result = append(result, map[string]any{"metric": labels, "value": []any{json.Number(seconds(eval)), value}})
+				}
+			}
+			if err := json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "vector", "result": result}}); err != nil {
+				t.Error(err)
+			}
+		}))
+		defer server.Close()
+		reader, err := facility.NewPrometheusReader(server.URL, input.SourceID, d.Domain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := reader.Read(ctx)
+		if err != nil || s.Quality != facility.TelemetryGood || !s.ObservedAt.Equal(observed) {
+			t.Fatalf("normalize Prometheus observation: %+v %v", s, err)
+		}
+		return s
+	}
+	promPower, promCooling := readProm(pp), readProm(pc)
+	applyTelemetry(promPower, pckey, false, errFacilityFence)
+	applyTelemetry(promPower, ppkey, true, nil)
+	applyTelemetry(promCooling, pckey, true, nil)
+	applyTelemetry(promPower, ppkey, false, nil)
+	pp.Revision, pc.Revision = 2, 2
+	promHold := newRequest(pp, pc)
+	if changed, err := reconnected.reserveFacilityCandidate(ctx, promHold); !changed || err != nil {
+		t.Fatalf("adapter-backed reserve: %t %v", changed, err)
+	}
+	if changed, err := repo.commitFacilityCandidate(ctx, promHold); !changed || err != nil {
+		t.Fatalf("adapter-backed commit: %t %v", changed, err)
+	}
+	assertState(promHold, "COMMITTED", 2)
+	overbook := newRequest(pp, pc)
+	assertDenied(overbook, errFacilityCapacity)
+	assertCount(overbook.AllocationID, 0)
+	t.Log("facility_prometheus_candidate=PASS postgres=real http=synthetic signed_ingest=verified cross_key=denied replay=non_actuating overbudget=denied production=false")
 	t.Log("facility_telemetry_candidate=PASS postgres=real signed_scope=verified monotonic=verified projection_atomic=verified outage_denied=true held_retained=true production=false")
 	t.Log("facility_topology_candidate=PASS postgres=real scoped_hosts=verified full_union=verified receipt_pinned=true revoked_held=true production=false")
 	t.Log("facility_qualification_candidate=PASS postgres=real non_real_denied=true receipt_pinned=true concurrent_revocation=denied held_retained=true production=false")
@@ -1049,12 +1323,49 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 		JobSuspended:               true,
 		PodAbsenceObserved:         true,
 	}
-	assess := func(p facilityReserveRequest, evidence provider.KueueJobEvidence, want error) {
+	// Source credentials are independently enrolled for this Provider's
+	// registry cluster, namespace, queue and specific AdmissionCheck.
+	var clusterScope string
+	if err := db.QueryRowContext(ctx, "SELECT cluster_scope FROM public.compute_providers WHERE provider_id=$1", admission.ProviderID).Scan(&clusterScope); err != nil {
+		t.Fatal(err)
+	}
+	publicKey, privateKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(`INSERT INTO public.compute_facility_admission_sources
+		(tenant_id,provider_id,cluster_scope,namespace,source_id,key_id,check_name,cluster_queue,public_key,
+		 valid_from,valid_until,maximum_age_seconds,state)
+		VALUES($1,$2,$3,$4,'fixture-collector','key-1','ccp-facility','cq-facility',$5,
+		 clock_timestamp()-interval '5 minutes',clock_timestamp()+interval '10 minutes',2,'ACTIVE')`,
+		admission.TenantID, admission.ProviderID, clusterScope, ns, []byte(publicKey))
+	sign := func(o provider.FacilityAdmissionObservation) provider.SignedFacilityAdmissionObservation {
 		t.Helper()
-		ok, err := repo.assessFacilityAdmissionCandidate(ctx, p, evidence, "ccp-facility", "cq-facility")
+		return provider.SignedFacilityAdmissionObservation{Observation: o, Signature: ed25519.Sign(privateKey, provider.FacilityAdmissionSigningBytes(o))}
+	}
+	sourceObservation := func(evidence provider.KueueJobEvidence) provider.FacilityAdmissionObservation {
+		t.Helper()
+		var now time.Time
+		if err := db.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
+			t.Fatal(err)
+		}
+		return provider.FacilityAdmissionObservation{
+			Version: "ccp.kueue.facility-admission.v1", TenantID: admission.TenantID, ProviderID: admission.ProviderID,
+			ClusterScope: clusterScope, SourceID: "fixture-collector", KeyID: "key-1",
+			AllocationID: admission.AllocationID, CreateOperationID: admissionCreate.ID, RequestDigest: admissionCreate.RequestDigest,
+			CheckName: "ccp-facility", ClusterQueue: "cq-facility", ObservedAt: now, Evidence: evidence,
+		}
+	}
+	assessSigned := func(p facilityReserveRequest, signed provider.SignedFacilityAdmissionObservation, want error) {
+		t.Helper()
+		ok, err := repo.assessFacilityAdmissionCandidate(ctx, p, signed)
 		if ok != (want == nil) || !errors.Is(err, want) {
 			t.Fatalf("admission assessment: eligible=%t err=%v want=%v", ok, err, want)
 		}
+	}
+	assess := func(p facilityReserveRequest, evidence provider.KueueJobEvidence, want error) {
+		t.Helper()
+		assessSigned(p, sign(sourceObservation(evidence)), want)
 	}
 	assess(admission, e, errFacilityFence) // missing durable Job UID pin
 	binding, err := provider.NewPostgresKueueJobBindingStore(db)
@@ -1077,9 +1388,110 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 	}
 	assess(admission, e, nil)
 	assess(admission, e, nil) // no new deduction on repeated assessment
-	exec("UPDATE public.compute_facility_capacity_domains SET telemetry_source_state='REVOKED' WHERE domain_id=$1", ac.Domain.ID)
+	// Fresh signed telemetry can re-evaluate a previously committed exact
+	// hold. A derate or outage must deny without modifying original evidence.
+	applyTelemetry(makeSample(ac, 3, 10_000), admissionKey, true, nil)
+	assess(admission, e, nil)
+	wrongRevision := admission
+	wrongRevision.Demands = slices.Clone(admission.Demands)
+	wrongRevision.Demands[1].Revision = 3
+	assess(wrongRevision, e, errFacilityFence)
+	applyTelemetry(makeSample(ac, 4, 9_000), admissionKey, true, nil)
+	assess(admission, e, errFacilityCapacity)
+	admissionOutage := makeSample(ac, 5, 0)
+	admissionOutage.Quality = facility.TelemetryUnavailable
+	admissionOutage.UnmanagedWatts, admissionOutage.ActualManagedWatts = nil, nil
+	applyTelemetry(admissionOutage, admissionKey, true, nil)
 	assess(admission, e, errFacilityFence)
-	exec("UPDATE public.compute_facility_capacity_domains SET telemetry_source_state='ACTIVE' WHERE domain_id=$1", ac.Domain.ID)
+	applyTelemetry(makeSample(ac, 6, 10_000), admissionKey, true, nil)
+	assess(admission, e, nil)
+	var pinnedCommit int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM public.compute_facility_capacity_reservations
+		WHERE allocation_id=$1 AND domain_id=$2 AND domain_revision=2 AND commit_domain_revision=2 AND watts=10000`,
+		admission.AllocationID, ac.Domain.ID).Scan(&pinnedCommit); err != nil || pinnedCommit != 1 {
+		t.Fatalf("assessment rewrote history: %d %v", pinnedCommit, err)
+	}
+	t.Log("facility_telemetry_refresh=PASS postgres=real expired_hold_revalidated=true immutable_origin=true source_change_denied=true derate_denied=true admission_rechecked=true production=false")
+	// Exact snapshots are not reusable after expiration, even if the
+	// original assessment succeeded. A fresh source signature is needed.
+	receipt := sign(sourceObservation(e))
+	assessSigned(admission, receipt, nil)
+	tampered := sign(sourceObservation(e))
+	tampered.Observation.Evidence.KueueWorkload.ResourceVersion = "altered-rv"
+	assessSigned(admission, tampered, provider.ErrInvalidFacilityAdmissionEvidence)
+	forged := sign(sourceObservation(e))
+	forged.Signature[0] ^= 1
+	assessSigned(admission, forged, provider.ErrInvalidFacilityAdmissionEvidence)
+	badSource := sourceObservation(e)
+	badSource.SourceID = "unregistered"
+	assessSigned(admission, sign(badSource), provider.ErrInvalidFacilityAdmissionEvidence)
+	badSource = sourceObservation(e)
+	badSource.ClusterScope = "foreign-cluster"
+	assessSigned(admission, sign(badSource), provider.ErrInvalidFacilityAdmissionEvidence)
+	badSource = sourceObservation(e)
+	badSource.CheckName = "other-check"
+	badSource.Evidence.KueueAdmissionChecksJSON = `[{"name":"other-check","state":"Pending"}]`
+	assessSigned(admission, sign(badSource), provider.ErrInvalidFacilityAdmissionEvidence)
+	badSource = sourceObservation(e)
+	badSource.ObservedAt = badSource.ObservedAt.Add(time.Second)
+	assessSigned(admission, sign(badSource), provider.ErrInvalidFacilityAdmissionEvidence)
+	badSource = sourceObservation(e)
+	badSource.ObservedAt = badSource.ObservedAt.Add(-3 * time.Second)
+	assessSigned(admission, sign(badSource), provider.ErrInvalidFacilityAdmissionEvidence)
+	badSource = sourceObservation(e)
+	badSource.CreateOperationID = "different-create"
+	assessSigned(admission, sign(badSource), errFacilityFence)
+
+	// Hold a live domain lock after initial credential verification.
+	// Observe the real PostgreSQL wait, then wait for the assertion to
+	// age out. A pre-lock check alone would incorrectly return eligible.
+	domainBlocker, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer domainBlocker.Rollback()
+	if _, err := domainBlocker.ExecContext(ctx, `SELECT revision FROM public.compute_facility_capacity_domains
+		WHERE domain_id=$1 AND kind=$2 FOR UPDATE`, ac.Domain.ID, ac.Domain.Kind); err != nil {
+		t.Fatal(err)
+	}
+	pendingObservation := sign(sourceObservation(e))
+	admissionResults := make(chan result, 1)
+	go func() {
+		ok, err := repo.assessFacilityAdmissionCandidate(ctx, admission, pendingObservation)
+		admissionResults <- result{admission, ok, err}
+	}()
+	waitForAdmissionLock := func(pattern string) {
+		t.Helper()
+		for {
+			var waiting int
+			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM pg_catalog.pg_stat_activity
+				WHERE datname=current_database() AND pid<>pg_backend_pid() AND wait_event_type='Lock'
+				AND query LIKE $1`, pattern).Scan(&waiting); err != nil {
+				t.Fatal(err)
+			}
+			if waiting > 0 {
+				return
+			}
+			select {
+			case out := <-admissionResults:
+				t.Fatalf("assessment returned before expected lock: %t %v", out.created, out.err)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}
+	waitForAdmissionLock("%FROM public.compute_facility_capacity_domains%")
+	if _, err := db.ExecContext(ctx, "SELECT pg_sleep(2.1)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := domainBlocker.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if out := <-admissionResults; out.created || !errors.Is(out.err, provider.ErrInvalidFacilityAdmissionEvidence) {
+		t.Fatalf("expired locked assertion accepted: %t %v", out.created, out.err)
+	}
+	assessSigned(admission, receipt, provider.ErrInvalidFacilityAdmissionEvidence)
 	assess(admission, e, nil)
 	// Even the pinned suspended Job cannot turn a stale topology receipt into
 	// a fresh quota-pending decision. The commitment remains fully charged.
@@ -1116,6 +1528,46 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 	exec(`UPDATE public.compute_facility_capacity_domains SET evidence_digest='sha256:' || repeat('a',64) WHERE domain_id=$1`, ap.Domain.ID)
 	exec(`UPDATE public.compute_facility_capacity_domains SET qualification_state='REVOKED' WHERE domain_id=$1`, ac.Domain.ID)
 	assess(admission, e, errFacilityFence)
+	// Revocation wins the registry row lock. A newly signed, structurally
+	// valid observation must see the committed revocation, not an earlier
+	// policy snapshot. This changes no Allocation or capacity lifecycle.
+	exec(`UPDATE public.compute_facility_capacity_domains SET qualification_state='QUALIFIED' WHERE domain_id=$1`, ac.Domain.ID)
+	assess(admission, e, nil)
+	revokeTelemetry(ac)
+	assess(admission, e, errFacilityFence)
+	sourceBlocker, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sourceBlocker.Rollback()
+	if _, err := sourceBlocker.ExecContext(ctx, `UPDATE public.compute_facility_admission_sources SET state='REVOKED'
+		WHERE tenant_id=$1 AND provider_id=$2`, admission.TenantID, admission.ProviderID); err != nil {
+		t.Fatal(err)
+	}
+	revokedObservation := sign(sourceObservation(e))
+	go func() {
+		ok, err := repo.assessFacilityAdmissionCandidate(ctx, admission, revokedObservation)
+		admissionResults <- result{admission, ok, err}
+	}()
+	waitForAdmissionLock("%FROM public.compute_facility_admission_sources%")
+	if err := sourceBlocker.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if out := <-admissionResults; out.created || !errors.Is(out.err, provider.ErrInvalidFacilityAdmissionEvidence) {
+		t.Fatalf("revoked source accepted: %t %v", out.created, out.err)
+	}
+	assess(admission, e, provider.ErrInvalidFacilityAdmissionEvidence)
+	for _, forbidden := range []string{
+		"UPDATE public.compute_facility_admission_sources SET state='ACTIVE'",
+		"UPDATE public.compute_facility_admission_sources SET public_key=decode(repeat('ab',32),'hex')",
+		"DELETE FROM public.compute_facility_admission_sources",
+		"TRUNCATE public.compute_facility_admission_sources",
+	} {
+		var refusal *pgconn.PgError
+		if _, err := db.ExecContext(ctx, forbidden); !errors.As(err, &refusal) || refusal.Code != "55000" {
+			t.Fatalf("source identity/revocation was mutable: %s: %v", forbidden, err)
+		}
+	}
 	assertCount(admission.AllocationID, 2)
 	var committed int
 	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM public.compute_facility_capacity_reservations
@@ -1126,6 +1578,7 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 		admission.AllocationID).Scan(&phase, &version); err != nil || phase != "PENDING" || version != 1 {
 		t.Fatalf("assessment changed Allocation: %s %d %v", phase, version, err)
 	}
+	t.Log("facility_admission_source=PASS postgres=real signed_scope=verified tampering=denied lock_expiry=denied concurrent_revocation=denied held_retained=true production=false")
 	t.Log("facility_admission_candidate=PASS postgres=real committed_reused=true uid_pin=required denied_retained=true no_status_write=true production=false")
 
 	releaseCreate := finishCreate(release)
@@ -1233,7 +1686,7 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 	// consuming a durable terminal result. New admission still fails closed.
 	exec("UPDATE public.compute_facility_capacity_domains SET revision=2,valid_until=clock_timestamp()-interval '1 second',qualification_state='REVOKED' WHERE domain_id=$1", rp.Domain.ID)
 	exec("UPDATE public.compute_facility_placement_envelopes SET state='REVOKED',valid_until=clock_timestamp()-interval '1 second' WHERE allocation_id=$1", release.AllocationID)
-	exec("UPDATE public.compute_facility_capacity_domains SET telemetry_source_state='REVOKED' WHERE domain_id=$1", rc.Domain.ID)
+	revokeTelemetry(rc)
 	exec(`ALTER TABLE public.compute_facility_capacity_reservations ADD CONSTRAINT fixture_release_failure
 		CHECK (domain_id<>'i-release-cooling' OR state<>'RELEASED')`)
 	pgErr = nil
@@ -1285,8 +1738,10 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 	assertDenied(competitor, errFacilityFence)
 	exec("UPDATE public.compute_facility_capacity_domains SET qualification_state='QUALIFIED',qualification_revision=2 WHERE domain_id=$1", rp.Domain.ID)
 	assertDenied(competitor, errFacilityFence) // signed source still revoked
-	exec("UPDATE public.compute_facility_capacity_domains SET telemetry_source_state='ACTIVE' WHERE domain_id=$1", rc.Domain.ID)
-	applyTelemetry(makeSample(rc, 3, 10_000), releaseKey, true, nil)
+	releaseSuccessor := provisionTelemetrySource(rc, "meter-"+rc.Domain.ID+"-v2")
+	newReleaseSample := makeSample(rc, 3, 10_000)
+	newReleaseSample.SourceID += "-v2"
+	applyTelemetry(newReleaseSample, releaseSuccessor, true, nil)
 	competitor.Demands[1].Revision = 3
 	// An unexpected physical load still blocks reuse even after the
 	// accounting release. Only a new proven budget can authorize a claim.
@@ -1346,7 +1801,10 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 	}
 	for _, query := range []string{
 		"SELECT count(*) FROM public.compute_facility_placement_envelopes",
+		"SELECT count(*) FROM public.compute_facility_admission_sources",
 		"SELECT count(*) FROM public.compute_facility_telemetry_samples",
+		"SELECT count(*) FROM public.compute_facility_telemetry_sources",
+		"UPDATE public.compute_facility_telemetry_sources SET state='REVOKED'",
 		"SELECT count(*) FROM public.compute_facility_capacity_accounting",
 		"SELECT count(*) FROM public.compute_facility_capacity_observations",
 	} {

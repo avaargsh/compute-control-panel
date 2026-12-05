@@ -186,10 +186,14 @@ jobs:
           grep -F 'facility_ledger_projection=PASS durable_create=bound pre_dispatch_commit=true live_unknown_retained=true stale_denied=true busy_operation=nowait reconnect=verified production=false' "$log"
           grep -F 'facility_release_candidate=PASS postgres=real terminal_outbox=verified rollback=verified exact_replay=verified fresh_reuse=verified production=false' "$log"
           grep -F 'facility_release_lineage=PASS deterministic_id=true durable_delete=true exact_receipt=true forged_denied=true historical_revocation=non_actuating production=false' "$log"
+          grep -F 'facility_telemetry_refresh=PASS postgres=real expired_hold_revalidated=true immutable_origin=true source_change_denied=true derate_denied=true admission_rechecked=true production=false' "$log"
+          grep -F 'facility_prometheus_candidate=PASS postgres=real http=synthetic signed_ingest=verified cross_key=denied replay=non_actuating overbudget=denied production=false' "$log"
+          grep -F 'facility_telemetry_source=PASS postgres=real immutable_identity=true irreversible_revocation=true rotation_fenced=true revocation_race=denied held_retained=true production=false' "$log"
           grep -F 'facility_telemetry_candidate=PASS postgres=real signed_scope=verified monotonic=verified projection_atomic=verified outage_denied=true held_retained=true production=false' "$log"
           grep -F 'facility_topology_candidate=PASS postgres=real scoped_hosts=verified full_union=verified receipt_pinned=true revoked_held=true production=false' "$log"
           grep -F 'facility_qualification_candidate=PASS postgres=real non_real_denied=true receipt_pinned=true concurrent_revocation=denied held_retained=true production=false' "$log"
           grep -F 'facility_admission_candidate=PASS postgres=real committed_reused=true uid_pin=required denied_retained=true no_status_write=true production=false' "$log"
+          grep -F 'facility_admission_source=PASS postgres=real signed_scope=verified tampering=denied lock_expiry=denied concurrent_revocation=denied held_retained=true production=false' "$log"
           grep -Eq '^--- PASS: TestFacilityCapacityReservationCandidatePostgres ' "$log"
           if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
       - name: Require Go pool grant reader PostgreSQL contract (no skip)

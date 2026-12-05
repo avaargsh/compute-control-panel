@@ -17,6 +17,31 @@ import (
 type facilityTelemetrySource struct {
 	mode, id, state string
 	key             []byte
+	enrolledAt      time.Time
+}
+
+// The original source identity and key must not change under a hold.
+// Fixture receipts deliberately cannot be upgraded to signed evidence.
+type facilityTelemetryPin struct{ mode, id, keyDigest string }
+
+func (s facilityTelemetrySource) pin() facilityTelemetryPin {
+	if s.mode == "SIGNED" {
+		return facilityTelemetryPin{s.mode, s.id, telemetryDigest(s.key)}
+	}
+	return facilityTelemetryPin{mode: s.mode}
+}
+
+// Called only after current signed evidence has been verified with the domain
+// lock held. A newer sample is a decision input, not a rewrite of hold watts.
+// Same-revision changes and source substitution remain fenced.
+func currentFacilityTelemetry(l facilityLockedDomain, pin facilityTelemetryPin, revision int64, digest string, validUntil time.Time) bool {
+	if l.telemetry.pin() != pin || revision <= 0 || l.snapshot.Revision < revision {
+		return false
+	}
+	if l.snapshot.Revision == revision {
+		return l.digest == digest && l.validUntil.Equal(validUntil)
+	}
+	return pin.mode == "SIGNED"
 }
 
 func telemetryDigest(payload []byte) string {
@@ -26,6 +51,7 @@ func telemetryDigest(payload []byte) string {
 
 func (s facilityTelemetrySource) verifies(sample facility.TelemetrySample, payload, signature []byte) bool {
 	return s.mode == "SIGNED" && s.state == "ACTIVE" && s.id == sample.SourceID &&
+		!s.enrolledAt.IsZero() && !sample.ObservedAt.Before(s.enrolledAt) &&
 		len(s.key) == ed25519.PublicKeySize && ed25519.Verify(ed25519.PublicKey(s.key), payload, signature)
 }
 
@@ -35,7 +61,7 @@ func sameWatts(a, b *int64) bool {
 
 // applyFacilityTelemetryCandidate is an unmounted ingest rehearsal. Source
 // enrollment and key trust are administrative inputs; there is no runtime
-// source enrollment, network adapter or production writer. Lock the global
+// source enrollment, mounted adapter or production writer. Lock the global
 // domain to serialize samples with reserve, commit, admission and release.
 func (r *Repository) applyFacilityTelemetryCandidate(ctx context.Context, s facility.TelemetrySample, signature []byte) (bool, error) {
 	payload, err := facility.CanonicalTelemetry(s)
@@ -53,6 +79,9 @@ func (r *Repository) applyFacilityTelemetryCandidate(ctx context.Context, s faci
 		return false, errFacilityFence
 	}
 	if err != nil {
+		return false, err
+	}
+	if err := lockFacilityTelemetrySource(ctx, tx, &l); err != nil {
 		return false, err
 	}
 	if !l.telemetry.verifies(s, payload, signature) || s.OperationalWatts > l.snapshot.QualifiedWatts {
@@ -107,12 +136,12 @@ func (r *Repository) applyFacilityTelemetryCandidate(ctx context.Context, s faci
 // against the actual projected budget while its domain lock is held. FIXTURE
 // remains an explicit, isolated administrative test mode, never a live source.
 // Release intentionally does not call this function.
-func requireFacilityTelemetryCandidate(ctx context.Context, tx *sql.Tx, l facilityLockedDomain) error {
+func requireFacilityTelemetryCandidate(ctx context.Context, tx *sql.Tx, l *facilityLockedDomain) error {
 	if l.telemetry.mode == "FIXTURE" {
 		return nil
 	}
-	if l.telemetry.mode != "SIGNED" || l.telemetry.state != "ACTIVE" {
-		return errFacilityFence
+	if err := lockFacilityTelemetrySource(ctx, tx, l); err != nil {
+		return err
 	}
 	var payload, signature []byte
 	var sourceID, digest string

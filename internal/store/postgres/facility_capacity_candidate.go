@@ -90,24 +90,23 @@ type facilityLockedDomain struct {
 func lockFacilityDomain(ctx context.Context, tx *sql.Tx, d facilityDemand) (facilityLockedDomain, error) {
 	var l facilityLockedDomain
 	var unmanaged, actual, qualificationRevision sql.NullInt64
-	var qualificationType, qualificationDigest, telemetryID, telemetryState sql.NullString
+	var qualificationType, qualificationDigest sql.NullString
 	var qualificationUntil sql.NullTime
 	l.snapshot.Domain = d.Domain
 	err := tx.QueryRowContext(ctx, `SELECT revision,rated_watts,qualified_watts,operational_watts,
 		safety_margin_watts,unmanaged_watts,actual_managed_watts,evidence_digest,valid_until,
 		qualification_state,qualification_evidence_type,qualification_revision,qualification_evidence_digest,qualification_valid_until,
-		telemetry_mode,telemetry_source_id,telemetry_source_state,telemetry_public_key
+		telemetry_mode
 		FROM public.compute_facility_capacity_domains WHERE domain_id=$1 AND kind=$2 FOR UPDATE`,
 		d.Domain.ID, d.Domain.Kind).Scan(&l.snapshot.Revision, &l.snapshot.RatedWatts, &l.snapshot.QualifiedWatts,
 		&l.snapshot.OperationalWatts, &l.snapshot.SafetyMarginWatts, &unmanaged, &actual, &l.digest, &l.validUntil,
 		&l.qualificationState, &qualificationType, &qualificationRevision, &qualificationDigest, &qualificationUntil,
-		&l.telemetry.mode, &telemetryID, &telemetryState, &l.telemetry.key)
+		&l.telemetry.mode)
 	if err != nil {
 		return facilityLockedDomain{}, err
 	}
 	// The same lock is used for release, which must not be blocked by
 	// missing, expired or revoked qualification. Only new holds check it.
-	l.telemetry.id, l.telemetry.state = telemetryID.String, telemetryState.String
 	l.qualificationEvidenceType = qualificationType.String
 	l.qualification = facilityQualificationReceipt{
 		revision: qualificationRevision.Int64, digest: qualificationDigest.String,
@@ -176,16 +175,22 @@ func lockFacilityAcceptedCreate(ctx context.Context, tx *sql.Tx, p facilityReser
 }
 
 type facilityReceipt struct {
-	digest        string
-	validUntil    time.Time
-	qualification facilityQualificationReceipt
-	topology      facilityTopologyReceipt
+	digest           string
+	validUntil       time.Time
+	qualification    facilityQualificationReceipt
+	topology         facilityTopologyReceipt
+	telemetry        facilityTelemetryPin
+	commitRevision   int64
+	commitDigest     string
+	commitValidUntil time.Time
 }
 
 func readFacilityReceipts(ctx context.Context, tx *sql.Tx, p facilityReserveRequest) ([]facilityDemand, map[facility.Domain]facilityReceipt, string, string, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT domain_id,kind,domain_revision,watts,state,evidence_digest,evidence_valid_until,create_operation_id,
 		qualification_revision,qualification_evidence_digest,qualification_valid_until,qualification_watts,
-		topology_revision,topology_evidence_digest,topology_valid_until,topology_manifest_digest
+		topology_revision,topology_evidence_digest,topology_valid_until,topology_manifest_digest,
+		telemetry_mode,telemetry_source_id,telemetry_key_digest,
+		COALESCE(commit_domain_revision,0),COALESCE(commit_evidence_digest,''),commit_evidence_valid_until
 		FROM public.compute_facility_capacity_reservations WHERE allocation_id=$1 AND tenant_id=$2`, p.AllocationID, p.TenantID)
 	if err != nil {
 		return nil, nil, "", "", err
@@ -197,12 +202,16 @@ func readFacilityReceipts(ctx context.Context, tx *sql.Tx, p facilityReserveRequ
 		var d facilityDemand
 		var state, createID string
 		var proof facilityReceipt
+		var commitUntil sql.NullTime
 		if err := rows.Scan(&d.Domain.ID, &d.Domain.Kind, &d.Revision, &d.Watts, &state, &proof.digest, &proof.validUntil, &createID,
 			&proof.qualification.revision, &proof.qualification.digest, &proof.qualification.validUntil, &proof.qualification.watts,
-			&proof.topology.revision, &proof.topology.digest, &proof.topology.validUntil, &proof.topology.manifestDigest); err != nil {
+			&proof.topology.revision, &proof.topology.digest, &proof.topology.validUntil, &proof.topology.manifestDigest,
+			&proof.telemetry.mode, &proof.telemetry.id, &proof.telemetry.keyDigest,
+			&proof.commitRevision, &proof.commitDigest, &commitUntil); err != nil {
 			rows.Close()
 			return nil, nil, "", "", err
 		}
+		proof.commitValidUntil = commitUntil.Time
 		if (state != "RESERVED" && state != "COMMITTED") || (existingState != "" && (state != existingState || createID != boundCreate)) {
 			rows.Close()
 			return nil, nil, "", "", errFacilityFence
@@ -299,17 +308,17 @@ func (r *Repository) reserveOrCommitFacilityCandidate(ctx context.Context, p fac
 		if err != nil {
 			return false, err
 		}
-		if err := requireFacilityTelemetryCandidate(ctx, tx, l); err != nil {
+		if err := requireFacilityTelemetryCandidate(ctx, tx, &l); err != nil {
 			return false, err
 		}
-		if l.snapshot.Revision != d.Revision || l.qualificationState != "QUALIFIED" ||
+		if (!commit && l.snapshot.Revision != d.Revision) || l.qualificationState != "QUALIFIED" ||
 			l.qualificationEvidenceType != "REAL" || l.qualification.revision <= 0 ||
 			!validSHA256Digest(l.qualification.digest) || l.qualification.validUntil.IsZero() {
 			return false, errFacilityFence
 		}
 		if commit {
 			proof := receipts[d.Domain]
-			if l.digest != proof.digest || !l.validUntil.Equal(proof.validUntil) ||
+			if !currentFacilityTelemetry(l, proof.telemetry, d.Revision, proof.digest, proof.validUntil) ||
 				!l.qualification.same(proof.qualification) || !topology.same(proof.topology) {
 				return false, errFacilityFence
 			}
@@ -343,18 +352,23 @@ func (r *Repository) reserveOrCommitFacilityCandidate(ctx context.Context, p fac
 		}
 	}
 	if commit {
-		result, err := tx.ExecContext(ctx, `UPDATE public.compute_facility_capacity_reservations
-			SET state='COMMITTED',committed_at=clock_timestamp()
-			WHERE allocation_id=$1 AND tenant_id=$2 AND state='RESERVED'`, p.AllocationID, p.TenantID)
-		if err != nil {
-			return false, err
-		}
-		affected, err := result.RowsAffected()
-		if err != nil {
-			return false, err
-		}
-		if affected != int64(len(demands)) {
-			return false, errFacilityFence
+		for i, d := range demands {
+			l := locked[i]
+			result, err := tx.ExecContext(ctx, `UPDATE public.compute_facility_capacity_reservations
+				SET state='COMMITTED',committed_at=clock_timestamp(),commit_domain_revision=$5,
+				    commit_evidence_digest=$6,commit_evidence_valid_until=$7
+				WHERE allocation_id=$1 AND tenant_id=$2 AND domain_id=$3 AND kind=$4 AND state='RESERVED'`,
+				p.AllocationID, p.TenantID, d.Domain.ID, d.Domain.Kind, l.snapshot.Revision, l.digest, l.validUntil)
+			if err != nil {
+				return false, err
+			}
+			affected, err := result.RowsAffected()
+			if err != nil {
+				return false, err
+			}
+			if affected != 1 {
+				return false, errFacilityFence
+			}
 		}
 		if err := tx.Commit(); err != nil {
 			return false, err
@@ -363,15 +377,17 @@ func (r *Repository) reserveOrCommitFacilityCandidate(ctx context.Context, p fac
 	}
 	for i, d := range demands {
 		l := locked[i]
+		pin := l.telemetry.pin()
 		if _, err := tx.ExecContext(ctx, `INSERT INTO public.compute_facility_capacity_reservations
 			(allocation_id,workload_id,tenant_id,provider_id,desired_generation,create_operation_id,domain_id,kind,domain_revision,watts,evidence_digest,evidence_valid_until,
 			qualification_evidence_type,qualification_revision,qualification_evidence_digest,qualification_valid_until,qualification_watts,
-			topology_revision,topology_evidence_digest,topology_valid_until,topology_manifest_digest,reserved_at)
-			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'REAL',$13,$14,$15,$16,$17,$18,$19,$20,clock_timestamp())`,
+			topology_revision,topology_evidence_digest,topology_valid_until,topology_manifest_digest,telemetry_mode,telemetry_source_id,telemetry_key_digest,reserved_at)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'REAL',$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,clock_timestamp())`,
 			p.AllocationID, p.WorkloadID, p.TenantID, p.ProviderID, p.Generation, create.ID, d.Domain.ID, d.Domain.Kind,
 			d.Revision, d.Watts, l.digest, l.validUntil,
 			l.qualification.revision, l.qualification.digest, l.qualification.validUntil, l.qualification.watts,
-			topology.revision, topology.digest, topology.validUntil, topology.manifestDigest); err != nil {
+			topology.revision, topology.digest, topology.validUntil, topology.manifestDigest,
+			pin.mode, pin.id, pin.keyDigest); err != nil {
 			return false, err
 		}
 	}
