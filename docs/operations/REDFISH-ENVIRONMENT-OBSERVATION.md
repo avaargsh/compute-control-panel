@@ -379,3 +379,58 @@ server, real CDU or thermal admission system.
 Format and naming references:
 [Prometheus exposition formats](https://prometheus.io/docs/instrumenting/exposition_formats/)
 and [metric and label naming](https://prometheus.io/docs/practices/naming/).
+
+## Phase 4A: declared thermal budget assessment (advisory only)
+
+`FacilityTopology.AssessThermalBudget` evaluates a proposed batch placement
+against independently authorized, operator-declared thermal constraints.
+It does **not** calculate capacity from reported heat, nameplate capacity,
+coolant flow, calculated exchange power, or GPU utilization.
+
+- Supply a single consistent facility budget revision with authority/evidence
+  IDs and a validity window. Each envelope (integer watts) must have already
+  excluded non-managed/base heat load and incorporated safety margins,
+  redundancy, operating conditions and any additional upstream restrictions.
+  Committed watts must include all existing managed loads and outstanding
+  reservations against that envelope; neither omit nor double count load.
+- Supply an independently validated incremental upper bound (integer watts)
+  per exact existing HostIdentity scope, once per host, with its own
+  authority/evidence IDs, revision and validity window. Both declarations
+  must refer to the same facility and immutable topology revision. IDs are
+  correlation metadata, not authentication or proof of the asserted values.
+- Require individual constraints for the facility, every candidate host's
+  cooling domains and every provisioned CDU serving those domains. Charge
+  each host's entire upper bound to each associated constraint; deduplicate
+  a CDU by its provisioned source/resource pair per host. Never add capacities
+  across domains or divide load among CDUs without validated physical evidence.
+  This conservative accounting can reject otherwise feasible placements.
+- Compare aggregated demand to `max(0, envelope - committed)` independently
+  for each constraint. For example, two 8 kW candidates sharing a CDU with
+  12 kW declared remaining capacity each fit alone but exceed the shared
+  constraint together (16 kW). An existing overcommit leaves zero remaining
+  budget. A zero envelope is an explicit limit, not missing data.
+- Unknown/mismatched topology, missing or duplicate limits, duplicate host,
+  invalid values, overflow, and expired/future evidence return `UNPROVEN`
+  with no partial assessment. A valid complete batch returns
+  `WITHIN_DECLARED_BUDGET` or `EXCEEDS_DECLARED_BUDGET`, deterministic
+  per-constraint arithmetic, both evidence identities and the earlier expiry.
+  All outcomes have `Admitted=false`. Unused known constraints may be present,
+  but do not grant any capacity to candidate hosts.
+
+This is an offline reference evaluator: no reads from devices, writes,
+scheduler extension, durable reservation, allocation, or facility control.
+It assumes topology wiring, common clocks, truthful commitments, physically
+validated envelopes and demand upper bounds; the observer cannot establish
+those assumptions. In particular, unmodeled shared upstream equipment and
+transient constraints must be covered by independently validated derating,
+not by asserting that topology coverage proves cooling safety.
+
+Two independent assessments using one snapshot may both return
+`WITHIN_DECLARED_BUDGET`. They do not hold budget. Before wiring this into
+Kueue or scheduler admission, the existing Provider/Pool/Workload/Allocation
+authority must validate the declarations, bind them to live allocation
+identity and implement durable atomic reservation/release across shared
+constraints, revision fencing and expiry/reconciliation. Do not create a
+second independent allocation authority or use an assessment as a grant.
+No real CDU capacity, workload heat model or concurrent reservation has
+been validated here.
