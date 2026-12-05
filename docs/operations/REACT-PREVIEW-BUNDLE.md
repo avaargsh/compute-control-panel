@@ -62,7 +62,7 @@ is scoped CycloneDX 1.6 evidence for the two Go binaries, linked modules, observ
 npm packages, helper attribution and embedded build asset hashes. Its composition
 is incomplete: it is not a full build dependency or OS inventory, security or
 legal approval, a signature, or physical GPU readiness evidence. No deployment,
-allocation, GPU References parity, real cluster or production acceptance is claimed.
+allocation, GPU References parity, or production acceptance is claimed.
 
 ## Optional local Docker preview (Linux/amd64)
 
@@ -132,6 +132,28 @@ validated.
 The CI loads the saved image, compares its complete application payload to
 the verified native extraction, tests the hardened nonroot runtime and
 real Chromium Demo/Live workflows against the same disposable HTTPS
-fixture. It does not establish legal approval, image signing, Helm lifecycle,
-real-cluster or physical GPU acceptance. The existing legacy images and
-release candidate are unchanged.
+fixture. The existing legacy images and release candidate are unchanged.
+
+## Optional Helm reader (identity only)
+
+The existing [ccp-console-reader chart](../../charts/ccp-console-reader/README.md)
+provisions only a ServiceAccount and cluster-scoped Node-list RBAC. It does not
+deploy a React workload, Service, ingress, credential Secret or GPU plugin.
+The browser and Live container remain on the authorized local Linux host.
+
+The React CI packages the chart from the same committed source as the verified
+reloaded container, checks its rendered manifests and SHA-256, and uses that
+exact chart archive on a disposable pinned kind cluster. The test retains the
+same authenticated Chromium session and container through install, same-chart
+upgrade (Helm revision 2), rollback (revision 3), token replacement, denial,
+uninstall, isolated second-reader recovery and server-confirmed logout. It
+checks the actual Kubernetes Node name/UID, least-privilege grants and revoked
+credential preflight. No physical devices are installed or inferred.
+
+The unsigned chart artifact is uploaded only after these gates pass. Obtain its
+trusted source, chart digest and corresponding image identity independently from
+the successful CI logs; verify the downloaded chart SHA-256 before installing.
+Use the chart's documented dedicated namespace and short-lived token workflow
+only in an authorized cluster. No chart or image is published to a registry,
+and this is not legal approval, signing, production installation or physical GPU
+acceptance.

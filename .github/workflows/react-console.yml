@@ -16,6 +16,8 @@ on:
       - '.gitignore'
       - 'scripts/package-react-preview.sh'
       - 'scripts/package-react-container.sh'
+      - 'scripts/react_reader_helm_kind_smoke.sh'
+      - 'charts/ccp-console-reader/**'
       - 'Dockerfile.react-preview'
       - 'scripts/collect-react-preview.py'
       - 'scripts/verify-react-preview.py'
@@ -38,7 +40,7 @@ permissions:
 jobs:
   web:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: web
@@ -177,6 +179,7 @@ jobs:
           status=0
           docker run --pull never --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges "$image" || status=$?
           test "$status" = 1
+          echo "CCP_REACT_IMAGE_ID=$image_id" >> "$GITHUB_ENV"
           printf 'react_container_payload=PASS source_sha=%s image_id=%s archive_reload=verified payload=exact default=fail-closed production=false\n' "$GITHUB_SHA" "$image_id"
       - name: Exercise loaded React container in a real Chromium browser
         working-directory: .
@@ -191,6 +194,26 @@ jobs:
           grep -F 'react_embedded_live=PASS auth=actual inventory=https-fixture logout=401 physical_gpu=false' "$log"
           grep -F 'react_container=PASS nonroot=verified readonly=verified wildcard=denied tls=verified session=verified legacy_defaults=verified preflight=verified physical_gpu=false production=false' "$log"
           rm -f "$log"
+      - name: Install the pinned kind version for React reader acceptance
+        working-directory: .
+        run: |
+          GOTOOLCHAIN=local go install sigs.k8s.io/kind@v0.30.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Exercise the exact reloaded React image with the packaged Helm reader
+        working-directory: .
+        env:
+          CCP_DISPOSABLE_KIND_SMOKE: '1'
+        run: |
+          set -euo pipefail
+          mkdir dist/react-helm
+          bash -n scripts/react_reader_helm_kind_smoke.sh
+          node --check web/tests/reader-helm-smoke.mjs
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          bash scripts/react_reader_helm_kind_smoke.sh "$GITHUB_SHA" "$CCP_REACT_IMAGE_ID" dist/react-helm | tee "$log"
+          grep -E "^react_reader_chart=PASS source_sha=$GITHUB_SHA chart_sha256=[0-9a-f]{64} image_id=$CCP_REACT_IMAGE_ID resources=rbac_only production=false$" "$log"
+          grep -Fx 'react_reader_browser=PASS upstream=real_kind tls=leaf_pin login=verified node_identity=verified same_session=verified upgrade=verified rollback=verified rbac_denial=verified hot_token_replacement=verified survivor=verified logout=401 physical_gpu=false' "$log"
+          grep -Fx "react_reader_helm=PASS source_sha=$GITHUB_SHA image_id=$CCP_REACT_IMAGE_ID kind=real lifecycle=install,upgrade,rollback,uninstall rbac=node_list_only releases=isolated revoked=verified production=false" "$log"
       - name: Verify dependency lock did not change
         run: git diff --exit-code -- package-lock.json
 
@@ -212,6 +235,17 @@ jobs:
           path: |
             dist/react-container/*.tar.gz
             dist/react-container/*.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - name: Store verified unsigned React reader chart (not a release)
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 immutable commit
+        with:
+          name: ccp-react-reader-chart-${{ github.sha }}
+          path: |
+            dist/react-helm/*.tgz
+            dist/react-helm/*.tgz.sha256
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
