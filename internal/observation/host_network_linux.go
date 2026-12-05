@@ -80,6 +80,34 @@ func ObserveHostNetworkTopology(ctx context.Context, route HostNetworkRoute,
 	fail := func() (HostNetworkObservation, error) {
 		return HostNetworkObservation{}, errors.New("unproven host network topology")
 	}
+	var out HostNetworkObservation
+	expires, err := withHostNetworkLiveness(ctx, route, readLiveness, maxWindow, func(ctx context.Context, routes []GPUDeviceRoute) (time.Time, time.Time, error) {
+		network, gpus, err := collectNetworkSysfs(ctx, route.SysfsRoot, routes)
+		if err != nil {
+			return time.Time{}, time.Time{}, err
+		}
+		relations, err := relateGPUNetworkNUMA(network, gpus)
+		if err != nil {
+			return time.Time{}, time.Time{}, err
+		}
+		out = HostNetworkObservation{Scope: route.Scope, Network: network, GPUs: gpus, Relations: relations}
+		return network.StartedAt, network.FinishedAt, nil
+	})
+	if err != nil {
+		return fail()
+	}
+	out.ExpiresAt = expires
+	return out, nil
+}
+
+// Both topology and counter projections require an independently authorized,
+// fresh liveness bracket. The collection never extends the initial receipt.
+func withHostNetworkLiveness(ctx context.Context, route HostNetworkRoute,
+	readLiveness func(context.Context, hostidentity.ObservationScope) (hostidentity.HostLivenessReceipt, error),
+	maxWindow time.Duration,
+	collect func(context.Context, []GPUDeviceRoute) (time.Time, time.Time, error),
+) (time.Time, error) {
+	fail := func() (time.Time, error) { return time.Time{}, errors.New("unproven host network observation") }
 	if ctx == nil || readLiveness == nil || !route.Scope.Valid() ||
 		!filepath.IsAbs(route.SysfsRoot) || filepath.Clean(route.SysfsRoot) != route.SysfsRoot ||
 		maxWindow <= 0 || maxWindow > 30*time.Second || len(route.GPUs) == 0 || len(route.GPUs) > 128 {
@@ -114,12 +142,8 @@ func ObserveHostNetworkTopology(ctx context.Context, route HostNetworkRoute,
 	expires = earlierNetworkTime(expires, started.Add(maxWindow))
 	ctx, cancelFirst := context.WithDeadline(ctx, expires)
 	defer cancelFirst()
-	network, gpus, err := collectNetworkSysfs(ctx, route.SysfsRoot, routes)
-	if err != nil || ctx.Err() != nil || network.StartedAt.Before(firstAt) {
-		return fail()
-	}
-	relations, err := relateGPUNetworkNUMA(network, gpus)
-	if err != nil || ctx.Err() != nil {
+	collectedAt, finishedAt, err := collect(ctx, routes)
+	if err != nil || ctx.Err() != nil || collectedAt.Before(firstAt) || finishedAt.Before(collectedAt) {
 		return fail()
 	}
 	afterStarted := time.Now().UTC()
@@ -129,7 +153,7 @@ func ObserveHostNetworkTopology(ctx context.Context, route HostNetworkRoute,
 	}
 	now := time.Now().UTC()
 	currentAt, _, ok := current.Window(route.Scope, now)
-	if !ok || currentAt.Before(afterStarted) || currentAt.Before(network.FinishedAt) {
+	if !ok || currentAt.Before(afterStarted) || currentAt.Before(finishedAt) {
 		return fail()
 	}
 	rechecked, ok := hostidentity.RecheckHostLivenessReceipt(route.Scope, first, current, now)
@@ -141,7 +165,7 @@ func ObserveHostNetworkTopology(ctx context.Context, route HostNetworkRoute,
 	if !ok || !now.Before(expires) || ctx.Err() != nil {
 		return fail()
 	}
-	return HostNetworkObservation{Scope: route.Scope, Network: network, GPUs: gpus, Relations: relations, ExpiresAt: expires}, nil
+	return expires, nil
 }
 
 func earlierNetworkTime(a, b time.Time) time.Time {

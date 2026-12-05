@@ -126,12 +126,8 @@ func CollectRDMACounterWindow(ctx context.Context, sysfsRoot string, interval ti
 	if err != nil {
 		return RDMACounterWindow{}, err
 	}
-	timer := time.NewTimer(interval)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return RDMACounterWindow{}, ctx.Err()
-	case <-timer.C:
+	if err := waitRDMAInterval(ctx, interval); err != nil {
+		return RDMACounterWindow{}, err
 	}
 	after, err := readRDMACounterFrame(ctx, root)
 	if err != nil {
@@ -141,6 +137,21 @@ func CollectRDMACounterWindow(ctx context.Context, sysfsRoot string, interval ti
 	if err != nil {
 		return RDMACounterWindow{}, err
 	}
+	return finishRDMACounterWindow(ctx, started, interval, before.classPresent, ports)
+}
+
+func waitRDMAInterval(ctx context.Context, interval time.Duration) error {
+	timer := time.NewTimer(interval)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return ctx.Err()
+	}
+}
+
+func finishRDMACounterWindow(ctx context.Context, started time.Time, interval time.Duration, classPresent bool, ports []RDMAPortCounterWindow) (RDMACounterWindow, error) {
 	if err := ctx.Err(); err != nil {
 		return RDMACounterWindow{}, err
 	}
@@ -148,7 +159,7 @@ func CollectRDMACounterWindow(ctx context.Context, sysfsRoot string, interval ti
 	if finished.UTC().Before(started.UTC()) {
 		return RDMACounterWindow{}, errors.New("RDMA observation clock reversed")
 	}
-	return RDMACounterWindow{Source: "linux-sysfs-rdma-counters", RequestedIntervalNanoseconds: int64(interval), StartedAt: started.UTC(), FinishedAt: finished.UTC(), RDMAClassPresent: before.classPresent, Ports: ports}, nil
+	return RDMACounterWindow{Source: "linux-sysfs-rdma-counters", RequestedIntervalNanoseconds: int64(interval), StartedAt: started.UTC(), FinishedAt: finished.UTC(), RDMAClassPresent: classPresent, Ports: ports}, nil
 }
 
 func readRDMACounterFrame(ctx context.Context, root *os.Root) (rdmaCounterFrame, error) {

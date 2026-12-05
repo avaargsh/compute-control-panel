@@ -83,6 +83,8 @@ type networkCollector struct {
 	root       *os.Root
 	pci        map[sysfsFileID]string
 	gidEntries int
+	// Non-nil only for a host-bound RDMA topology observation.
+	identities map[string]sysfsFileID
 }
 
 // CollectNetworkSysfs reads a trusted, operator-selected sysfs mount (normally
@@ -112,7 +114,25 @@ func collectNetworkSysfs(ctx context.Context, sysfsRoot string, gpuRoutes []GPUD
 		return NetworkSnapshot{}, nil, err
 	}
 	defer root.Close()
-	c := networkCollector{ctx: ctx, root: root, pci: make(map[sysfsFileID]string)}
+	out, gpus, err := collectNetworkSysfsRoot(ctx, root, gpuRoutes, nil)
+	if err != nil {
+		return NetworkSnapshot{}, nil, err
+	}
+	if out.FinishedAt.Before(started) || out.StartedAt.Before(started) {
+		return NetworkSnapshot{}, nil, errors.New("network observation clock reversed")
+	}
+	out.StartedAt = started
+	return out, gpus, nil
+}
+
+func collectNetworkSysfsRoot(ctx context.Context, root *os.Root, gpuRoutes []GPUDeviceRoute, identities map[string]sysfsFileID) (NetworkSnapshot, []ObservedGPUDevice, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return NetworkSnapshot{}, nil, err
+	}
+	started := time.Now().UTC()
+	c := networkCollector{ctx: ctx, root: root, pci: make(map[sysfsFileID]string), identities: identities}
 	out, err := c.collect()
 	if err != nil {
 		return NetworkSnapshot{}, nil, err
@@ -124,6 +144,11 @@ func collectNetworkSysfs(ctx context.Context, sysfsRoot string, gpuRoutes []GPUD
 			return NetworkSnapshot{}, nil, err
 		}
 		gpus = append(gpus, gpu)
+	}
+	for name := range identities {
+		if _, err := c.directory(name); err != nil {
+			return NetworkSnapshot{}, nil, err
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return NetworkSnapshot{}, nil, err
@@ -165,6 +190,11 @@ func (c *networkCollector) collect() (NetworkSnapshot, error) {
 	indices := make(map[uint32]bool)
 	for _, name := range names {
 		p := "class/net/" + name
+		if c.identities != nil {
+			if _, err := c.directory(p); err != nil {
+				return NetworkSnapshot{}, err
+			}
+		}
 		indexText, err := c.read(p + "/ifindex")
 		if err != nil {
 			return NetworkSnapshot{}, err
@@ -191,6 +221,11 @@ func (c *networkCollector) collect() (NetworkSnapshot, error) {
 	out.RDMAClassPresent = present
 	for _, name := range names {
 		p := "class/infiniband/" + name
+		if c.identities != nil {
+			if _, err := c.directory(p); err != nil {
+				return NetworkSnapshot{}, err
+			}
+		}
 		pci, err := c.devicePCI(p)
 		if err != nil {
 			return NetworkSnapshot{}, err
@@ -204,6 +239,11 @@ func (c *networkCollector) collect() (NetworkSnapshot, error) {
 			number, err := networkNumber(port, false)
 			if err != nil {
 				return NetworkSnapshot{}, err
+			}
+			if c.identities != nil {
+				if _, err := c.directory(p + "/ports/" + port); err != nil {
+					return NetworkSnapshot{}, err
+				}
 			}
 			record, err := c.port(p+"/ports/"+port, number)
 			if err != nil {
@@ -348,7 +388,21 @@ func (c *networkCollector) directory(p string) (os.FileInfo, error) {
 	if !info.IsDir() {
 		return nil, fmt.Errorf("expected sysfs directory: %s", p)
 	}
+	if err := c.recordTopologyIdentity(p, info); err != nil {
+		return nil, err
+	}
 	return info, nil
+}
+
+func (c *networkCollector) recordTopologyIdentity(p string, info os.FileInfo) error {
+	if c.identities != nil {
+		id := networkFileID(info)
+		if previous, ok := c.identities[p]; ok && previous != id {
+			return errors.New("topology directory identity changed")
+		}
+		c.identities[p] = id
+	}
+	return nil
 }
 
 func (c *networkCollector) entries(p string, limit int, optional bool) ([]string, bool, error) {
@@ -373,6 +427,9 @@ func (c *networkCollector) entries(p string, limit int, optional bool) ([]string
 	}
 	if !info.IsDir() {
 		return nil, false, fmt.Errorf("expected sysfs directory: %s", p)
+	}
+	if err := c.recordTopologyIdentity(p, info); err != nil {
+		return nil, false, err
 	}
 	entries, err := f.ReadDir(limit + 1)
 	if err != nil && !errors.Is(err, io.EOF) {

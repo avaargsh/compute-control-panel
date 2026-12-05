@@ -155,3 +155,49 @@ or driver caching. This is not an authenticated host binding or a measured
 fabric bottleneck; it may miss events even when the diff is monotonic.
 No counters_ext, vendor hw_counters, Prometheus listener, scheduler, or
 allocation authority is introduced in this increment.
+
+## Host-scoped RDMA window (P0-C2)
+
+The in-process, unmounted `ObserveHostRDMACounters` projection reuses the
+existing `HostNetworkRoute` and authorized HostLiveness readers. It does
+not change CLI arguments or JSON. A caller must first provision the trusted
+host/cluster/Node UID and local sysfs visibility, and separately verify
+native GPU ID-to-BDF mappings and project authorization. The caller chooses
+a counter interval of at least 100 ms and strictly less than a total window
+of at most 30 s. The interval, both topology reads and counter reads, and
+the final authorized receipt must all fit the earliest expiry.
+
+The sequence under one opened sysfs root is:
+
+1. Fresh scope-matched host liveness receipt.
+2. Network inventory and explicitly mapped GPU PCI/NUMA facts.
+3. First standard RDMA counter frame, cancellable wait, second frame.
+4. Re-read network and mapped GPU observations.
+5. Fresh host liveness recheck, with identical epoch, sequence, recorded
+   time, Node version, and Lease UID/version. No receipt-window extension.
+
+Both topology endpoints record and recheck the observed directory identities
+(including enumerated PCI functions, NICs, HCAs, ports and GID directories).
+A matching topology requires equality of all reported facts except timestamps,
+including PCI/NUMA, ifindex, operstate, port state/rate and GID references.
+Each counter frame joins its adjacent topology by matching HCA and port
+directory identities, membership and raw link metadata, not just names.
+An observed topology change, unmatched member, invalid receipt, expiry or
+required error returns no successful host projection, including no partial
+rates. The raw counter window retains its normal missing/discontinuity/
+saturation/overflow distinctions. An absent or empty RDMA class remains
+distinct; no direct PCI link means no direct PCI attribution. The projection
+returns both topology endpoint timestamps, the counter window, GPU/NUMA
+relations and the earliest expiry. Consumers must not use stale results.
+
+This is intentionally conservative: unrelated observed PCI or interface
+changes can invalidate the window and a normal heartbeat advance requires a
+fresh attempt. Matching endpoints do not prove continuity; inode reuse,
+transient replacements/state changes, driver caching, counter
+resets/wraps, namespace mismatch or an incorrect trusted route can evade
+observation. This is not a signed physical-host binding, network benchmark,
+resource ownership or an admission permit. No exporter, API mount,
+persistence, workload authorization, scheduler or allocation writer is
+introduced. Native GPU mapping, actual restricted HostObserver and Kubernetes
+reader provisioning, and real MetaX/other hardware validation remain gates
+before mounting this projection.
