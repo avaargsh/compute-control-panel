@@ -94,6 +94,17 @@ func lockFacilityDomain(ctx context.Context, tx *sql.Tx, d facilityDemand) (faci
 // order. Domain sums are read in new READ COMMITTED statements after locking,
 // so different tenants cannot each reserve the same physical headroom.
 func (r *Repository) reserveFacilityCandidate(ctx context.Context, p facilityReserveRequest) (bool, error) {
+	return r.reserveOrCommitFacilityCandidate(ctx, p, false)
+}
+
+// commitFacilityCandidate promotes the entire exact reserved demand set.
+// This is an unmounted accounting rehearsal, NOT an admission grant,
+// Kueue status update, qualification authority or provider dispatch.
+func (r *Repository) commitFacilityCandidate(ctx context.Context, p facilityReserveRequest) (bool, error) {
+	return r.reserveOrCommitFacilityCandidate(ctx, p, true)
+}
+
+func (r *Repository) reserveOrCommitFacilityCandidate(ctx context.Context, p facilityReserveRequest, commit bool) (bool, error) {
 	demands, err := canonicalFacilityDemands(p)
 	if err != nil {
 		return false, err
@@ -128,18 +139,32 @@ func (r *Repository) reserveFacilityCandidate(ctx context.Context, p facilityRes
 
 	// Historical exact replay is non-actuating even if evidence has expired
 	// or the Allocation has subsequently entered a different phase.
-	rows, err := tx.QueryContext(ctx, `SELECT domain_id,kind,domain_revision,watts
+	rows, err := tx.QueryContext(ctx, `SELECT domain_id,kind,domain_revision,watts,state,evidence_digest,evidence_valid_until
 		FROM public.compute_facility_capacity_reservations WHERE allocation_id=$1 AND tenant_id=$2`, p.AllocationID, p.TenantID)
 	if err != nil {
 		return false, err
 	}
 	var existing []facilityDemand
+	type receipt struct {
+		digest     string
+		validUntil time.Time
+	}
+	receipts := make(map[facility.Domain]receipt)
+	var existingState string
 	for rows.Next() {
 		var d facilityDemand
-		if err := rows.Scan(&d.Domain.ID, &d.Domain.Kind, &d.Revision, &d.Watts); err != nil {
+		var state string
+		var proof receipt
+		if err := rows.Scan(&d.Domain.ID, &d.Domain.Kind, &d.Revision, &d.Watts, &state, &proof.digest, &proof.validUntil); err != nil {
 			rows.Close()
 			return false, err
 		}
+		if (state != "RESERVED" && state != "COMMITTED") || (existingState != "" && state != existingState) {
+			rows.Close()
+			return false, errFacilityFence
+		}
+		existingState = state
+		receipts[d.Domain] = proof
 		existing = append(existing, d)
 	}
 	err = rows.Err()
@@ -154,7 +179,11 @@ func (r *Repository) reserveFacilityCandidate(ctx context.Context, p facilityRes
 		if err != nil || !slices.Equal(sorted, demands) {
 			return false, ErrIdempotencyConflict
 		}
-		return false, tx.Commit()
+		if !commit || existingState == "COMMITTED" {
+			return false, tx.Commit()
+		}
+	} else if commit {
+		return false, errFacilityFence
 	}
 	if generation != p.Generation || state != "ACTIVE" || !latest.Valid || latest.String != p.AllocationID || phase != "PENDING" {
 		return false, errFacilityFence
@@ -172,19 +201,28 @@ func (r *Repository) reserveFacilityCandidate(ctx context.Context, p facilityRes
 		if l.snapshot.Revision != d.Revision {
 			return false, errFacilityFence
 		}
+		if commit {
+			proof := receipts[d.Domain]
+			if l.digest != proof.digest || !l.validUntil.Equal(proof.validUntil) {
+				return false, errFacilityFence
+			}
+		}
 		locked[i] = l
 	}
 	for i, d := range demands {
 		l := &locked[i]
-		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(sum(watts),0)::bigint
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(sum(watts) FILTER (WHERE state='RESERVED'),0)::bigint,
+			COALESCE(sum(watts) FILTER (WHERE state='COMMITTED'),0)::bigint
 			FROM public.compute_facility_capacity_reservations WHERE domain_id=$1 AND kind=$2`,
-			d.Domain.ID, d.Domain.Kind).Scan(&l.snapshot.ReservedWatts); err != nil {
+			d.Domain.ID, d.Domain.Kind).Scan(&l.snapshot.ReservedWatts, &l.snapshot.CommittedWatts); err != nil {
 			return false, err
 		}
 		budget, err := facility.EvaluateBudget(l.snapshot)
-		// This slice has no committed entries. Nonzero managed actual or
-		// unknown telemetry must deny new reservations, not grant capacity.
-		if err != nil || !budget.ActualKnown || budget.ActualOverageWatts != 0 || budget.AvailableWatts < d.Watts {
+		// Unknown actual or an actual overage denies new commitments. For
+		// promotion the requested watts are already charged as RESERVED:
+		// requiring that much *additional* headroom would double-count.
+		if err != nil || !budget.ActualKnown || budget.ActualOverageWatts != 0 ||
+			budget.DeficitWatts != 0 || (!commit && budget.AvailableWatts < d.Watts) {
 			return false, errFacilityCapacity
 		}
 	}
@@ -196,6 +234,25 @@ func (r *Repository) reserveFacilityCandidate(ctx context.Context, p facilityRes
 		if !now.Before(l.validUntil) {
 			return false, errFacilityFence
 		}
+	}
+	if commit {
+		result, err := tx.ExecContext(ctx, `UPDATE public.compute_facility_capacity_reservations
+			SET state='COMMITTED',committed_at=clock_timestamp()
+			WHERE allocation_id=$1 AND tenant_id=$2 AND state='RESERVED'`, p.AllocationID, p.TenantID)
+		if err != nil {
+			return false, err
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return false, err
+		}
+		if affected != int64(len(demands)) {
+			return false, errFacilityFence
+		}
+		if err := tx.Commit(); err != nil {
+			return false, err
+		}
+		return true, nil
 	}
 	for i, d := range demands {
 		l := locked[i]

@@ -16,10 +16,10 @@ CREATE TABLE public.compute_facility_capacity_domains (
     PRIMARY KEY (domain_id, kind)
 );
 
--- Each immutable entry is one RESERVED budget on an existing Allocation.
--- No release/commit mutator, TTL reaper, public grant, or event dispatch here.
--- Every reservation remains charged until a separately reviewed authority
--- for state transitions is implemented; expiry of source evidence is not release.
+-- Each entry preserves one immutable budget receipt on an existing Allocation.
+-- RESERVED and COMMITTED are mutually exclusive accounting phases.
+-- No release mutator, TTL reaper, public grant, or event dispatch here.
+-- Both phases remain charged; expiry of source evidence is not release.
 CREATE TABLE public.compute_facility_capacity_reservations (
     allocation_id TEXT NOT NULL,
     workload_id TEXT NOT NULL,
@@ -33,12 +33,17 @@ CREATE TABLE public.compute_facility_capacity_reservations (
     evidence_digest TEXT NOT NULL CHECK (evidence_digest ~ '^sha256:[a-f0-9]{64}$'),
     evidence_valid_until TIMESTAMPTZ NOT NULL CHECK (isfinite(evidence_valid_until)),
     reserved_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    state TEXT NOT NULL DEFAULT 'RESERVED' CHECK (state IN ('RESERVED','COMMITTED')),
+    committed_at TIMESTAMPTZ,
     PRIMARY KEY (allocation_id, domain_id, kind),
     FOREIGN KEY (allocation_id, workload_id, tenant_id, provider_id, desired_generation)
         REFERENCES public.compute_allocations (allocation_id, workload_id, tenant_id, provider_id, desired_generation),
     FOREIGN KEY (domain_id, kind)
         REFERENCES public.compute_facility_capacity_domains (domain_id, kind),
-    CHECK (reserved_at < evidence_valid_until)
+    CHECK (reserved_at < evidence_valid_until),
+    CHECK ((state='RESERVED' AND committed_at IS NULL) OR
+           (state='COMMITTED' AND committed_at IS NOT NULL AND isfinite(committed_at)
+            AND reserved_at <= committed_at AND committed_at < evidence_valid_until))
 );
 CREATE INDEX compute_facility_reservations_by_domain
     ON public.compute_facility_capacity_reservations(domain_id, kind);

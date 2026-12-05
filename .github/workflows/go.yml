@@ -182,6 +182,7 @@ jobs:
           psql --host=127.0.0.1 --username=postgres --dbname=ccp_facility_ledger_ci --set=ON_ERROR_STOP=1 --single-transaction --file=migrations/candidates/facility_capacity_ledger.sql
           go test -race -count=1 -v -run '^TestFacilityCapacityReservationCandidatePostgres$' ./internal/store/postgres | tee "$log"
           grep -F 'facility_ledger_candidate=PASS postgres=real global_lock=observed atomic_rollback=verified replay=verified expired_retained=true restricted_read=denied production=false' "$log"
+          grep -F 'facility_commit_candidate=PASS postgres=real single_transition=verified rollback=verified committed_accounting=verified expired_replay=non_actuating production=false' "$log"
           grep -Eq '^--- PASS: TestFacilityCapacityReservationCandidatePostgres ' "$log"
           if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
       - name: Require Go pool grant reader PostgreSQL contract (no skip)

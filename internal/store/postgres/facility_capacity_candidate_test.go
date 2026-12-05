@@ -251,6 +251,118 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 	stillFull := newRequest(newRevision)
 	assertDenied(stillFull, errFacilityCapacity)
 	assertCount(stillFull.AllocationID, 0)
+	// Commit is an accounting transition only: all exact rows must move
+	// together, remain charged, and keep the original evidence receipt.
+	cp := seed("e-commit-power", facility.Power, 25_000)
+	cc := seed("f-commit-cooling", facility.Cooling, 25_000)
+	commit := newRequest(cp, cc)
+	assertCommitDenied := func(p facilityReserveRequest, want error) {
+		t.Helper()
+		if changed, err := repo.commitFacilityCandidate(ctx, p); changed || !errors.Is(err, want) {
+			t.Fatalf("expected commit denial %v: changed=%t err=%v", want, changed, err)
+		}
+	}
+	assertState := func(p facilityReserveRequest, state string, want int) {
+		t.Helper()
+		var count int
+		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM public.compute_facility_capacity_reservations
+			WHERE allocation_id=$1 AND state=$2 AND ((committed_at IS NOT NULL)=($2='COMMITTED'))`,
+			p.AllocationID, state).Scan(&count); err != nil || count != want {
+			t.Fatalf("state=%s count=%d want=%d err=%v", state, count, want, err)
+		}
+	}
+	assertCommitDenied(commit, errFacilityFence)
+	if created, err := repo.reserveFacilityCandidate(ctx, commit); !created || err != nil {
+		t.Fatalf("commit fixture reserve: %t %v", created, err)
+	}
+	assertState(commit, "RESERVED", 2)
+	changed := commit
+	changed.Demands = slices.Clone(commit.Demands)
+	changed.Demands[0].Watts++
+	assertCommitDenied(changed, ErrIdempotencyConflict)
+	foreignCommit := commit
+	foreignCommit.ProjectID += "-foreign"
+	assertCommitDenied(foreignCommit, errFacilityFence)
+	var validUntil time.Time
+	if err := db.QueryRowContext(ctx, "SELECT valid_until FROM public.compute_facility_capacity_domains WHERE domain_id=$1", cc.Domain.ID).Scan(&validUntil); err != nil {
+		t.Fatal(err)
+	}
+	exec("UPDATE public.compute_facility_capacity_domains SET valid_until=clock_timestamp()-interval '1 second' WHERE domain_id=$1", cc.Domain.ID)
+	assertCommitDenied(commit, errFacilityFence)
+	exec("UPDATE public.compute_facility_capacity_domains SET valid_until=$2,revision=2 WHERE domain_id=$1", cc.Domain.ID, validUntil)
+	assertCommitDenied(commit, errFacilityFence)
+	exec("UPDATE public.compute_facility_capacity_domains SET revision=1,evidence_digest='sha256:' || repeat('b',64) WHERE domain_id=$1", cc.Domain.ID)
+	assertCommitDenied(commit, errFacilityFence)
+	exec("UPDATE public.compute_facility_capacity_domains SET evidence_digest='sha256:' || repeat('a',64),operational_watts=5000 WHERE domain_id=$1", cc.Domain.ID)
+	assertCommitDenied(commit, errFacilityCapacity)
+	exec("UPDATE public.compute_facility_capacity_domains SET operational_watts=25000 WHERE domain_id=$1", cc.Domain.ID)
+	assertState(commit, "RESERVED", 2)
+
+	// A constraint failure during the UPDATE must roll back all state changes.
+	exec(`ALTER TABLE public.compute_facility_capacity_reservations ADD CONSTRAINT fixture_commit_failure
+		CHECK (domain_id<>'f-commit-cooling' OR state<>'COMMITTED')`)
+	pgErr = nil
+	if changed, err := repo.commitFacilityCandidate(ctx, commit); changed || !errors.As(err, &pgErr) || pgErr.ConstraintName != "fixture_commit_failure" {
+		t.Fatalf("expected actual commit constraint failure: %t %v", changed, err)
+	}
+	assertState(commit, "RESERVED", 2)
+	exec("ALTER TABLE public.compute_facility_capacity_reservations DROP CONSTRAINT fixture_commit_failure")
+	commitResults := make(chan result, 2)
+	for _, p := range []facilityReserveRequest{commit, commit} {
+		go func() {
+			changed, err := repo.commitFacilityCandidate(ctx, p)
+			commitResults <- result{p, changed, err}
+		}()
+	}
+	commits := 0
+	for range 2 {
+		got := <-commitResults
+		if got.err != nil {
+			t.Fatal(got.err)
+		}
+		if got.created {
+			commits++
+		}
+	}
+	if commits != 1 {
+		t.Fatalf("expected exactly one commit, got %d", commits)
+	}
+	assertState(commit, "COMMITTED", 2)
+	// Exactly full domain has no free headroom, but promoting EXISTING
+	// reservation is still legal and must not release a single watt.
+	full := seed("g-exact-fit-power", facility.Power, 10_000)
+	exact := newRequest(full)
+	if created, err := repo.reserveFacilityCandidate(ctx, exact); !created || err != nil {
+		t.Fatalf("exact fit reserve: %t %v", created, err)
+	}
+	if changed, err := repo.commitFacilityCandidate(ctx, exact); !changed || err != nil {
+		t.Fatalf("exact fit commit: %t %v", changed, err)
+	}
+	assertState(exact, "COMMITTED", 1)
+	assertDenied(newRequest(full), errFacilityCapacity)
+	// Actual below the existing commitment must not be deducted again;
+	// the original 10k remains charged even at zero actual.
+	exec("UPDATE public.compute_facility_capacity_domains SET actual_managed_watts=9000 WHERE domain_id=$1", cp.Domain.ID)
+	next := newRequest(cp, cc)
+	if created, err := repo.reserveFacilityCandidate(ctx, next); !created || err != nil {
+		t.Fatalf("committed capacity accounting: %t %v", created, err)
+	}
+	assertState(next, "RESERVED", 2)
+	small := cp
+	small.Watts = 1000
+	overage := newRequest(small)
+	exec("UPDATE public.compute_facility_capacity_domains SET actual_managed_watts=11000 WHERE domain_id=$1", cp.Domain.ID)
+	assertDenied(overage, errFacilityCapacity)
+	assertCount(overage.AllocationID, 0)
+	exec("UPDATE public.compute_facility_capacity_domains SET actual_managed_watts=0,valid_until=clock_timestamp()-interval '1 second' WHERE domain_id=$1", cp.Domain.ID)
+	if changed, err := reconnected.commitFacilityCandidate(ctx, commit); changed || err != nil {
+		t.Fatalf("exact historical commit replay after reconnect and expiry: %t %v", changed, err)
+	}
+	assertState(commit, "COMMITTED", 2)
+	if err := db.QueryRowContext(ctx, "SELECT phase,version FROM public.compute_allocations WHERE allocation_id=$1", commit.AllocationID).Scan(&phase, &version); err != nil || phase != "PENDING" || version != 1 {
+		t.Fatalf("commit changed Allocation: phase=%s version=%d err=%v", phase, version, err)
+	}
+	t.Log("facility_commit_candidate=PASS postgres=real single_transition=verified rollback=verified committed_accounting=verified expired_replay=non_actuating production=false")
 	// Existing restricted runtime logins must receive no raw facility grants.
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
