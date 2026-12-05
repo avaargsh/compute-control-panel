@@ -87,6 +87,16 @@ func reserveThermalShadowTx(ctx context.Context, tx *sql.Tx, v observation.Verif
 
 // The optional joint receipt extends, never replaces, the thermal ledger.
 func reserveFacilityShadowTx(ctx context.Context, tx *sql.Tx, v observation.VerifiedThermalAssessment, joint *jointShadow) (bool, error) {
+	return evaluateOrReserveFacilityShadowTx(ctx, tx, v, joint, nil)
+}
+
+// A non-nil preview records a bounded result without ever reaching the
+// INSERT path. Both callers use the same locks, clock and capacity checks.
+func evaluateOrReserveFacilityShadowTx(ctx context.Context, tx *sql.Tx, v observation.VerifiedThermalAssessment, joint *jointShadow, preview *facilityShadowEvaluation) (bool, error) {
+	if preview != nil && joint == nil {
+		return false, ErrThermalShadowUnproven
+	}
+
 	a, b := v.Assessment(), v.Allocation()
 	budgetDigest, demandDigest := v.Digests()
 	if joint != nil && (joint.receipt.Allocation() != b || joint.digests.CoolingBudgetSHA256 != budgetDigest ||
@@ -177,8 +187,32 @@ func reserveFacilityShadowTx(ctx context.Context, tx *sql.Tx, v observation.Veri
 	if _, err := nowValid(); err != nil {
 		return false, err
 	}
-	if a.Outcome == observation.ThermalBudgetExceeded || (joint != nil && joint.assessment.Outcome == observation.FacilityBudgetExceeded) {
+	record := func(reason FacilityShadowReason, now time.Time) {
+		if preview != nil {
+			*preview = facilityShadowEvaluation{reason: reason, at: now, expires: expires}
+		}
+	}
+	denied := func(reason FacilityShadowReason) (bool, error) {
+		if preview != nil {
+			// A limit check may have waited or consumed the remainder of the
+			// freshness window. Never return a stale definitive decision.
+			now, err := nowValid()
+			if err != nil {
+				return false, err
+			}
+			record(reason, now)
+		}
 		return false, ErrThermalShadowExceeded
+	}
+	if a.Outcome == observation.ThermalBudgetExceeded || (joint != nil && joint.assessment.Outcome == observation.FacilityBudgetExceeded) {
+		reason := FacilityShadowDeclaredCooling
+		if joint != nil && joint.assessment.Power.Outcome == observation.PowerBudgetExceeded {
+			reason = FacilityShadowDeclaredPower
+			if a.Outcome == observation.ThermalBudgetExceeded {
+				reason = FacilityShadowDeclaredBoth
+			}
+		}
+		return denied(reason)
 	}
 
 	// An Allocation can have at most one shadow hold, including across
@@ -215,7 +249,10 @@ func reserveFacilityShadowTx(ctx context.Context, tx *sql.Tx, v observation.Veri
 		if oldExpiry.Before(expires) {
 			expires = oldExpiry
 		}
-		_, err = nowValid()
+		now, err := nowValid()
+		if err == nil {
+			record(FacilityShadowExactHold, now)
+		}
 		return false, err
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -238,17 +275,24 @@ func reserveFacilityShadowTx(ctx context.Context, tx *sql.Tx, v observation.Veri
 			return false, err
 		}
 		if !fits {
-			return false, ErrThermalShadowExceeded
+			return denied(FacilityShadowHeldCooling)
 		}
 	}
 	if joint != nil {
 		if err := joint.checkCapacity(ctx, tx, a.FacilityID); err != nil {
+			if errors.Is(err, ErrThermalShadowExceeded) {
+				return denied(FacilityShadowHeldPower)
+			}
 			return false, err
 		}
 	}
 	now, err := nowValid()
 	if err != nil {
 		return false, err
+	}
+	if preview != nil {
+		record(FacilityShadowFits, now)
+		return false, nil
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO ccp_thermal_shadow_candidate.reservations
 		(allocation_id,tenant_id,workload_id,provider_id,generation,create_operation_id,workload_version,allocation_version,

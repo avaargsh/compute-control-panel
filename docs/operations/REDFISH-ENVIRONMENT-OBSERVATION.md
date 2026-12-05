@@ -893,3 +893,38 @@ and both charge sets remain unchanged. Separate commit-time regression tests
 reject late extra electrical and cooling rows (including legacy cooling-only
 holds) with SQLSTATE 23514 and verify historical readback remains intact.
 No unproven partial result is exposed.
+
+### Pre-CREATE advisory decision (no capacity write)
+
+`EvaluateFacilityShadowCandidate` uses the same verified joint receipt,
+facility row mutex, exact current Allocation/CREATE fence, frozen budget
+pins, expiry checks and independent accumulated charge checks as the
+reservation candidate. It runs in an ordinary transaction to allow row
+locks, stops before any INSERT, and rolls back to release the locks.
+No new table, persisted decision journal, grant or mounted API is involved.
+
+- **PASS / DECLARATION_AND_LEDGER_FIT:** the demand could fit at the checked
+  instant. No capacity is held by this call. Independently passing
+  evaluations can compete for the same headroom.
+- **PASS / EXACT_EXISTING_HOLD:** the current request matches an already
+  recorded joint hold, including normalized charges and its expiry.
+- **DENY:** a declared electrical, cooling or both-dimensions bound fails,
+  or a shared electrical/cooling constraint fails when existing holds
+  (including expired holds) are counted. Shared constraint evaluation stops
+  at the first proven failure. A denial is not a complete constraint report.
+- **UNKNOWN:** missing, stale, mismatched or conflicting evidence, an
+  advanced CREATE, cancellation or a storage failure. No partially verified
+  binding, digest, timestamp or shared balance is returned.
+
+PASS/DENY bind the exact allocation, signed evidence digests, facility,
+database evaluation time and earliest applicable expiry. The result is
+point-in-time, not evidence of remaining capacity, physical GPU assignment,
+current signer trust, or authority to start a workload. A later reservation
+must independently recheck and atomically commit. Tests prohibit even
+rolled-back ledger DML with table locks and exercise real lock-wait expiry.
+
+This is a **pre-CREATE** decision. Do not translate it into Kueue
+AdmissionCheck Ready/Rejected: Kueue quota and AdmissionCheck status are
+observed after the Job exists, whereas this ledger checks an unexecuted
+CREATE. Correlation to exact durable Job/Workload UIDs and a separately
+authorized policy for that later lifecycle boundary remain prerequisites.

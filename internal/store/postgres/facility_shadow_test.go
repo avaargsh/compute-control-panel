@@ -47,6 +47,7 @@ func TestFacilityShadowReservationPostgres(t *testing.T) {
 	if t.Failed() {
 		return
 	}
+	t.Log("facility_shadow_decision=PASS postgres=real declared=classified ledger=classified unknown=fail_closed exact_replay=true lock_expiry=unknown no_write=true production_gate=false")
 	t.Log("facility_shadow_manifest=PASS postgres=real late_power=denied late_cooling=denied legacy_cooling=denied accounting=unchanged")
 	t.Log("facility_shadow_recovery=PASS postgres=real scopes=exact lineage=exact malformed_history=denied expired_holds=retained lifecycle_change=retained readonly=true physical_use=false")
 	t.Log("facility_shadow=PASS postgres=real signatures=real power_bottleneck=1 cooling_bottleneck=1 atomic_rollback=true lock_expiry=denied expired_holds=retained replay=immutable thermal_bypass=denied production_gate=false")
@@ -184,6 +185,22 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 			t.Fatalf("joint denial %t %v want %v", created, err, want)
 		}
 	}
+	preview := func(v observation.VerifiedFacilityAssessment, verdict FacilityShadowVerdict, reason FacilityShadowReason, wantErr error) {
+		t.Helper()
+		got, err := r.EvaluateFacilityShadowCandidate(ctx, v)
+		if got.Verdict != verdict || got.Reason != reason || !errors.Is(err, wantErr) {
+			t.Fatalf("preview %+v err=%v; want %s %s %v", got, err, verdict, reason, wantErr)
+		}
+		if verdict == FacilityShadowUnknown {
+			if got != (FacilityShadowDecision{Verdict: verdict, Reason: reason}) {
+				t.Fatalf("UNKNOWN leaked unproven evidence %+v", got)
+			}
+		} else if got.Binding != v.Allocation() || got.Digests != v.Digests() ||
+			got.FacilityID != facility || got.EvaluatedAt.IsZero() || !v.FreshAt(got.EvaluatedAt) ||
+			!got.EvaluatedAt.Before(got.EvidenceExpiresAt) || got.EvidenceExpiresAt.After(v.Assessment().ExpiresAt) {
+			t.Fatalf("preview lost current evidence binding %+v", got)
+		}
+	}
 	counts := func(want int, power, heat int64) {
 		t.Helper()
 		var holds, joint, coolingRows, powerRows int
@@ -207,6 +224,21 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 		t.Fatal("concurrent demands must independently fit")
 	}
 	deny(v0, ErrThermalShadowUnproven)
+	preview(v0, FacilityShadowUnknown, FacilityShadowEvidenceUnproven, ErrThermalShadowUnproven)
+	preview(observation.VerifiedFacilityAssessment{}, FacilityShadowUnknown, FacilityShadowEvidenceUnproven, ErrThermalShadowUnproven)
+	// Use a separately closed database handle, not the fixture connection.
+	closed := openIntegrationDB(t)
+	closedRepo, err := NewRepository(closed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := closed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := closedRepo.EvaluateFacilityShadowCandidate(ctx, v0); err == nil ||
+		got != (FacilityShadowDecision{Verdict: FacilityShadowUnknown, Reason: FacilityShadowStorageFailure}) {
+		t.Fatalf("storage outage preview %+v %v", got, err)
+	}
 	if got, err := r.InspectFacilityShadowHold(ctx, v0.Allocation().Scope, facility); !errors.Is(err, ErrFacilityShadowInspectUnproven) || !reflect.DeepEqual(got, FacilityShadowHoldStatus{}) {
 		t.Fatalf("missing joint hold %+v %v", got, err)
 	}
@@ -217,6 +249,7 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 			t.Fatal(err)
 		}
 		deny(v0, ErrThermalShadowUnproven)
+		preview(v0, FacilityShadowUnknown, FacilityShadowEvidenceUnproven, ErrThermalShadowUnproven)
 		counts(0, 0, 0)
 		if created, err := r.ReserveThermalShadowCandidate(ctx, v0.CoolingEvidence()); !created || err != nil {
 			t.Fatalf("legacy thermal-only hold %t %v", created, err)
@@ -249,6 +282,39 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 	deny(sign(0, 8000, 7000, longExpiry, changed), ErrThermalShadowUnproven)
 	deny(sign(2, 30001, 1, longExpiry, powerBudget), ErrThermalShadowExceeded)
 	deny(sign(2, 1, 30001, longExpiry, powerBudget), ErrThermalShadowExceeded)
+	preview(sign(0, 8000, 7000, longExpiry, changed), FacilityShadowUnknown, FacilityShadowEvidenceUnproven, ErrThermalShadowUnproven)
+	preview(sign(2, 30001, 1, longExpiry, powerBudget), FacilityShadowDeny, FacilityShadowDeclaredPower, nil)
+	preview(sign(2, 1, 30001, longExpiry, powerBudget), FacilityShadowDeny, FacilityShadowDeclaredCooling, nil)
+	preview(sign(2, 30001, 30001, longExpiry, powerBudget), FacilityShadowDeny, FacilityShadowDeclaredBoth, nil)
+	preview(v0, FacilityShadowPass, FacilityShadowFits, nil)
+	preview(v1, FacilityShadowPass, FacilityShadowFits, nil) // neither preview has spent capacity
+	counts(0, 0, 0)
+	// Prohibit even rolled-back DML: a SHARE table lock admits the read and
+	// row-lock queries, but blocks INSERT/UPDATE/DELETE. An attempted write
+	// would time out, not produce PASS.
+	func() {
+		guard, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer guard.Rollback()
+		if _, err := guard.ExecContext(ctx, `LOCK TABLE
+			ccp_thermal_shadow_candidate.facility_budgets, ccp_thermal_shadow_candidate.reservations,
+			ccp_thermal_shadow_candidate.charges, ccp_thermal_shadow_candidate.joint_evidence,
+			ccp_thermal_shadow_candidate.power_charges, public.compute_workloads,
+			public.compute_operations, public.compute_allocations IN SHARE MODE`); err != nil {
+			t.Fatal(err)
+		}
+		probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		got, err := r.EvaluateFacilityShadowCandidate(probeCtx, v0)
+		if err != nil || got.Verdict != FacilityShadowPass || got.Reason != FacilityShadowFits {
+			t.Fatalf("preview attempted a write or could not read: %+v %v", got, err)
+		}
+		if err := guard.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+	}()
 	counts(0, 0, 0)
 
 	// Roll back the complete write set. Force the exact power payload DB
@@ -354,6 +420,15 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 		}
 		short := sign(3, 1000, 1000, dbNow().Add(4*time.Second), powerBudget)
 		waited := make(chan error, 1)
+		previewWaited := make(chan error, 1)
+		go func() {
+			got, err := r.EvaluateFacilityShadowCandidate(ctx, short)
+			if got != (FacilityShadowDecision{Verdict: FacilityShadowUnknown, Reason: FacilityShadowEvidenceUnproven}) || !errors.Is(err, ErrThermalShadowUnproven) {
+				previewWaited <- fmt.Errorf("expired preview %+v %v", got, err)
+				return
+			}
+			previewWaited <- nil
+		}()
 		go func() {
 			created, err := r.ReserveFacilityShadowCandidate(ctx, short)
 			if created {
@@ -363,9 +438,10 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 		}()
 		for {
 			var blocked bool
-			if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity a
-				WHERE a.wait_event_type='Lock' AND $1=ANY(pg_catalog.pg_blocking_pids(a.pid))
-				AND a.query LIKE '%FROM ccp_thermal_shadow_candidate.facility_budgets%')`, pid).Scan(&blocked); err != nil {
+			if err := db.QueryRowContext(ctx, `SELECT count(*) >= 2 AND COALESCE(bool_or($1=ANY(pg_catalog.pg_blocking_pids(a.pid))),false)
+				FROM pg_catalog.pg_stat_activity a
+				WHERE a.wait_event_type='Lock'
+				AND a.query LIKE '%FROM ccp_thermal_shadow_candidate.facility_budgets%'`, pid).Scan(&blocked); err != nil {
 				t.Fatal(err)
 			}
 			if !dbNow().Before(short.Assessment().ExpiresAt) {
@@ -384,6 +460,9 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 		}
 		if err := <-waited; !errors.Is(err, ErrThermalShadowUnproven) {
 			t.Fatalf("expired joint receipt after lock wait: %v", err)
+		}
+		if err := <-previewWaited; err != nil {
+			t.Fatal(err)
 		}
 		counts(0, 0, 0)
 	}
@@ -419,6 +498,15 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 	}
 	counts(1, 8000, 7000)
 	win := []observation.VerifiedFacilityAssessment{v0, v1}[winner]
+	lose := []observation.VerifiedFacilityAssessment{v0, v1}[loser]
+	preview(win, FacilityShadowPass, FacilityShadowExactHold, nil)
+	heldReason := FacilityShadowHeldPower
+	if mode == "cooling" {
+		heldReason = FacilityShadowHeldCooling
+	}
+	preview(lose, FacilityShadowDeny, heldReason, nil)
+	preview(sign(winner, 7000, 7000, longExpiry, powerBudget), FacilityShadowUnknown, FacilityShadowEvidenceConflict, ErrIdempotencyConflict)
+	counts(1, 8000, 7000)
 	assertFacilityShadowRead(t, ctx, r, facility, win, false, false, operation.Pending)
 	checkFacilityShadowInspectFaults(t, ctx, db, r, facility, win)
 	assertLateFacilityChargeDenied(t, ctx, db, facility, win.Allocation().Scope.AllocationID, true)
@@ -466,6 +554,7 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 		t.Fatal(err)
 	}
 	deny(fill, ErrThermalShadowUnproven)
+	preview(fill, FacilityShadowUnknown, FacilityShadowEvidenceUnproven, ErrThermalShadowUnproven)
 	assertFacilityShadowRead(t, ctx, r, facility, fill, true, false, operation.Pending)
 	// A valid existing CREATE lease advances lifecycle, but does not
 	// release either reservation. Read-back remains historical only.
@@ -476,6 +565,7 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 	}
 	assertFacilityShadowRead(t, ctx, r, facility, win, false, true, operation.Leased)
 	deny(sign(2, 1, 1, longExpiry, powerBudget), ErrThermalShadowExceeded)
+	preview(sign(2, 1, 1, longExpiry, powerBudget), FacilityShadowDeny, heldReason, nil) // expired holds still count
 	counts(2, 12000, 10500)
 
 	stale := sign(3, 1, 1, longExpiry, powerBudget)
@@ -485,6 +575,8 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 		t.Fatalf("lease %+v %v", claimed, err)
 	}
 	deny(stale, ErrThermalShadowUnproven)
+	preview(stale, FacilityShadowUnknown, FacilityShadowEvidenceUnproven, ErrThermalShadowUnproven)
+	preview(win, FacilityShadowUnknown, FacilityShadowEvidenceUnproven, ErrThermalShadowUnproven)
 	counts(2, 12000, 10500)
 }
 
