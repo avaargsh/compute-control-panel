@@ -373,3 +373,51 @@ persistent store, or cross-cluster support is introduced. Actual
 controlled two-node/collective measurements, independently provisioned
 endpoints, clock validation, and switch/transport/workload evidence
 remain necessary for performance conclusions.
+
+## Pinned serial transfer measurement artifact (P0-E2)
+
+`ReadCrossNodeRDMABenchmark` adds a bounded normalized measurement input
+to the P0-E1 window-coverage contract. This is **not** a vendor benchmark
+parser, active probe, or benchmark orchestrator. A trusted runner/adapter
+must preserve all completed transfers for one serial, directional,
+point-to-point run and independently authenticate a run manifest binding
+the raw artifact SHA-256 (lowercase hex), run ID, tool/version,
+both exact endpoint scopes/HCA/port/GUIDs, actual measurement interval
+and verified clock uncertainty. The function does not authenticate that
+manifest or the runner; neither a hash nor a timestamp proves execution.
+
+The v1 artifact is unquoted LF-terminated CSV, at most 1 MiB and
+4096 records (512 bytes per record), with the exact header:
+
+```text
+run_id,sequence,started_at,finished_at,payload_bytes,status
+```
+
+Each row uses the expected run ID, contiguous decimal sequence starting
+at 1, canonical UTC RFC3339Nano timestamps, a positive unsigned decimal
+payload byte count, and exactly `completed`. Reject incomplete, failed,
+duplicate, reordered, overlapping, noncanonical, malformed, overflowing,
+or otherwise inconsistent records. First start and last finish must equal
+the independent manifest interval (at most 30 s); idle gaps remain in
+the wall-clock denominator. No parallel transfers or partial-run
+acceptance. The raw bytes must match the independently expected hash
+before any liveness read.
+
+After verifying the artifact, require a fresh P0-E1 coverage join for
+the same exact interval and endpoint mapping. On success, the
+`ccp.network.rdma-benchmark.v1` envelope includes the original normalized
+artifact (base64 in JSON), its hash, run and tool identity, exact decimal
+total payload bytes, completed-transfer count, wall nanoseconds, approximate
+payload bytes/sec (total completed payload divided by full wall duration),
+and the original two scoped port reports, coverage and exclusive expiry.
+On any error return no successful bundle. The rate comes only from the
+run records, not from subtracting or interpreting port counters.
+
+This intentionally narrow measurement contract cannot accept a general
+collective, concurrent transfers, failed runs or longer runs beyond the
+short original observation lifetime. No bandwidth capacity, line-rate,
+counter-to-workload attribution, congestion, loss, benchmark correctness,
+or hardware readiness claim follows from a verified normalized artifact.
+Real independently authenticated source artifacts, controlled benchmark
+runner integration (including MetaX/other hardware), physical path mapping,
+and actual lab measurements remain prerequisites.
