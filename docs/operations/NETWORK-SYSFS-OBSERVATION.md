@@ -99,3 +99,59 @@ MetaX/NVIDIA device mapping adapter, or signed inventory writer. Existing
 `network-observe` JSON output is unchanged. Before mounting the scoped
 reader, provision actual restricted HostObserver/Kubernetes readers and
 verify the local mount and GPU-to-BDF mapping on an operator-approved host.
+
+## RDMA counters and observed increment rates (P0-C1)
+
+Use the same source-build command with an explicit two-read interval; the
+default topology JSON remains unchanged.
+
+```sh
+/tmp/network-observe -sysfs-root /sys -rdma-interval 1s
+```
+
+The interval is 100 ms to 30 s; both collections have a 10 s context budget,
+and the overall window is bounded by the requested interval plus 20 s.
+No device reset or network load is generated. Only the standard Linux
+`class/infiniband/<hca>/ports/<port>/counters` attributes are read. The
+source is local and non-atomic; the operator must independently verify
+host scope, namespace, driver behavior and actual device coverage.
+
+| Counters | Output delta unit |
+| --- | --- |
+| port_xmit_data, port_rcv_data | bytes (raw increment multiplied by 4) |
+| port_xmit_packets, port_rcv_packets, port_xmit_discards | packets |
+| port_rcv_errors, symbol_error | errors |
+| link_error_recovery, link_downed | events |
+| port_xmit_wait | raw ticks (no conversion to congestion percentage) |
+
+The result retains both raw counter values as decimal JSON strings (including
+explicit zero), presence, read start/finish, HCA name, kernel node GUID, port,
+and raw link metadata. The actual duration between each counter's read
+completions, not the requested sleep, is used for the approximate
+`per_second` rate. A raw value may represent a cached driver value and the
+read completion is not a hardware sample timestamp. There is no aggregate
+bandwidth or available-capacity claim.
+
+Kernel ABI reference: [stable sysfs-class-infiniband](https://docs.kernel.org/admin-guide/abi-stable.html).
+The upstream PMA interface includes narrower fallback counters; see
+[Linux stable sysfs.c](https://kernel.googlesource.com/pub/scm/linux/kernel/git/stable/linux-stable.git/+/34229b277480f46c1e9a19f027f30b074512e68b/drivers/infiniband/core/sysfs.c).
+Values equal to a known legacy-width ceiling or UINT64_MAX are treated as
+possible saturation and produce no rate; driver-specific width is not
+inferred. Data scaling overflow is rejected per counter without losing raw
+values. Missing/unsupported attributes are not synthesized as zero.
+An absent attribute and a reported unsupported read (EINVAL/EOPNOTSUPP)
+are distinct. Permission, malformed, and unexpected read errors fail the
+whole window.
+
+A visible decrease on any comparable counter suppresses all derived port
+deltas because a reset or wrap may affect other counters. No guessed wrap
+correction. Link metadata change or counters-directory availability change
+also withholds all port deltas. Device/port/GUID membership or observed
+directory/attribute identity replacement rejects the entire joined window.
+The same open root and pinned per-port directories are used, but identity
+comparison across reads cannot detect all transient replacements, hardware
+resets whose new values exceed old values, saturation/wrap between samples,
+or driver caching. This is not an authenticated host binding or a measured
+fabric bottleneck; it may miss events even when the diff is monotonic.
+No counters_ext, vendor hw_counters, Prometheus listener, scheduler, or
+allocation authority is introduced in this increment.

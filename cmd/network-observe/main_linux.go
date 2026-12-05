@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/avaargsh/compute-control-panel/internal/buildinfo"
 	"github.com/avaargsh/compute-control-panel/internal/observation"
@@ -24,6 +25,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("network-observe", flag.ContinueOnError)
 	flags.SetOutput(out)
 	root := flags.String("sysfs-root", "/sys", "trusted Linux sysfs mount or offline fixture root")
+	rdmaInterval := flags.Duration("rdma-interval", 0, "two-read RDMA standard counter window (100ms to 30s; zero keeps inventory)")
 	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
 		return nil
 	} else if err != nil {
@@ -31,6 +33,16 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if flags.NArg() != 0 || *root == "" {
 		return errors.New("unexpected positional arguments or empty sysfs root")
+	}
+	if *rdmaInterval != 0 {
+		if *rdmaInterval < 100*time.Millisecond || *rdmaInterval > 30*time.Second {
+			return errors.New("RDMA interval must be between 100ms and 30s")
+		}
+		window, err := observation.CollectRDMACounterWindow(ctx, *root, *rdmaInterval)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(window)
 	}
 	snapshot, err := observation.CollectNetworkSysfs(ctx, *root)
 	if err != nil {
