@@ -201,3 +201,70 @@ persistence, workload authorization, scheduler or allocation writer is
 introduced. Native GPU mapping, actual restricted HostObserver and Kubernetes
 reader provisioning, and real MetaX/other hardware validation remain gates
 before mounting this projection.
+
+## Read-only RDMA evidence diagnostics (P0-D1)
+
+An explicit opt-in mode retains the original raw window alongside a
+deterministic per-port interpretation:
+
+```sh
+/tmp/network-observe -sysfs-root /sys -rdma-interval 1s -rdma-diagnose
+```
+
+`-rdma-diagnose` requires a valid nonzero counter interval; both existing CLI
+output shapes remain unchanged unless this option is supplied. The output has
+`observation` (original counter window) and `diagnostics` (coverage and
+per-port findings). This is the same local, non-atomic observation source,
+not a host-bound or workload-bound diagnosis. The in-process, unmounted
+`ObserveHostRDMADiagnostics` instead performs a fresh P0-C2 observation and
+retains its scope, both topology endpoints, GPU/NUMA relations, counter
+window and original expiry. A failed or expired bracket returns no report.
+No route or physical identity is authenticated by the diagnostic calculation.
+
+Per-port identities reference the exact HCA name, port and node GUID in
+the raw window. The report includes:
+
+- Coverage: `RDMA_CLASS_ABSENT`, `NO_RDMA_PORTS_OBSERVED`, or
+  `PORTS_OBSERVED`, never a claim of complete physical inventory.
+- Endpoint link classification: exact recognized logical/physical state
+  text only (`ACTIVE_LINK_UP_REPORTED`, `NON_ACTIVE_OR_NON_UP_REPORTED`,
+  or `UNKNOWN_REPORTED_LINK_STATE`). The original metadata and its change
+  flag remain visible, even when counter comparison is invalid.
+- Traffic status: positive comparable increment in any of the four data/
+  packet counters; no increment observed only if **all four** are comparable
+  and zero; otherwise insufficient traffic evidence.
+- Counter signal status: positive comparable increment in at least one of
+  the six signal counters; no increment observed only if **all six** are
+  comparable and zero; otherwise insufficient signal evidence.
+- Count of comparable counters and every unavailable counter's exact
+  suppression status. The original raw readings preserve absent versus
+  unsupported, zero, saturation, overflow, and discontinuity.
+
+| Positive comparable counter | Finding code |
+| --- | --- |
+| port_xmit_wait | TRANSMIT_WAIT_TICKS_INCREASED |
+| port_xmit_discards | TRANSMIT_DISCARDS_INCREASED |
+| port_rcv_errors | RECEIVE_ERRORS_INCREASED |
+| symbol_error | SYMBOL_ERRORS_INCREASED |
+| link_error_recovery | LINK_ERROR_RECOVERY_INCREASED |
+| link_downed | LINK_DOWN_EVENTS_INCREASED |
+
+The rules use only increments produced by the existing derivation; before
+interpretation the implementation rederives and checks the delta/metadata
+consistency against the raw readings. Positive findings point to their raw
+counter evidence; unavailable or suppressed counters cannot produce a
+finding. A positive signal can coexist with missing counters. The absence
+of a positive finding is not a health check or proof of no traffic.
+
+Reference: [Linux stable RDMA sysfs ABI](https://docs.kernel.org/7.0/admin-guide/abi-stable.html)
+and [kernel state formatting](https://kernel.googlesource.com/pub/scm/linux/kernel/git/stable/linux-stable.git/+/34229b277480f46c1e9a19f027f30b074512e68b/drivers/infiniband/core/sysfs.c).
+Wait ticks are not elapsed seconds or a congestion percentage. Discard
+increments do not prove congestion rather than other port conditions, and
+link/error increments do not establish root cause. These signals are
+driver-reported facts requiring hardware validation. Neither a reported
+active state, a zero rate, nor positive signals establish saturation,
+end-to-end loss, available capacity, GPUDirect reachability, or a workload
+bottleneck. No per-port or fabric-wide health verdict, scoring, utilization,
+vendor RoCE/PFC/ECN interpretation, automatic remediation, or scheduling
+authority. Use independent switch/transport/workload and controlled
+benchmark evidence for actual bottleneck attribution.

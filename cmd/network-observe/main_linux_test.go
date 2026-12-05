@@ -74,6 +74,30 @@ func TestRunRDMACounterWindow(t *testing.T) {
 		t.Fatalf("unexpected JSON: %s", out.String())
 	}
 	out.Reset()
+	if err := run(context.Background(), []string{"-sysfs-root", root, "-rdma-interval", "100ms", "-rdma-diagnose"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	var report observation.RDMADiagnosticReport
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Observation.Source != "linux-sysfs-rdma-counters" ||
+		len(report.Observation.Ports) != 1 || len(report.Diagnostics.Ports) != 1 ||
+		report.Diagnostics.Ports[0].LinkAfter != "ACTIVE_LINK_UP_REPORTED" ||
+		report.Diagnostics.Ports[0].TrafficStatus != "INSUFFICIENT_TRAFFIC_EVIDENCE" ||
+		report.Diagnostics.Ports[0].SignalStatus != "INSUFFICIENT_SIGNAL_EVIDENCE" ||
+		!strings.Contains(out.String(), `"raw_value":"9007199254740993"`) {
+		t.Fatalf("unexpected diagnostic JSON: %s", out.String())
+	}
+	out.Reset()
+	if err := run(context.Background(), []string{"-sysfs-root", root, "-rdma-diagnose"}, &out); err == nil || out.Len() != 0 {
+		t.Fatalf("diagnosis without interval: %q %v", out.String(), err)
+	}
+	out.Reset()
+	if err := run(context.Background(), []string{"-sysfs-root", root, "-rdma-interval", "99ms", "-rdma-diagnose"}, &out); err == nil || out.Len() != 0 {
+		t.Fatalf("invalid diagnostic interval: %q %v", out.String(), err)
+	}
+	out.Reset()
 	if err := run(context.Background(), []string{"-sysfs-root", root, "-rdma-interval", "99ms"}, &out); err == nil || out.Len() != 0 {
 		t.Fatalf("invalid interval: %q %v", out.String(), err)
 	}
@@ -83,5 +107,8 @@ func TestRunRDMACounterWindow(t *testing.T) {
 	}
 	if err := run(context.Background(), []string{"-sysfs-root", root, "-rdma-interval", "100ms"}, &out); err == nil || out.Len() != 0 {
 		t.Fatalf("invalid source: %q %v", out.String(), err)
+	}
+	if err := run(context.Background(), []string{"-sysfs-root", root, "-rdma-interval", "100ms", "-rdma-diagnose"}, &out); err == nil || out.Len() != 0 {
+		t.Fatalf("invalid diagnostic source: %q %v", out.String(), err)
 	}
 }
