@@ -1,0 +1,215 @@
+package postgres
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"time"
+
+	"github.com/avaargsh/compute-control-panel/internal/observation"
+	"github.com/avaargsh/compute-control-panel/internal/operation"
+)
+
+var (
+	ErrThermalShadowUnproven = errors.New("thermal shadow reservation lacks current candidate evidence")
+	ErrThermalShadowExceeded = errors.New("thermal shadow reservation exceeds shared declared envelope")
+)
+
+// ReserveThermalShadowCandidate is a disconnected, experimental write to the
+// optional candidate schema in a disposable database. It does not permit a
+// provider call or prevent the existing dispatch path from running. The
+// caller must independently authorize the project, current signer policies,
+// topology and placement. The installed facility budget pins the exact
+// signed payload; its commitments must exclude these simulated holds.
+// No expiry-based release, revision rotation, scheduler or production use.
+// A true result is a committed new shadow record, false/nil an exact replay.
+// On ambiguous commit, retry only the same signed request if still current.
+func (r *Repository) ReserveThermalShadowCandidate(ctx context.Context, v observation.VerifiedThermalAssessment) (bool, error) {
+	if r == nil || r.db == nil || ctx == nil || ctx.Err() != nil {
+		return false, ErrThermalShadowUnproven
+	}
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	created, err := reserveThermalShadowTx(ctx, tx, v)
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return created, nil
+}
+
+// Lock operation -> workload -> allocation, matching the existing CREATE
+// lease path's operation-before-workload order. Exclusive workload lock
+// blocks a competing CreateOperation (which holds FOR SHARE). Re-read after
+// waits, never rely on the earlier read-side pending candidate.
+func lockThermalAllocation(ctx context.Context, tx *sql.Tx, b observation.ThermalAllocationBinding) error {
+	s := b.Scope
+	c, err := scanOperation(tx.QueryRowContext(ctx, "SELECT "+operationColumns+
+		" FROM public.compute_operations WHERE tenant_id=$1 AND compute_operation_id=$2 FOR UPDATE", s.TenantID, b.CreateOperationID))
+	if err != nil {
+		return ErrThermalShadowUnproven
+	}
+	w, err := scanWorkload(tx.QueryRowContext(ctx, `SELECT workload_id, tenant_id, project_id, request_digest, idempotency_key,
+		desired_generation, version, desired_state, observed_phase,
+		latest_allocation_id, created_at, updated_at FROM public.compute_workloads
+		WHERE tenant_id=$1 AND workload_id=$2 FOR UPDATE`, s.TenantID, s.WorkloadID))
+	if err != nil {
+		return ErrThermalShadowUnproven
+	}
+	a, err := scanAllocation(tx.QueryRowContext(ctx, "SELECT "+allocationColumns+
+		" FROM public.compute_allocations WHERE tenant_id=$1 AND workload_id=$2 AND allocation_id=$3 FOR SHARE",
+		s.TenantID, s.WorkloadID, s.AllocationID))
+	if err != nil {
+		return ErrThermalShadowUnproven
+	}
+	var count int64
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM public.compute_operations
+		WHERE tenant_id=$1 AND workload_id=$2 AND desired_generation=$3`, s.TenantID, s.WorkloadID, w.DesiredGeneration).Scan(&count); err != nil || count != 1 {
+		return ErrThermalShadowUnproven
+	}
+	current, err := resolveThermalAllocation(s, WorkloadDetails{Workload: w, Allocations: []Allocation{a}, Operations: []operation.Operation{c}})
+	if err != nil || current != b {
+		return ErrThermalShadowUnproven
+	}
+	return nil
+}
+
+func reserveThermalShadowTx(ctx context.Context, tx *sql.Tx, v observation.VerifiedThermalAssessment) (bool, error) {
+	a, b := v.Assessment(), v.Allocation()
+	budgetDigest, demandDigest := v.Digests()
+	if !b.Valid() || a.Admitted || len(a.Constraints) == 0 || budgetDigest == "" || demandDigest == "" {
+		return false, ErrThermalShadowUnproven
+	}
+	if a.Outcome != observation.ThermalBudgetWithinDeclared && a.Outcome != observation.ThermalBudgetExceeded {
+		return false, ErrThermalShadowUnproven
+	}
+
+	// Serialize by physical facility, NOT tenant or domain. All candidate
+	// writers take this single row lock before reading any shared charges.
+	// READ COMMITTED gives each subsequent statement a fresh snapshot.
+	var topology, revision, digest string
+	var budgetExpiry time.Time
+	err := tx.QueryRowContext(ctx, `SELECT topology_revision,budget_revision,budget_sha256,expires_at
+		FROM ccp_thermal_shadow_candidate.facility_budgets WHERE facility_id=$1 FOR UPDATE`, a.FacilityID).Scan(&topology, &revision, &digest, &budgetExpiry)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrThermalShadowUnproven
+	}
+	if err != nil {
+		return false, err
+	}
+	if topology != a.TopologyRevision || revision != a.BudgetRevision || digest != budgetDigest {
+		return false, ErrThermalShadowUnproven
+	}
+	if err := lockThermalAllocation(ctx, tx, b); err != nil {
+		return false, err
+	}
+
+	// PostgreSQL stores microseconds. Round DOWN, not to a later expiry.
+	expires := a.ExpiresAt.Truncate(time.Microsecond)
+	if budgetExpiry.Before(expires) {
+		expires = budgetExpiry
+	}
+	nowValid := func() (time.Time, error) {
+		var now time.Time
+		if err := tx.QueryRowContext(ctx, "SELECT pg_catalog.clock_timestamp()").Scan(&now); err != nil {
+			return time.Time{}, err
+		}
+		if !v.FreshAt(now) || !now.Before(expires) {
+			return time.Time{}, ErrThermalShadowUnproven
+		}
+		return now, nil
+	}
+	if _, err := nowValid(); err != nil {
+		return false, err
+	}
+	if a.Outcome == observation.ThermalBudgetExceeded {
+		return false, ErrThermalShadowExceeded
+	}
+
+	// An Allocation can have at most one shadow hold, including across
+	// facilities. The locked authoritative CREATE serializes that key too.
+	var oldFacility, oldBudget, oldDemand string
+	var oldExpiry time.Time
+	err = tx.QueryRowContext(ctx, `SELECT facility_id,budget_sha256,demand_sha256,evidence_expires_at
+		FROM ccp_thermal_shadow_candidate.reservations WHERE allocation_id=$1 AND tenant_id=$2`,
+		b.Scope.AllocationID, b.Scope.TenantID).Scan(&oldFacility, &oldBudget, &oldDemand, &oldExpiry)
+	if err == nil {
+		if oldFacility != a.FacilityID || oldBudget != budgetDigest || oldDemand != demandDigest {
+			return false, ErrIdempotencyConflict
+		}
+		var count int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM ccp_thermal_shadow_candidate.charges WHERE allocation_id=$1`, b.Scope.AllocationID).Scan(&count); err != nil || count != len(a.Constraints) {
+			return false, ErrThermalShadowUnproven
+		}
+		for _, c := range a.Constraints {
+			var watts int64
+			k := c.Scope
+			if err := tx.QueryRowContext(ctx, `SELECT watts FROM ccp_thermal_shadow_candidate.charges
+				WHERE allocation_id=$1 AND facility_id=$2 AND scope_kind=$3 AND domain_id=$4 AND source_id=$5 AND cdu_id=$6`,
+				b.Scope.AllocationID, a.FacilityID, k.Kind, k.DomainID, k.SourceID, k.CDUID).Scan(&watts); err != nil || watts != c.DemandWatts {
+				return false, ErrThermalShadowUnproven
+			}
+		}
+		if oldExpiry.Before(expires) {
+			expires = oldExpiry
+		}
+		_, err = nowValid()
+		return false, err
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+
+	// Summation uses PostgreSQL numeric (SUM(bigint)), avoiding overflow.
+	// Subtract candidate demand only after checking it fits the baseline.
+	// Count ALL existing holds, even when their evidence expires.
+	for _, c := range a.Constraints {
+		if !c.Fits || c.DemandWatts <= 0 || c.DemandWatts > c.RemainingWatts {
+			return false, ErrThermalShadowUnproven
+		}
+		k := c.Scope
+		var fits bool
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(sum(watts),0) <= $6::bigint
+			FROM ccp_thermal_shadow_candidate.charges
+			WHERE facility_id=$1 AND scope_kind=$2 AND domain_id=$3 AND source_id=$4 AND cdu_id=$5`,
+			a.FacilityID, k.Kind, k.DomainID, k.SourceID, k.CDUID, c.RemainingWatts-c.DemandWatts).Scan(&fits); err != nil {
+			return false, err
+		}
+		if !fits {
+			return false, ErrThermalShadowExceeded
+		}
+	}
+	now, err := nowValid()
+	if err != nil {
+		return false, err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO ccp_thermal_shadow_candidate.reservations
+		(allocation_id,tenant_id,workload_id,provider_id,generation,create_operation_id,workload_version,allocation_version,
+		 facility_id,topology_revision,budget_revision,budget_sha256,demand_sha256,recorded_at,evidence_expires_at)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+		b.Scope.AllocationID, b.Scope.TenantID, b.Scope.WorkloadID, b.Scope.ProviderID, b.Generation, b.CreateOperationID, b.WorkloadVersion, b.AllocationVersion,
+		a.FacilityID, a.TopologyRevision, a.BudgetRevision, budgetDigest, demandDigest, now, expires)
+	if err != nil {
+		return false, err
+	}
+	for _, c := range a.Constraints {
+		k := c.Scope
+		if _, err := tx.ExecContext(ctx, `INSERT INTO ccp_thermal_shadow_candidate.charges
+			(allocation_id,facility_id,scope_kind,domain_id,source_id,cdu_id,watts) VALUES($1,$2,$3,$4,$5,$6,$7)`,
+			b.Scope.AllocationID, a.FacilityID, k.Kind, k.DomainID, k.SourceID, k.CDUID, c.DemandWatts); err != nil {
+			return false, err
+		}
+	}
+	// A transaction can wait on another database lock after the initial
+	// check. Reject any observed expiry before returning to the sole commit
+	// owner. This is not a promise about state after commit.
+	if _, err := nowValid(); err != nil {
+		return false, err
+	}
+	return true, nil
+}

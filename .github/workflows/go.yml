@@ -265,6 +265,22 @@ jobs:
           grep -Eq '^--- PASS: TestReadAllocationGPUCreateLineagePostgres ' "$log"
           grep -Eq '^--- PASS: TestReadThermalAllocationCandidatePostgres ' "$log"
           if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
+      - name: Require isolated thermal shadow reservation PostgreSQL candidate (no skip)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+          PGPASSWORD: compute-ci
+          CCP_THERMAL_SHADOW_DB_TEST: '1'
+        run: |
+          set -euo pipefail
+          # Candidate DDL in this disposable CI database only; never in the migration runner.
+          psql --host=127.0.0.1 --username=postgres --dbname=postgres --set=ON_ERROR_STOP=1 --single-transaction --file=migrations/candidates/thermal_shadow_reservation.sql
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          go test -race -count=1 -v -run '^TestThermalShadowReservationPostgres$' ./internal/store/postgres | tee "$log"
+          grep -F 'thermal_shadow=PASS postgres=real shared_cdu=12000 concurrent_winners=1 replay=immutable rollback=atomic expired_holds=retained production_gate=false' "$log"
+          grep -Eq '^--- PASS: TestThermalShadowReservationPostgres ' "$log"
+          if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
       - name: Require native NVML CPU stub fixture (no skip)
         shell: bash
         run: |

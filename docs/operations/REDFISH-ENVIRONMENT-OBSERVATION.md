@@ -497,3 +497,63 @@ a new facility snapshot arrives. A hold cannot expire into free capacity
 merely because the declaration expires; release requires the existing
 recovery/absence proof. No new tables, roles, mutation APIs or scheduler
 hooks are introduced in this increment.
+
+## Phase 4B2: transactionally recorded thermal shadow holds (candidate only)
+
+The opt-in `migrations/candidates/thermal_shadow_reservation.sql` schema and
+`Repository.ReserveThermalShadowCandidate` are a **disconnected disposable
+database experiment**. The numbered production migration runner does not
+install these tables. No API, scheduler, outbox dispatch or worker calls
+the method. Do not apply the candidate DDL to a production database.
+
+- Independently provision exactly one frozen, facility-global budget pin:
+  facility ID, topology revision, budget revision, complete signed budget
+  SHA-256, and expiry. No aliasing of the same physical plant under different
+  facility IDs is allowed. This is an administrator/fixture-installed pin,
+  not a key provisioning or revision rollover service. Its base commitments
+  exclude the simulated shadow holds, so each is counted exactly once.
+- Accept only a verified signed advisory result. The writer is a trusted
+  internal experiment; the caller must still obtain current independently
+  authorized signer policies, key revocation status, topology, placement and
+  Project scope. This candidate is not a restricted-writer security boundary.
+- A READ COMMITTED transaction locks the facility row, then the exact existing
+  CREATE, Workload and Allocation rows (operation-before-workload order).
+  Recheck the active accepted generation, pristine CREATE, identities,
+  request digests and versions. Check there is exactly one current-generation
+  operation. Recheck freshness with the database clock after lock waits and
+  after writes; round evidence expiry down to PostgreSQL microseconds.
+- Sum existing positive shadow charges independently for every constraint,
+  using PostgreSQL numeric sum of BIGINT watts. Compare against signed
+  remaining watts less the new demand before inserting any rows. The
+  facility lock serializes cooperating writers across tenants/providers,
+  including different cooling domains that share a CDU. Atomically insert
+  one allocation-linked record and all its normalized scope charges.
+  No partial hold on denial or rollback.
+- Same Allocation and identical signed budget/demand digests replay without
+  extending the stored window or charging again, only if still fresh and
+  current. Changed intent conflicts. A different facility cannot create
+  another hold for the same Allocation. SQL foreign keys and uniqueness
+  bind records to existing allocation/operation identities and the pinned
+  budget. A revision replacement while holds reference the pin is blocked.
+- **Count all shadow charges even after evidence expires**. Expiry, lease
+  transitions, ambiguous commits and failures never prove physical absence.
+  There is intentionally no release, renewal, rollover or automatic
+  reconciliation yet. A disconnected shadow experiment may become full;
+  this is preferable to inventing safe capacity. Direct privileged DML is
+  outside this cooperative experiment, and the schema has no runtime grants.
+
+A dedicated step in the existing Go workflow installs candidate DDL only in
+the disposable CI database and requires the real PostgreSQL test (no skip).
+The test uses actual CCP acceptance/lease transitions and signed synthetic
+demands, with separate tenants and cooling domains sharing a CDU at 12 kW
+remaining. It exercises competing 8 kW transactions, exact replay,
+changed intent, rollback, expiry while waiting for a lock, a final 4 kW
+charge, retained expired charges, and rejection of a replaced budget pin.
+All hardware and budget values are fixtures.
+
+The existing acceptance path already emits dispatchable CREATE operations;
+locking this candidate later does **not** block that path or grant a dispatch
+permit. Production integration requires a separately provisioned authority
+and an atomic gate at the existing acceptance/dispatch boundary, with
+transactional budget-version reconciliation and verified allocation release.
+No scheduling or industrial device operation is authorized by a shadow hold.
