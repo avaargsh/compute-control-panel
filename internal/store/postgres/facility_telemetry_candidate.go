@@ -19,6 +19,30 @@ type facilityTelemetrySource struct {
 	key             []byte
 }
 
+// The original source identity and key must not change under a hold.
+// Fixture receipts deliberately cannot be upgraded to signed evidence.
+type facilityTelemetryPin struct{ mode, id, keyDigest string }
+
+func (s facilityTelemetrySource) pin() facilityTelemetryPin {
+	if s.mode == "SIGNED" {
+		return facilityTelemetryPin{s.mode, s.id, telemetryDigest(s.key)}
+	}
+	return facilityTelemetryPin{mode: s.mode}
+}
+
+// Called only after current signed evidence has been verified with the domain
+// lock held. A newer sample is a decision input, not a rewrite of hold watts.
+// Same-revision changes and source substitution remain fenced.
+func currentFacilityTelemetry(l facilityLockedDomain, pin facilityTelemetryPin, revision int64, digest string, validUntil time.Time) bool {
+	if l.telemetry.pin() != pin || revision <= 0 || l.snapshot.Revision < revision {
+		return false
+	}
+	if l.snapshot.Revision == revision {
+		return l.digest == digest && l.validUntil.Equal(validUntil)
+	}
+	return pin.mode == "SIGNED"
+}
+
 func telemetryDigest(payload []byte) string {
 	sum := sha256.Sum256(payload)
 	return "sha256:" + hex.EncodeToString(sum[:])

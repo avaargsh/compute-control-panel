@@ -137,6 +137,12 @@ CREATE TABLE public.compute_facility_capacity_reservations (
     watts BIGINT NOT NULL CHECK (watts > 0),
     evidence_digest TEXT NOT NULL CHECK (evidence_digest ~ '^sha256:[a-f0-9]{64}$'),
     evidence_valid_until TIMESTAMPTZ NOT NULL CHECK (isfinite(evidence_valid_until)),
+    telemetry_mode TEXT NOT NULL CHECK (telemetry_mode IN ('FIXTURE','SIGNED')),
+    telemetry_source_id TEXT NOT NULL,
+    telemetry_key_digest TEXT NOT NULL,
+    CHECK ((telemetry_mode='FIXTURE' AND telemetry_source_id='' AND telemetry_key_digest='')
+        OR (telemetry_mode='SIGNED' AND length(telemetry_source_id) BETWEEN 1 AND 256
+            AND telemetry_key_digest ~ '^sha256:[a-f0-9]{64}$')),
     qualification_evidence_type TEXT NOT NULL CHECK (qualification_evidence_type='REAL'),
     qualification_revision BIGINT NOT NULL CHECK (qualification_revision > 0),
     qualification_evidence_digest TEXT NOT NULL CHECK (qualification_evidence_digest ~ '^sha256:[a-f0-9]{64}$'),
@@ -149,6 +155,11 @@ CREATE TABLE public.compute_facility_capacity_reservations (
     reserved_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     state TEXT NOT NULL DEFAULT 'RESERVED' CHECK (state IN ('RESERVED','COMMITTED','RELEASED')),
     committed_at TIMESTAMPTZ,
+    -- The original reservation receipt remains immutable. Commitment pins
+    -- the current independently verified telemetry, which may be newer.
+    commit_domain_revision BIGINT CHECK (commit_domain_revision>=domain_revision),
+    commit_evidence_digest TEXT CHECK (commit_evidence_digest ~ '^sha256:[a-f0-9]{64}$'),
+    commit_evidence_valid_until TIMESTAMPTZ CHECK (isfinite(commit_evidence_valid_until)),
     released_at TIMESTAMPTZ,
     release_event_id TEXT,
     release_evidence_digest TEXT,
@@ -160,8 +171,13 @@ CREATE TABLE public.compute_facility_capacity_reservations (
     FOREIGN KEY (domain_id, kind)
         REFERENCES public.compute_facility_capacity_domains (domain_id, kind),
     CHECK (reserved_at < evidence_valid_until AND reserved_at < qualification_valid_until AND reserved_at < topology_valid_until),
+    CHECK (num_nonnulls(committed_at,commit_domain_revision,commit_evidence_digest,commit_evidence_valid_until) IN (0,4)),
+    CHECK (commit_domain_revision IS NULL OR
+           (telemetry_mode='SIGNED' AND commit_domain_revision>domain_revision) OR
+           (commit_domain_revision=domain_revision AND commit_evidence_digest=evidence_digest
+            AND commit_evidence_valid_until=evidence_valid_until)),
     CHECK (committed_at IS NULL OR (isfinite(committed_at)
-           AND reserved_at <= committed_at AND committed_at < evidence_valid_until
+           AND reserved_at <= committed_at AND committed_at < commit_evidence_valid_until
            AND committed_at < qualification_valid_until AND committed_at < topology_valid_until)),
     CHECK ((state='RESERVED' AND committed_at IS NULL) OR
            (state='COMMITTED' AND committed_at IS NOT NULL) OR state='RELEASED'),

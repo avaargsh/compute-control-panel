@@ -110,8 +110,8 @@ func (r *Repository) assessFacilityAdmissionCandidate(ctx context.Context, p fac
 			return false, err
 		}
 		proof := receipts[d.Domain]
-		if l.snapshot.Revision != d.Revision || l.digest != proof.digest ||
-			!l.validUntil.Equal(proof.validUntil) || l.qualificationState != "QUALIFIED" ||
+		if !currentFacilityTelemetry(l, proof.telemetry, proof.commitRevision, proof.commitDigest, proof.commitValidUntil) ||
+			l.qualificationState != "QUALIFIED" ||
 			l.qualificationEvidenceType != "REAL" || !l.qualification.same(proof.qualification) || !topology.same(proof.topology) {
 			return false, errFacilityFence
 		}
