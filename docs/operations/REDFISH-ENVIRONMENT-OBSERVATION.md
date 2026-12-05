@@ -163,3 +163,51 @@ shared cooling-domain capacity/faults and stale telemetry, then calibrate
 against independently measured lab data. ExaDigiT/Sustain-LC, DSX and vendor
 Modbus remain follow-on work; actual temperature limits and capacity must
 come from the facility owner and verified hardware.
+
+## Phase 2C: cooling-domain observation
+
+Extend the same immutable facility topology revision, not a second inventory:
+
+```text
+dc-1 / rack-a / host-a ── domain-a ── CDU A
+                              │       │
+                              └────── CDU B
+dc-1 / rack-b / host-b ── domain-b ── CDU A (shared)
+```
+
+`NewFacilityTopology(revision, hostRoutes, cduRoutes)` accepts explicit
+operator-provisioned `FacilityCDURoute` values with a facility ID, a complete
+list of cooling-domain IDs served by that CDU, and a configured
+`CDURedfishReader`. Host-only callers pass nil for CDU routes. A CDU route must
+refer to a domain already present in a host route of that facility.
+A domain with no configured CDU remains unobserved. Duplicate physical
+origin/CDU routes (including a CDU split across two route records), unknown
+domain membership, source/origin aliases across host and CDU routes,
+duplicate domain IDs and more than 16 CDUs per domain reject the entire
+configuration. Distinct CDUs on one management endpoint are permitted.
+Reader values and membership lists are copied.
+
+For a trusted, independently authorized facilities consumer,
+`ObserveCoolingDomain(ctx, facilityID, coolingDomainID)` reads every
+configured CDU of that exact domain once in deterministic source/ID order.
+All device readings, including raw fault state and unknown values, are
+retained with the topology revision and each CDU's **full** domain membership.
+A separate host liveness observation is not required: cooling diagnostics
+remain useful when hosts are offline. Domain lookups must never be mounted
+as unrestricted tenant APIs. Unknown or uncovered domains issue no network
+request. No cached values, partial successful aggregate, or silent omission
+of an unavailable configured CDU is returned. The domain poll has a
+30-second overall deadline and remaining reads are bounded by the earliest
+already-observed source expiry; the returned window expires at the earliest
+source expiry. All CDU collection windows must be sequential and valid at
+completion.
+
+The result is complete only with respect to the configured routes and
+selected Redfish resources, not physical plant coverage, simultaneous sensor
+sampling, safe operation or remaining cooling capacity. A shared CDU can
+appear in several independently obtained domain observations; never add
+its heat removal or power across those domains. The topology is provisioned,
+not attested by Redfish equipment labels. Operators must independently verify
+wiring, redundancy, shared upstream water/capacity limits and revision
+lifecycle. This is unmounted diagnostic evidence only; no scheduler authority,
+budget, write path or new persistent registry is introduced.

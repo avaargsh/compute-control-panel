@@ -44,9 +44,10 @@ func facilityKey(s hostidentity.ObservationScope) facilityHostKey {
 type FacilityTopology struct {
 	revision string
 	routes   map[facilityHostKey]FacilityHostRoute
+	cooling  map[facilityCoolingKey][]FacilityCDURoute
 }
 
-func NewFacilityTopology(revision string, input []FacilityHostRoute) (*FacilityTopology, error) {
+func NewFacilityTopology(revision string, input []FacilityHostRoute, cdus []FacilityCDURoute) (*FacilityTopology, error) {
 	if !redfishID.MatchString(revision) || len(input) == 0 {
 		return nil, ErrFacilityTopologyInvalid
 	}
@@ -71,25 +72,10 @@ func NewFacilityTopology(revision string, input []FacilityHostRoute) (*FacilityT
 		}
 		key := facilityKey(r.Host)
 		node := [4]string{r.Host.TenantID, r.Host.ProviderID, r.Host.ClusterScope, r.Host.NodeUID}
-		u, err := url.Parse(r.Redfish.endpoint)
-		if err != nil || u.Hostname() == "" {
+		origin, ok := canonicalFacilityOrigin(r.Redfish.endpoint)
+		if !ok {
 			return nil, ErrFacilityTopologyInvalid
 		}
-		host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
-		if host == "" {
-			return nil, ErrFacilityTopologyInvalid
-		}
-		if ip := net.ParseIP(host); ip != nil {
-			host = ip.String()
-		}
-		port := 443
-		if u.Port() != "" {
-			port, err = strconv.Atoi(u.Port())
-			if err != nil || port < 1 || port > 65535 {
-				return nil, ErrFacilityTopologyInvalid
-			}
-		}
-		origin := net.JoinHostPort(host, strconv.Itoa(port))
 		source := r.Redfish.sourceID
 		physicalRoute := [2]string{origin, r.Redfish.chassisID}
 		if _, exists := t.routes[key]; exists || nodes[node] || chassis[physicalRoute] ||
@@ -103,7 +89,34 @@ func NewFacilityTopology(revision string, input []FacilityHostRoute) (*FacilityT
 		t.routes[key], nodes[node], chassis[physicalRoute] = r, true, true
 		origins[origin], sources[source] = source, origin
 	}
+	if err := t.addCoolingRoutes(cdus, origins, sources); err != nil {
+		return nil, err
+	}
 	return t, nil
+}
+
+// Canonicalization detects syntactic aliases, not DNS aliases or physical
+// equipment identity. The operator still verifies the actual wiring.
+func canonicalFacilityOrigin(endpoint string) (string, bool) {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Hostname() == "" {
+		return "", false
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if host == "" {
+		return "", false
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		host = ip.String()
+	}
+	port := 443
+	if u.Port() != "" {
+		port, err = strconv.Atoi(u.Port())
+		if err != nil || port < 1 || port > 65535 {
+			return "", false
+		}
+	}
+	return net.JoinHostPort(host, strconv.Itoa(port)), true
 }
 
 func canonicalDomains(input []string) ([]string, bool) {

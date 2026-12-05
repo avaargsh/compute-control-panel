@@ -51,7 +51,7 @@ func TestFacilityTopologyObserve(t *testing.T) {
 	var requests atomic.Int32
 	s := labServer(t, &requests)
 	route := labFacilityRoute(t, s)
-	topology, err := NewFacilityTopology("revision-1", []FacilityHostRoute{route})
+	topology, err := NewFacilityTopology("revision-1", []FacilityHostRoute{route}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestFacilityTopologyRejectsAmbiguousRoutes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := labFacilityRoute(t, s)
 			tc.alter(&r)
-			if _, err := NewFacilityTopology("revision-1", []FacilityHostRoute{r}); !errors.Is(err, ErrFacilityTopologyInvalid) {
+			if _, err := NewFacilityTopology("revision-1", []FacilityHostRoute{r}, nil); !errors.Is(err, ErrFacilityTopologyInvalid) {
 				t.Fatalf("accepted invalid route: %v", err)
 			}
 		})
@@ -173,13 +173,13 @@ func TestFacilityTopologyRejectsAmbiguousRoutes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRoute()
 			tc.alter(&r)
-			if _, err := NewFacilityTopology("revision-1", []FacilityHostRoute{base, r}); !errors.Is(err, ErrFacilityTopologyInvalid) {
+			if _, err := NewFacilityTopology("revision-1", []FacilityHostRoute{base, r}, nil); !errors.Is(err, ErrFacilityTopologyInvalid) {
 				t.Fatalf("accepted conflicting route: %v", err)
 			}
 		})
 	}
 	// Different racks may share the same upstream power/cooling domains.
-	if _, err := NewFacilityTopology("revision-1", []FacilityHostRoute{base, newRoute()}); err != nil {
+	if _, err := NewFacilityTopology("revision-1", []FacilityHostRoute{base, newRoute()}, nil); err != nil {
 		t.Fatalf("shared domains rejected: %v", err)
 	}
 	if requests.Load() != 0 {
@@ -190,7 +190,7 @@ func TestFacilityTopologyRejectsAmbiguousRoutes(t *testing.T) {
 func TestFacilityTopologyObserveRejectsUnprovenIdentity(t *testing.T) {
 	var requests atomic.Int32
 	s := labServer(t, &requests)
-	topology, err := NewFacilityTopology("revision-1", []FacilityHostRoute{labFacilityRoute(t, s)})
+	topology, err := NewFacilityTopology("revision-1", []FacilityHostRoute{labFacilityRoute(t, s)}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +260,7 @@ func TestFacilityTopologyObserveRejectsUnprovenIdentity(t *testing.T) {
 func TestFacilityTopologyRejectsCachedReceiptsAndCancelledRead(t *testing.T) {
 	var requests atomic.Int32
 	s := labServer(t, &requests)
-	topology, err := NewFacilityTopology("revision-1", []FacilityHostRoute{labFacilityRoute(t, s)})
+	topology, err := NewFacilityTopology("revision-1", []FacilityHostRoute{labFacilityRoute(t, s)}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +305,7 @@ func TestFacilityTopologySourceFailureReturnsNoPartialObservation(t *testing.T) 
 		http.Error(w, "secret upstream detail", http.StatusForbidden)
 	}))
 	defer s.Close()
-	topology, err := NewFacilityTopology("revision-1", []FacilityHostRoute{labFacilityRoute(t, s)})
+	topology, err := NewFacilityTopology("revision-1", []FacilityHostRoute{labFacilityRoute(t, s)}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,7 +332,7 @@ func TestFacilityTopologyCanonicalOriginAndMultiChassis(t *testing.T) {
 		t.Fatal(err)
 	}
 	second.Redfish = r
-	if _, err := NewFacilityTopology("revision-1", []FacilityHostRoute{first, second}); err != nil {
+	if _, err := NewFacilityTopology("revision-1", []FacilityHostRoute{first, second}, nil); err != nil {
 		t.Fatalf("different chassis on one BMC rejected: %v", err)
 	}
 	// Equivalent origin spellings must not bypass the exact BMC route conflict.
@@ -347,7 +347,7 @@ func TestFacilityTopologyCanonicalOriginAndMultiChassis(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := NewFacilityTopology("revision-1", []FacilityHostRoute{first, second}); !errors.Is(err, ErrFacilityTopologyInvalid) {
+	if _, err := NewFacilityTopology("revision-1", []FacilityHostRoute{first, second}, nil); !errors.Is(err, ErrFacilityTopologyInvalid) {
 		t.Fatalf("canonical origin alias accepted: %v", err)
 	}
 	if requests.Load() != 0 {
@@ -358,7 +358,7 @@ func TestFacilityTopologyCanonicalOriginAndMultiChassis(t *testing.T) {
 func TestFacilityTopologyUsesEarlierRecheckExpiry(t *testing.T) {
 	var requests atomic.Int32
 	s := labServer(t, &requests)
-	topology, err := NewFacilityTopology("revision-1", []FacilityHostRoute{labFacilityRoute(t, s)})
+	topology, err := NewFacilityTopology("revision-1", []FacilityHostRoute{labFacilityRoute(t, s)}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
