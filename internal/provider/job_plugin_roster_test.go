@@ -78,7 +78,7 @@ func TestReadJobPluginRoster(t *testing.T) {
 		{"wrong request", job, job, pluginPodList(a, strings.Replace(b, `"requests":{"vendor.example/gpu":"1"}`, `"requests":{"vendor.example/gpu":"2"}`, 1)), testPluginResource, false},
 		{"too many members", job, job, func() string {
 			items := []string{}
-			for i := 0; i <= maxJobPluginMembers; i++ {
+			for i := 0; i <= MaxJobPluginMembers; i++ {
 				items = append(items, strings.NewReplacer("pod-a", fmt.Sprintf("p-%d", i), "uid-a", fmt.Sprintf("u-%d", i)).Replace(a))
 			}
 			return pluginPodList(items...)

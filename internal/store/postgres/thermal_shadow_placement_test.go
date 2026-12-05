@@ -321,9 +321,11 @@ func checkThermalShadowPlacementPostgres(t *testing.T, ctx context.Context, db *
 	}
 	checkThermalShadowJobPlacementPostgres(t, ctx, s, readHold, readLineage)
 	checkThermalShadowHybridPlacementPostgres(t, ctx, s, host, readHold, readLineage)
+	checkThermalShadowPluginPlacementPostgres(t, ctx, s, host, readHold, readLineage, true)
 	execOne("UPDATE public.compute_allocations SET phase='RELEASING',version=version+1 WHERE tenant_id=$1 AND allocation_id=$2", s.TenantID, s.AllocationID)
 	if got, err := collectThermalShadowPlacement(ctx, s, host, facility, q, 10*time.Second, readHold, live, collect, readLineage); !errors.Is(err, ErrThermalShadowPlacementUnproven) || !reflect.DeepEqual(got, ThermalShadowPlacementObservation{}) {
 		t.Fatalf("non-current allocation accepted %+v %v", got, err)
 	}
+	checkThermalShadowPluginPlacementPostgres(t, ctx, s, host, readHold, readLineage, false)
 	t.Log("thermal_shadow_observed_placement=PASS postgres=real external_observations=synthetic create_pin=exact hold=unchanged releasing=denied physical_use=false")
 }

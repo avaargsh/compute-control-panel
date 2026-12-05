@@ -285,6 +285,7 @@ jobs:
           grep -F 'thermal_shadow_observed_placement=PASS postgres=real external_observations=synthetic create_pin=exact hold=unchanged releasing=denied physical_use=false' "$log"
           grep -F 'thermal_shadow_job_placement=PASS postgres=real external_observations=synthetic pods=2 hosts=2 partial_roster=denied hold=unchanged physical_use=false' "$log"
           grep -F 'thermal_shadow_hybrid_placement=PASS postgres=real signatures=real pool_authority=synthetic external_observations=synthetic dual_refs=2 distinct_candidate=1 hold=unchanged physical_use=false' "$log"
+          grep -F 'thermal_shadow_plugin_placement=PASS postgres=real signatures=real pool_authority=synthetic external_observations=synthetic pods=2 hosts=1 historical_charges_once=true hold=unchanged releasing=denied physical_use=false' "$log"
           grep -Eq '^--- PASS: TestThermalShadowReservationPostgres ' "$log"
           if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
       - name: Require native NVML CPU stub fixture (no skip)

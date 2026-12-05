@@ -16,7 +16,7 @@ var ErrInvalidPluginOnlyObservation = errors.New("unproven plugin-only Job obser
 
 // The supported contract is one independently configured extended-resource
 // class, regular-container requests only, and at most 16 direct-owned Pods.
-const maxJobPluginMembers = 16
+const MaxJobPluginMembers = 16
 const maxPluginReferencesPerPod = 128
 
 type JobPluginContainerDemand struct {
@@ -231,7 +231,7 @@ func assessJobPluginRoster(q KubernetesJobQuery, resourceName string, job plugin
 		// DRA can satisfy extended resources without spec.resourceClaims.
 		// Reject explicit/generated claims, including newer status forms.
 		if referencesJob != 1 || controllers != 1 || (label != "" && label != q.ExpectedJobUID) ||
-			m.DeletionTimestamp != nil || len(out.Members) == maxJobPluginMembers || !validResourceSliceName(p.Spec.NodeName) ||
+			m.DeletionTimestamp != nil || len(out.Members) == MaxJobPluginMembers || !validResourceSliceName(p.Spec.NodeName) ||
 			p.hasDRAStatus() {
 			return fail()
 		}

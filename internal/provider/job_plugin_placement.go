@@ -62,7 +62,7 @@ func (r *KubernetesObservationReader) CollectJobPluginPlacement(ctx context.Cont
 	inventory pd.VerifiedPluginOnlyInventory, fence pd.InventoryRevisionFence, sources []JobPluginNodeSource, maxWindow time.Duration) (JobPluginPlacement, error) {
 	fail := func() (JobPluginPlacement, error) { return JobPluginPlacement{}, ErrInvalidPluginOnlyObservation }
 	if r == nil || ctx == nil || ctx.Err() != nil || q.validate() != nil || !validPluginRosterResource(resourceName) ||
-		maxWindow <= 0 || maxWindow > 30*time.Second || len(sources) == 0 || len(sources) > maxJobPluginMembers ||
+		maxWindow <= 0 || maxWindow > 30*time.Second || len(sources) == 0 || len(sources) > MaxJobPluginMembers ||
 		fence.Scope.Tenant != q.TenantID || inventory.ContentDigest() == "" {
 		return fail()
 	}
