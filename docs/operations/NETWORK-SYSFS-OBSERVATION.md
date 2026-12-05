@@ -421,3 +421,66 @@ or hardware readiness claim follows from a verified normalized artifact.
 Real independently authenticated source artifacts, controlled benchmark
 runner integration (including MetaX/other hardware), physical path mapping,
 and actual lab measurements remain prerequisites.
+
+## Native perftest RDMA write bandwidth report (P0-E3)
+
+The [linux-rdma/perftest source](https://github.com/linux-rdma/perftest/tree/67ce315d15de2574cc60198303adc0156ceff3e0)
+was inspected at commit `67ce315d15de2574cc60198303adc0156ceff3e0`,
+specifically `src/perftest_parameters.h` (result format),
+`src/perftest_parameters.c` (bandwidth and message-rate computation),
+and `src/write_bw.c` (result emission). Unlike E2's serial
+transfer artifact, the native `ib_write_bw` report is aggregate data:
+there are no per-operation wall-clock timestamps. Never convert it into
+invented E2 rows.
+
+A separately authorized lab operator/runner may use the narrow
+`rc-single-qp-iterations-host-memory-no-peak` profile. Select the two
+actual HCA names, IB ports and (where relevant) GID indices based on
+independently provisioned endpoints. Example commands, with site-specific
+values substituted, after obtaining explicit authorization for the test:
+
+```sh
+# Destination (server), then source (client). Capture stdout and stderr
+# separately and require both processes to exit successfully.
+LC_ALL=C ib_write_bw -d "${DST_HCA:?}" -i "${DST_PORT:?}" -c RC -q 1 -s 65536 -n 5000 -N --report_gbits
+LC_ALL=C ib_write_bw -d "${SRC_HCA:?}" -i "${SRC_PORT:?}" -c RC -q 1 -s 65536 -n 5000 -N --report_gbits "${SERVER_ADDR:?}"
+```
+
+Add correct, independently established site-specific GID/connection settings
+where needed; record exact argv, executable/version provenance, successful
+exits on both endpoints, local/remote endpoint mapping and measurement clock
+bounds. Do not run in duration, infinite, bidirectional, dual-port, all-size,
+multi-QP, GPU-memory, warmup or alternate reporting modes. This is only a
+CPU-memory RDMA write microbenchmark; it is not a GPU collective or proof of
+GPUDirect. The measurement interval on the shared independent clock must
+bracket the full measured run and fit E1's short validity window.
+
+`ExtractPerftestWriteBWReport` takes the complete bounded client stdout
+(at most 64 KiB) and copies only the exact terminal four-line native
+report block (separator, header, one data row, separator; LF terminated).
+This excludes setup/connection metadata such as addresses and remote keys.
+Multiple tables, extra trailing output, missing delimiters and unsupported
+units fail closed. Extraction is **not** exit-status or numeric validation;
+the trusted runner independently checks these and authenticates the manifest
+with the exact extracted block SHA-256.
+
+`ReadCrossNodePerftestWriteBW` checks that manifest and the input report
+match: the supported profile, both successful exits, run/tool/version,
+exact endpoint mapping, message size (1 byte–8 MiB), iteration count
+(100–2^32), explicit unit (`Gb/sec` or `MiB/sec` only),
+hash, five columns, fixed decimal precision, zero peak (-N), and
+positive average. Its average and message-rate columns must be mutually
+consistent within the two printed rounding intervals. The reader then
+requires a fresh E1 coverage join for the same endpoint pair and interval.
+The `ccp.network.perftest-write-bw.v1` result preserves the exact extracted
+bytes, original unit and reported average, converted bytes/sec, reported
+message rate, and conditional payload bytes (message size times iterations)
+with both original port observations. The reported bandwidth uses the tool's
+own timing; it is not an independently recomputed wall-time rate. Neither
+counter increments nor calculated payload establish wire bytes, packet loss,
+link utilization, RDMA path adjacency, GPU readiness or traffic attribution.
+
+The parser accepts synthetic fixtures matching the upstream format for
+software tests only. No runner, tool execution, hardware identity attestation
+or production deployment is introduced. A real independently authenticated
+two-node artifact and clock/endpoint provisioning are still acceptance gates.
