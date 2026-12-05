@@ -81,7 +81,7 @@ func ObserveHostNetworkTopology(ctx context.Context, route HostNetworkRoute,
 		return HostNetworkObservation{}, errors.New("unproven host network topology")
 	}
 	var out HostNetworkObservation
-	expires, err := withHostNetworkLiveness(ctx, route, readLiveness, maxWindow, func(ctx context.Context, routes []GPUDeviceRoute) (time.Time, time.Time, error) {
+	expires, _, err := withHostNetworkLiveness(ctx, route, readLiveness, maxWindow, func(ctx context.Context, routes []GPUDeviceRoute) (time.Time, time.Time, error) {
 		network, gpus, err := collectNetworkSysfs(ctx, route.SysfsRoot, routes)
 		if err != nil {
 			return time.Time{}, time.Time{}, err
@@ -106,8 +106,10 @@ func withHostNetworkLiveness(ctx context.Context, route HostNetworkRoute,
 	readLiveness func(context.Context, hostidentity.ObservationScope) (hostidentity.HostLivenessReceipt, error),
 	maxWindow time.Duration,
 	collect func(context.Context, []GPUDeviceRoute) (time.Time, time.Time, error),
-) (time.Time, error) {
-	fail := func() (time.Time, error) { return time.Time{}, errors.New("unproven host network observation") }
+) (time.Time, hostidentity.HostLivenessReceipt, error) {
+	fail := func() (time.Time, hostidentity.HostLivenessReceipt, error) {
+		return time.Time{}, hostidentity.HostLivenessReceipt{}, errors.New("unproven host network observation")
+	}
 	if ctx == nil || readLiveness == nil || !route.Scope.Valid() ||
 		!filepath.IsAbs(route.SysfsRoot) || filepath.Clean(route.SysfsRoot) != route.SysfsRoot ||
 		maxWindow <= 0 || maxWindow > 30*time.Second || len(route.GPUs) == 0 || len(route.GPUs) > 128 {
@@ -165,7 +167,7 @@ func withHostNetworkLiveness(ctx context.Context, route HostNetworkRoute,
 	if !ok || !now.Before(expires) || ctx.Err() != nil {
 		return fail()
 	}
-	return expires, nil
+	return expires, rechecked, nil
 }
 
 func earlierNetworkTime(a, b time.Time) time.Time {

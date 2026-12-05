@@ -45,14 +45,22 @@ func ObserveHostRDMACounters(ctx context.Context, route HostNetworkRoute,
 	readLiveness func(context.Context, hostidentity.ObservationScope) (hostidentity.HostLivenessReceipt, error),
 	interval, maxWindow time.Duration,
 ) (HostRDMAObservation, error) {
-	fail := func() (HostRDMAObservation, error) {
-		return HostRDMAObservation{}, errors.New("unproven host RDMA observation")
+	observation, _, err := observeHostRDMACounters(ctx, route, readLiveness, interval, maxWindow)
+	return observation, err
+}
+
+func observeHostRDMACounters(ctx context.Context, route HostNetworkRoute,
+	readLiveness func(context.Context, hostidentity.ObservationScope) (hostidentity.HostLivenessReceipt, error),
+	interval, maxWindow time.Duration,
+) (HostRDMAObservation, hostidentity.HostLivenessReceipt, error) {
+	fail := func() (HostRDMAObservation, hostidentity.HostLivenessReceipt, error) {
+		return HostRDMAObservation{}, hostidentity.HostLivenessReceipt{}, errors.New("unproven host RDMA observation")
 	}
 	if interval < 100*time.Millisecond || interval >= maxWindow {
 		return fail()
 	}
 	var out HostRDMAObservation
-	expires, err := withHostNetworkLiveness(ctx, route, readLiveness, maxWindow, func(ctx context.Context, routes []GPUDeviceRoute) (time.Time, time.Time, error) {
+	expires, receipt, err := withHostNetworkLiveness(ctx, route, readLiveness, maxWindow, func(ctx context.Context, routes []GPUDeviceRoute) (time.Time, time.Time, error) {
 		candidate, err := collectHostRDMAWindow(ctx, route.SysfsRoot, routes, interval)
 		if err != nil {
 			return time.Time{}, time.Time{}, err
@@ -64,7 +72,7 @@ func ObserveHostRDMACounters(ctx context.Context, route HostNetworkRoute,
 		return fail()
 	}
 	out.Scope, out.ExpiresAt = route.Scope, expires
-	return out, nil
+	return out, receipt, nil
 }
 
 func collectHostRDMAWindow(ctx context.Context, sysfsRoot string, routes []GPUDeviceRoute, interval time.Duration) (HostRDMAObservation, error) {

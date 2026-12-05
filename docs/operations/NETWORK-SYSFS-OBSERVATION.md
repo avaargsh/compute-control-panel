@@ -268,3 +268,52 @@ bottleneck. No per-port or fabric-wide health verdict, scoring, utilization,
 vendor RoCE/PFC/ECN interpretation, automatic remediation, or scheduling
 authority. Use independent switch/transport/workload and controlled
 benchmark evidence for actual bottleneck attribution.
+
+## Scoped RDMA diagnostic evidence consumption (P0-D2)
+
+Use `ObserveHostRDMADiagnosticEvidence` when an in-process read-side
+consumer needs to distinguish a fresh host diagnostic from a retained
+report. It collects through the existing P0-D1/P0-C2 path, retains the
+original bracketed host receipt privately, and owns the exact serialized
+report bytes. The opaque handle has no report-import constructor and
+cannot be reconstructed from serialized JSON. Existing local CLI output
+and raw observation APIs are unchanged; their reports are not this handle.
+
+For **each** consumption, call `evidence.Read(ctx, expectedScope,
+readLiveness)` after independently authorizing the requested project and
+host route. The expected scope must match all five original fields
+(tenant, host, provider, cluster scope and Node UID). A new authorized
+liveness read must return an observation made within this read attempt,
+with the original epoch, sequence, recorded time, Node resource version,
+and Lease UID/resource version. Cached receipts, invalid scope, changed
+source facts, failed reads, expiry and cancellation return an error and
+no successful envelope. The reader receives a deadline capped by the
+original evidence expiry.
+
+The returned `HostRDMADiagnosticConsumption` has five fields:
+
+| Field | Meaning |
+| --- | --- |
+| `schema` | `ccp.network.rdma-diagnostics.v1` |
+| `evidence_id` | `sha256:` plus lowercase hex SHA-256 of the exact compact report bytes |
+| `checked_at` | time of the successful consumption check |
+| `valid_until` | exclusive earliest original expiry and fresh receipt expiry |
+| `report` | original scoped host diagnostic, including raw counters, topology endpoints and original expiry |
+
+The byte digest identifies the original report, not the whole envelope;
+a later read does not extend the original deadline. Each returned report
+is an independent byte copy. A downstream evidence reference must use
+the scoped report ID plus HCA, port, node GUID and counter name; HCA names
+alone are not cross-node identities. Consumers must use exact integers
+for raw counter values, not lossy floating-point conversion. A digest is
+not a signature, authentication, proof of counter continuity or a grant.
+
+This is an unmounted in-process contract with trusted readers and a verified
+clock basis. It does not ingest untrusted JSON, provide transport integrity,
+persist reports, implement a revocation fence or reobserve physical hardware
+on consumption. Even within `valid_until`, the snapshot must not be used as
+a reusable authorization permit. Each later consumption needs another fresh
+check. No cross-node performance correlation, allocation decision, switch
+telemetry, workload attribution or bottleneck inference is introduced.
+Independent route provisioning, real hardware/driver evidence and controlled
+transport/workload measurements remain prerequisites for broader conclusions.

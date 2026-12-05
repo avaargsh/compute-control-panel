@@ -81,21 +81,29 @@ func ObserveHostRDMADiagnostics(ctx context.Context, route HostNetworkRoute,
 	readLiveness func(context.Context, hostidentity.ObservationScope) (hostidentity.HostLivenessReceipt, error),
 	interval, maxWindow time.Duration,
 ) (HostRDMADiagnosticReport, error) {
-	observation, err := ObserveHostRDMACounters(ctx, route, readLiveness, interval, maxWindow)
+	report, _, err := observeHostRDMADiagnostics(ctx, route, readLiveness, interval, maxWindow)
+	return report, err
+}
+
+func observeHostRDMADiagnostics(ctx context.Context, route HostNetworkRoute,
+	readLiveness func(context.Context, hostidentity.ObservationScope) (hostidentity.HostLivenessReceipt, error),
+	interval, maxWindow time.Duration,
+) (HostRDMADiagnosticReport, hostidentity.HostLivenessReceipt, error) {
+	observation, receipt, err := observeHostRDMACounters(ctx, route, readLiveness, interval, maxWindow)
 	if err != nil {
-		return HostRDMADiagnosticReport{}, err
+		return HostRDMADiagnosticReport{}, hostidentity.HostLivenessReceipt{}, err
 	}
 	diagnostics, err := diagnoseRDMAWindow(observation.Counters)
 	if err != nil {
-		return HostRDMADiagnosticReport{}, err
+		return HostRDMADiagnosticReport{}, hostidentity.HostLivenessReceipt{}, err
 	}
 	if err := ctx.Err(); err != nil {
-		return HostRDMADiagnosticReport{}, err
+		return HostRDMADiagnosticReport{}, hostidentity.HostLivenessReceipt{}, err
 	}
 	if !time.Now().UTC().Before(observation.ExpiresAt) {
-		return HostRDMADiagnosticReport{}, errors.New("host RDMA observation expired during diagnosis")
+		return HostRDMADiagnosticReport{}, hostidentity.HostLivenessReceipt{}, errors.New("host RDMA observation expired during diagnosis")
 	}
-	return HostRDMADiagnosticReport{Observation: observation, Diagnostics: diagnostics}, nil
+	return HostRDMADiagnosticReport{Observation: observation, Diagnostics: diagnostics}, receipt, nil
 }
 
 // Only collector-owned windows enter this internal projection. Repeat the
