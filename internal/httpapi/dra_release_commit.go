@@ -32,11 +32,10 @@ func commitDRARelease(ctx context.Context, db *sql.DB, scope DRAHistoryScope, id
 	// Stable identity is independent of observations and caller retry IDs.
 	// The exact evidence digest below distinguishes conflicting replays.
 	r := verified.Release
-	identity, err := json.Marshal([3]string{r.TenantID, r.AllocationID, r.DeleteOperationID})
+	eventID, err := postgres.DRAReleaseCommitEventID(r.TenantID, r.AllocationID, r.DeleteOperationID)
 	if err != nil {
 		return false, err
 	}
-	eventID := draHistoryPayloadDigest("CCP:DRA:ReleaseCommitEvent:v1\n", identity)
 	// Normalize all time-bearing historical fields, preserving every other
 	// collected field. No raw signed envelopes or secrets enter the Outbox.
 	c.Create.LeaseExpiresAt = c.Create.LeaseExpiresAt.UTC()

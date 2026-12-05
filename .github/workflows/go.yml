@@ -168,6 +168,30 @@ jobs:
           grep -F 'versioned_pool_concurrency=PASS postgres=real lock=observed restricted_login=denied production_grant=false' "$log"
           grep -Eq '^--- PASS: TestVersionedPoolCandidateConcurrency ' "$log"
           if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
+      - name: Require global facility capacity reservation rehearsal (disposable database)
+        shell: bash
+        env:
+          PGPASSWORD: compute-ci
+          CCP_FACILITY_LEDGER_CI_DSN: postgres://postgres:compute-ci@127.0.0.1:5432/ccp_facility_ledger_ci?sslmode=disable
+        run: |
+          set -euo pipefail
+          createdb --host=127.0.0.1 --username=postgres ccp_facility_ledger_ci
+          log="$(mktemp)"
+          trap 'rm -f "$log"; dropdb --host=127.0.0.1 --username=postgres --force ccp_facility_ledger_ci' EXIT
+          DATABASE_URL="$CCP_FACILITY_LEDGER_CI_DSN" go run ./cmd/migrate
+          psql --host=127.0.0.1 --username=postgres --dbname=ccp_facility_ledger_ci --set=ON_ERROR_STOP=1 --single-transaction --file=migrations/candidates/facility_capacity_ledger.sql
+          go test -race -count=1 -v -run '^TestFacilityCapacityReservationCandidatePostgres$' ./internal/store/postgres | tee "$log"
+          grep -F 'facility_ledger_candidate=PASS postgres=real global_lock=observed atomic_rollback=verified replay=verified expired_retained=true restricted_read=denied production=false' "$log"
+          grep -F 'facility_commit_candidate=PASS postgres=real single_transition=verified rollback=verified committed_accounting=verified expired_replay=non_actuating production=false' "$log"
+          grep -F 'facility_ledger_projection=PASS durable_create=bound pre_dispatch_commit=true live_unknown_retained=true stale_denied=true busy_operation=nowait reconnect=verified production=false' "$log"
+          grep -F 'facility_release_candidate=PASS postgres=real terminal_outbox=verified rollback=verified exact_replay=verified fresh_reuse=verified production=false' "$log"
+          grep -F 'facility_release_lineage=PASS deterministic_id=true durable_delete=true exact_receipt=true forged_denied=true historical_revocation=non_actuating production=false' "$log"
+          grep -F 'facility_telemetry_candidate=PASS postgres=real signed_scope=verified monotonic=verified projection_atomic=verified outage_denied=true held_retained=true production=false' "$log"
+          grep -F 'facility_topology_candidate=PASS postgres=real scoped_hosts=verified full_union=verified receipt_pinned=true revoked_held=true production=false' "$log"
+          grep -F 'facility_qualification_candidate=PASS postgres=real non_real_denied=true receipt_pinned=true concurrent_revocation=denied held_retained=true production=false' "$log"
+          grep -F 'facility_admission_candidate=PASS postgres=real committed_reused=true uid_pin=required denied_retained=true no_status_write=true production=false' "$log"
+          grep -Eq '^--- PASS: TestFacilityCapacityReservationCandidatePostgres ' "$log"
+          if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
       - name: Require Go pool grant reader PostgreSQL contract (no skip)
         shell: bash
         env:

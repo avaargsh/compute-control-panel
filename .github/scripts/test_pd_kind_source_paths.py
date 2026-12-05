@@ -35,11 +35,30 @@ PD_SOURCE_PATHS = (
     "internal/pdstaging/cleanup.go",
     "internal/pdstaging/cleanup_worker.go",
     "internal/store/postgres/pd_cleanup_dispatch.go",
+    "internal/store/postgres/pd_cleanup_role.go",
+    "internal/store/postgres/pd_cleanup_kind_role_test.go",
+    "migrations/candidates/pd_cleanup_worker_role.sql",
     "internal/provider/pd_jobset_serviceaccount.go",
     "internal/store/postgres/pd_cleanup.go",
     "internal/store/postgres/pd_jobset_kind_cleanup_test.go",
     "internal/store/postgres/pd_staging_write_fence.go",
     "cmd/pd-jobset-provider-smoke/main.go",
+    "cmd/ccp-pd-cleanup/main.go",
+    "cmd/ccp-pd-cleanup/main_test.go",
+    "internal/store/postgres/pd_cleanup_deployment_kind_test.go",
+    "Dockerfile.pd-cleanup",
+    "scripts/pd-cleanup-candidate.py",
+    "scripts/test-pd-cleanup-candidate.py",
+    "scripts/verify-pd-cleanup-candidate-ci.sh",
+    "scripts/collect-candidate-sbom.py",
+    "scripts/release-sbom-schema-ci.sh",
+    "charts/ccp-pd-cleanup/templates/worker.yaml",
+    "charts/ccp-pd-cleanup/values.yaml",
+    "charts/ccp-pd-cleanup/Chart.yaml",
+    ".dockerignore",
+    "scripts/build-date.sh",
+    "go.mod",
+    "go.sum",
     "scripts/pd_jobset_provider_kind_smoke.sh",
     "scripts/pd_jobset_pg_kind_golden_smoke.sh",
     "internal/pdstaging/stage_kind_process_test.go",
@@ -127,10 +146,22 @@ class PDKueueKindSourceCoverageTests(unittest.TestCase):
             'verbs: ["get", "delete"]',
             'create token ccp-pd-cleanup',
             'TestPDPostgresKubeJobSetCleanup$',
+            'go build -trimpath -o "$tmp/ccp-pd-cleanup" ./cmd/ccp-pd-cleanup',
+            'CCP_PD_KIND_CLEANUP_BINARY="$tmp/ccp-pd-cleanup"',
+            'git archive "$revision" | docker build -f Dockerfile.pd-cleanup',
+            'docker save -o "$tmp/cleanup-image.tar" "$cleanup_image"',
+            'kind load image-archive "$tmp/cleanup-image.tar" --name ccp-kueue-smoke',
+            'helm package charts/ccp-pd-cleanup',
+            'CCP_PD_KIND_CLEANUP_CHART="$chart"',
+            'python3 -B scripts/pd-cleanup-candidate.py create',
+            'CCP_PD_KIND_CLEANUP_IMAGE="$cleanup_image"',
+            '.kubernetes_deployment==($mode=="delete")',
+            'kubernetes_deployment=true',
+            '.installed_worker==($mode=="delete") and .graceful_shutdown==($mode=="delete")',
             'run_cleanup delete',
             'run_cleanup replay',
             'pd_pg_kube_inert_cleanup=PASS',
-            'canonical_cleanup=true actual_cleanup_sigkill=true worker_sweep=true historical_recovery=true',
+            'canonical_cleanup=true actual_cleanup_sigkill=true worker_sweep=true historical_recovery=true restricted_journal=true',
             '.cleanup_operation_status=="SUCCEEDED"',
             '[[ -s "$result_file" ]]',
         ):
@@ -140,6 +171,19 @@ class PDKueueKindSourceCoverageTests(unittest.TestCase):
                         source.index("run_cleanup delete"))
         self.assertLess(source.index("run_cleanup delete"),
                         source.index("run_cleanup replay"))
+
+    def test_cleanup_artifact_is_tested_then_verified_then_uploaded(self):
+        checkout = WORKFLOW.parents[2]
+        deploy = (checkout / "internal/store/postgres/pd_cleanup_deployment_kind_test.go").read_text()
+        self.assertIn('d.helm(ctx, "install", pdCleanupRelease, d.chart', deploy)
+        self.assertIn('d.helm(ctx, "upgrade", pdCleanupRelease, d.chart', deploy)
+        self.assertIn('os.Getenv("CCP_PD_KIND_CLEANUP_CHART")', deploy)
+        self.assertLess(self.workflow.index("run: bash scripts/kueue_kind_smoke.sh"),
+                        self.workflow.index("run: bash scripts/verify-pd-cleanup-candidate-ci.sh"))
+        self.assertLess(self.workflow.index("run: bash scripts/verify-pd-cleanup-candidate-ci.sh"),
+                        self.workflow.index("name: Store installation-validated PD cleanup candidate"))
+        self.assertIn("if-no-files-found: error", self.workflow)
+        self.assertIn("EXPECTED_CANDIDATE_CHECKSUMS: ${{ steps.kind-smoke.outputs.cleanup-checksums-sha256 }}", self.workflow)
 
     def test_installed_console_smoke_is_built_invoked_and_required(self):
         runner = WORKFLOW.parents[2] / "scripts" / "podresources_identity_kind_smoke.sh"

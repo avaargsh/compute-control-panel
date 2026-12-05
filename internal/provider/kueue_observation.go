@@ -69,6 +69,12 @@ type KueueJobEvidence struct {
 	// these quantities are quota reservations, not device or billing usage.
 	KueuePodSetAssignmentsJSON string
 
+	// Native check states and explicit suspended/empty-Pod observation are
+	// populated only by the candidate pre-admission read path.
+	KueueAdmissionChecksJSON string
+	JobSuspended             bool
+	PodAbsenceObserved       bool
+
 	Pod            KubernetesResourceRef
 	PodOwnerJobUID string
 	PodScheduled   bool

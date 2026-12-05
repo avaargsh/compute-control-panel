@@ -36,7 +36,7 @@ def properties(**values):
 def digest_field(value):
     return [{"alg": "SHA-256", "content": value}]
 
-def linked_binary(build_info, name, revision, arch, go_version, sums):
+def linked_binary(build_info, name, revision, arch, go_version, sums, *, source_archive=False):
     modules = licenses.dependencies(build_info, go_version)
     settings = {}
     command = None
@@ -55,8 +55,14 @@ def linked_binary(build_info, name, revision, arch, go_version, sums):
             settings[key] = value
     if command != "github.com/avaargsh/compute-control-panel/cmd/" + name:
         raise ValueError("unexpected binary command")
-    expected = {"GOOS": "linux", "GOARCH": arch, "CGO_ENABLED": "0",
-                "vcs.revision": revision, "vcs.modified": "false"}
+    expected = {"GOOS": "linux", "GOARCH": arch, "CGO_ENABLED": "0"}
+    if source_archive:
+        # Docker builds use git archive, -buildvcs=false and independently
+        # verified image label/version; never weaken the native bundle check.
+        if any(key == "vcs" or key.startswith("vcs.") for key in settings):
+            raise ValueError("unexpected VCS metadata in source-archive image")
+    else:
+        expected.update({"vcs.revision": revision, "vcs.modified": "false"})
     if any(settings.get(key) != value for key, value in expected.items()):
         raise ValueError("binary build identity mismatch")
     for (module, version), checksum in modules.items():
@@ -95,7 +101,8 @@ def collect_release(installed, revision, version, sums):
     return collect_tree(installed, revision, arch, sums, root)
 
 
-def collect_tree(installed, revision, arch, sums, root, *, binary_names=licenses.BINARIES,
+def collect_tree(installed, revision, arch, sums, root, *,
+                 binary_names=licenses.BINARIES, source_archive=False,
                  scope="linked Go binaries only", **binding):
     components, edges, linked = [], [], {}
     info = dict(line.split("=", 1) for line in (installed / "BUILD-INFO.txt").read_text().splitlines())
@@ -115,7 +122,7 @@ def collect_tree(installed, revision, arch, sums, root, *, binary_names=licenses
         if file.is_symlink() or not file.is_file():
             raise ValueError("missing built binary: " + name)
         raw = subprocess.check_output(["go", "version", "-m", str(file)], text=True)
-        modules = linked_binary(raw, name, revision, arch, go_version, sums)
+        modules = linked_binary(raw, name, revision, arch, go_version, sums, source_archive=source_archive)
         binary_ref = "binary:" + name
         binaries.append(binary_ref)
         components.append({"type": "application", "bom-ref": binary_ref, "name": name,
