@@ -36,6 +36,16 @@ func (v VerifiedPluginOnlyInventory) ContentDigest() string       { return v.dig
 func (v VerifiedPluginOnlyInventory) ValidUntil() time.Time       { return v.validUntil }
 func (v VerifiedPluginOnlyInventory) Devices() []PluginOnlyDevice { return slices.Clone(v.devices) }
 
+// ValidFor checks a verified receipt against the independently current fence.
+// It does not resolve or authorize that fence.
+func (v VerifiedPluginOnlyInventory) ValidFor(now time.Time, fence InventoryRevisionFence) bool {
+	s := v.source
+	return v.digest != "" && len(v.devices) > 0 && !now.IsZero() &&
+		!now.Before(time.UnixMilli(s.ObservedAtMillis)) && now.Before(v.validUntil) &&
+		s.Scope == fence.Scope && s.ProviderID == fence.ProviderID && s.ClusterUID == fence.ClusterUID &&
+		s.PoolRevision == fence.PoolRevision && s.TopologyRevision == fence.TopologyRevision
+}
+
 func PluginOnlyInventorySigningBytes(v PluginOnlyInventoryClaim) ([]byte, error) {
 	return signedPayload("ccp/gpu-plugin-only-inventory/v1\x00", v)
 }
@@ -108,8 +118,7 @@ type PluginOnlyCandidate struct {
 func ProjectPluginOnlyPodCandidates(now time.Time, inventory VerifiedPluginOnlyInventory, fence InventoryRevisionFence, nodeUID, namespace string, target gpuobservation.PodIdentity, observed gpuobservation.CorrelatedObservation, maxAge time.Duration) (PluginOnlyPodCandidates, error) {
 	fail := func() (PluginOnlyPodCandidates, error) { return PluginOnlyPodCandidates{}, ErrUnproven }
 	s := inventory.source
-	if inventory.digest == "" || len(inventory.devices) == 0 || s.Scope != fence.Scope || s.ProviderID != fence.ProviderID || s.ClusterUID != fence.ClusterUID ||
-		s.PoolRevision != fence.PoolRevision || s.TopologyRevision != fence.TopologyRevision || target.Namespace != namespace || target.Deleting || !validPluginIdentity(observed.NodeResourceVersion) {
+	if !inventory.ValidFor(now, fence) || target.Namespace != namespace || target.Deleting || !validPluginIdentity(observed.NodeResourceVersion) {
 		return fail()
 	}
 	byAlias := map[[2]string]pluginDeviceIdentity{}
