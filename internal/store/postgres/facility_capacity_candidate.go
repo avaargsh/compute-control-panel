@@ -175,11 +175,13 @@ type facilityReceipt struct {
 	digest        string
 	validUntil    time.Time
 	qualification facilityQualificationReceipt
+	topology      facilityTopologyReceipt
 }
 
 func readFacilityReceipts(ctx context.Context, tx *sql.Tx, p facilityReserveRequest) ([]facilityDemand, map[facility.Domain]facilityReceipt, string, string, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT domain_id,kind,domain_revision,watts,state,evidence_digest,evidence_valid_until,create_operation_id,
-		qualification_revision,qualification_evidence_digest,qualification_valid_until,qualification_watts
+		qualification_revision,qualification_evidence_digest,qualification_valid_until,qualification_watts,
+		topology_revision,topology_evidence_digest,topology_valid_until,topology_manifest_digest
 		FROM public.compute_facility_capacity_reservations WHERE allocation_id=$1 AND tenant_id=$2`, p.AllocationID, p.TenantID)
 	if err != nil {
 		return nil, nil, "", "", err
@@ -192,7 +194,8 @@ func readFacilityReceipts(ctx context.Context, tx *sql.Tx, p facilityReserveRequ
 		var state, createID string
 		var proof facilityReceipt
 		if err := rows.Scan(&d.Domain.ID, &d.Domain.Kind, &d.Revision, &d.Watts, &state, &proof.digest, &proof.validUntil, &createID,
-			&proof.qualification.revision, &proof.qualification.digest, &proof.qualification.validUntil, &proof.qualification.watts); err != nil {
+			&proof.qualification.revision, &proof.qualification.digest, &proof.qualification.validUntil, &proof.qualification.watts,
+			&proof.topology.revision, &proof.topology.digest, &proof.topology.validUntil, &proof.topology.manifestDigest); err != nil {
 			rows.Close()
 			return nil, nil, "", "", err
 		}
@@ -221,7 +224,7 @@ func readFacilityReceipts(ctx context.Context, tx *sql.Tx, p facilityReserveRequ
 // administrative candidate database in CI. It records RESERVED accounting
 // entries; it does not admit, start, update or release any Workload/Allocation.
 // Lock order: Workload -> Allocation -> accepted CREATE (NOWAIT) ->
-// sorted domains. Domain sums are read in new READ COMMITTED statements after locking,
+// topology envelope -> sorted domains. Domain sums are read in new READ COMMITTED statements after locking,
 // so different tenants cannot each reserve the same physical headroom.
 func (r *Repository) reserveFacilityCandidate(ctx context.Context, p facilityReserveRequest) (bool, error) {
 	return r.reserveOrCommitFacilityCandidate(ctx, p, false)
@@ -279,6 +282,10 @@ func (r *Repository) reserveOrCommitFacilityCandidate(ctx context.Context, p fac
 		return false, errFacilityFence
 	}
 
+	topology, err := lockFacilityTopology(ctx, tx, p, create.ID, demands)
+	if err != nil {
+		return false, err
+	}
 	locked := make([]facilityLockedDomain, len(demands))
 	for i, d := range demands {
 		l, err := lockFacilityDomain(ctx, tx, d)
@@ -296,7 +303,7 @@ func (r *Repository) reserveOrCommitFacilityCandidate(ctx context.Context, p fac
 		if commit {
 			proof := receipts[d.Domain]
 			if l.digest != proof.digest || !l.validUntil.Equal(proof.validUntil) ||
-				!l.qualification.same(proof.qualification) {
+				!l.qualification.same(proof.qualification) || !topology.same(proof.topology) {
 				return false, errFacilityFence
 			}
 		}
@@ -319,6 +326,9 @@ func (r *Repository) reserveOrCommitFacilityCandidate(ctx context.Context, p fac
 	var now time.Time
 	if err := tx.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
 		return false, err
+	}
+	if !now.Before(topology.validUntil) {
+		return false, errFacilityFence
 	}
 	for _, l := range locked {
 		if !now.Before(l.validUntil) || !now.Before(l.qualification.validUntil) {
@@ -348,11 +358,13 @@ func (r *Repository) reserveOrCommitFacilityCandidate(ctx context.Context, p fac
 		l := locked[i]
 		if _, err := tx.ExecContext(ctx, `INSERT INTO public.compute_facility_capacity_reservations
 			(allocation_id,workload_id,tenant_id,provider_id,desired_generation,create_operation_id,domain_id,kind,domain_revision,watts,evidence_digest,evidence_valid_until,
-			qualification_evidence_type,qualification_revision,qualification_evidence_digest,qualification_valid_until,qualification_watts,reserved_at)
-			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'REAL',$13,$14,$15,$16,clock_timestamp())`,
+			qualification_evidence_type,qualification_revision,qualification_evidence_digest,qualification_valid_until,qualification_watts,
+			topology_revision,topology_evidence_digest,topology_valid_until,topology_manifest_digest,reserved_at)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'REAL',$13,$14,$15,$16,$17,$18,$19,$20,clock_timestamp())`,
 			p.AllocationID, p.WorkloadID, p.TenantID, p.ProviderID, p.Generation, create.ID, d.Domain.ID, d.Domain.Kind,
 			d.Revision, d.Watts, l.digest, l.validUntil,
-			l.qualification.revision, l.qualification.digest, l.qualification.validUntil, l.qualification.watts); err != nil {
+			l.qualification.revision, l.qualification.digest, l.qualification.validUntil, l.qualification.watts,
+			topology.revision, topology.digest, topology.validUntil, topology.manifestDigest); err != nil {
 			return false, err
 		}
 	}

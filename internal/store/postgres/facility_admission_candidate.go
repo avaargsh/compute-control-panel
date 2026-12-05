@@ -15,9 +15,9 @@ import (
 // assessFacilityAdmissionCandidate is an unmounted rehearsal of quota-pending
 // facility admission. CREATE already dispatched a suspended Job using the
 // pre-dispatch commitment. Re-evaluate the exact committed set, not a second
-// reservation and never an idempotent reserve/commit replay. Both demand
-// mapping and native evidence must come from trusted sources; this candidate
-// does not implement that mapping or source authentication. The result is
+// reservation and never an idempotent reserve/commit replay. The administrative
+// envelope establishes conservative coverage; real topology issuance and
+// native evidence source authentication remain outside this candidate. The result is
 // valid only for this observation and transaction, not permission to mutate
 // Kueue status later. In particular no Retry/Rejected is sent to active Jobs.
 func (r *Repository) assessFacilityAdmissionCandidate(ctx context.Context, p facilityReserveRequest, e provider.KueueJobEvidence, checkName, clusterQueue string) (bool, error) {
@@ -29,14 +29,6 @@ func (r *Repository) assessFacilityAdmissionCandidate(ctx context.Context, p fac
 		return false, err
 	}
 	if e.TenantID != p.TenantID || e.WorkloadID != p.WorkloadID || e.DesiredGeneration != uint64(p.Generation) {
-		return false, errFacilityFence
-	}
-	var power, cooling bool
-	for _, d := range demands {
-		power = power || d.Domain.Kind == facility.Power
-		cooling = cooling || d.Domain.Kind == facility.Cooling
-	}
-	if !power || !cooling {
 		return false, errFacilityFence
 	}
 
@@ -83,6 +75,10 @@ func (r *Repository) assessFacilityAdmissionCandidate(ctx context.Context, p fac
 		return false, errFacilityFence
 	}
 
+	topology, err := lockFacilityTopology(ctx, tx, p, create.ID, demands)
+	if err != nil {
+		return false, err
+	}
 	locked := make([]facilityLockedDomain, len(demands))
 	for i, d := range demands {
 		l, err := lockFacilityDomain(ctx, tx, d)
@@ -95,7 +91,7 @@ func (r *Repository) assessFacilityAdmissionCandidate(ctx context.Context, p fac
 		proof := receipts[d.Domain]
 		if l.snapshot.Revision != d.Revision || l.digest != proof.digest ||
 			!l.validUntil.Equal(proof.validUntil) || l.qualificationState != "QUALIFIED" ||
-			l.qualificationEvidenceType != "REAL" || !l.qualification.same(proof.qualification) {
+			l.qualificationEvidenceType != "REAL" || !l.qualification.same(proof.qualification) || !topology.same(proof.topology) {
 			return false, errFacilityFence
 		}
 		locked[i] = l
@@ -113,6 +109,9 @@ func (r *Repository) assessFacilityAdmissionCandidate(ctx context.Context, p fac
 	var now time.Time
 	if err := tx.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
 		return false, err
+	}
+	if !now.Before(topology.validUntil) {
+		return false, errFacilityFence
 	}
 	for _, l := range locked {
 		if !now.Before(l.validUntil) || !now.Before(l.qualification.validUntil) {

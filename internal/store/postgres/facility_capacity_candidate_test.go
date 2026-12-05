@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/url"
 	"os"
@@ -61,6 +62,22 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 			 'QUALIFIED','REAL',1,'sha256:' || repeat('b',64),clock_timestamp()+interval '10 minutes')`, id, kind, limit)
 		return facilityDemand{Domain: facility.Domain{ID: id, Kind: kind}, Revision: 1, Watts: 10_000}
 	}
+	enrollHost := func(provider string) string {
+		t.Helper()
+		host := "host-" + randomSuffix(t)
+		exec(`INSERT INTO public.compute_host_identity_bindings (host_id,provider_id,cluster_scope,node_uid,subject)
+			SELECT $1,provider_id,cluster_scope,$3,$4 FROM public.compute_providers WHERE provider_id=$2`,
+			host, provider, "node-"+randomSuffix(t), "spiffe://ccp.example/host/"+host)
+		return host
+	}
+	marshalHosts := func(hosts []facilityTopologyHost) string {
+		t.Helper()
+		b, err := json.Marshal(hosts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
 	newRequest := func(demands ...facilityDemand) facilityReserveRequest {
 		t.Helper()
 		p := registeredAcceptanceFixture(t, repo, ctx, "tenant-facility-"+randomSuffix(t),
@@ -69,6 +86,32 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 			t.Fatalf("accept fixture: %t %v", created, err)
 		}
 		w := p.Workload
+		if len(demands) == 1 {
+			kind := facility.Power
+			if demands[0].Domain.Kind == facility.Power {
+				kind = facility.Cooling
+			}
+			pair := seed("fixture-pair-"+randomSuffix(t), kind, 100_000)
+			pair.Watts = demands[0].Watts
+			demands = append(slices.Clone(demands), pair)
+		}
+		host := facilityTopologyHost{HostID: enrollHost(p.ProviderID), RackID: "rack-" + randomSuffix(t)}
+		var powerWatts, coolingWatts int64
+		for _, d := range demands {
+			host.Domains = append(host.Domains, facilityTopologyDomain{ID: d.Domain.ID, Kind: d.Domain.Kind})
+			if d.Domain.Kind == facility.Power {
+				powerWatts = d.Watts
+			} else {
+				coolingWatts = d.Watts
+			}
+		}
+		exec(`INSERT INTO public.compute_facility_placement_envelopes
+			(allocation_id,workload_id,tenant_id,provider_id,pool_id,desired_generation,create_operation_id,request_digest,
+			 topology_revision,evidence_digest,valid_until,state,power_watts,cooling_watts,hosts)
+			SELECT $1,workload_id,tenant_id,$2,$3,desired_generation,$4,request_digest,
+			1,'sha256:' || repeat('e',64),clock_timestamp()+interval '10 minutes','ACTIVE',$5,$6,$7::jsonb
+			FROM public.compute_workloads WHERE workload_id=$8`,
+			p.AllocationID, p.ProviderID, p.PoolID, p.Operation.ID, powerWatts, coolingWatts, marshalHosts([]facilityTopologyHost{host}), w.WorkloadID)
 		return facilityReserveRequest{
 			TenantID: w.TenantID, ProjectID: w.ProjectID, Service: w.OwnerService,
 			ResourceType: w.OwnerResourceType, ResourceID: w.OwnerResourceID,
@@ -409,6 +452,95 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 	}
 	assertState(q, "RESERVED", 2)
 	assertState(q2, "COMMITTED", 2)
+	// The complete pre-placement envelope, not the request's arbitrary list,
+	// establishes physical coverage. Hosts across racks share the same circuit.
+	tp := seed("topology-power", facility.Power, 100_000)
+	tc1 := seed("topology-cooling-1", facility.Cooling, 100_000)
+	tc2 := seed("topology-cooling-2", facility.Cooling, 100_000)
+	tc1.Watts, tc2.Watts = 11_000, 11_000
+	top := newRequest(tp, tc1, tc2)
+	h1 := facilityTopologyHost{HostID: enrollHost(top.ProviderID), RackID: "rack-1",
+		Domains: []facilityTopologyDomain{{tp.Domain.ID, tp.Domain.Kind}, {tc1.Domain.ID, tc1.Domain.Kind}}}
+	h2 := facilityTopologyHost{HostID: enrollHost(top.ProviderID), RackID: "rack-2",
+		Domains: []facilityTopologyDomain{{tp.Domain.ID, tp.Domain.Kind}, {tc2.Domain.ID, tc2.Domain.Kind}}}
+	setHosts := func(hosts ...facilityTopologyHost) {
+		exec("UPDATE public.compute_facility_placement_envelopes SET hosts=$1::jsonb WHERE allocation_id=$2", marshalHosts(hosts), top.AllocationID)
+	}
+	setHosts(h1, h2)
+	missing := top
+	missing.Demands = slices.Clone(top.Demands[:2])
+	assertDenied(missing, errFacilityFence)
+	under := top
+	under.Demands = slices.Clone(top.Demands)
+	under.Demands[0].Watts--
+	assertDenied(under, errFacilityFence)
+	extraDemand := top
+	extraDemand.Demands = append(slices.Clone(top.Demands), ample)
+	assertDenied(extraDemand, errFacilityFence)
+	bad := h2
+	bad.HostID = enrollHost(q.ProviderID)
+	setHosts(h1, bad)
+	assertDenied(top, errFacilityFence)
+	bad = h2
+	bad.Domains = bad.Domains[:1]
+	setHosts(h1, bad)
+	assertDenied(top, errFacilityFence)
+	bad = h2
+	bad.HostID = h1.HostID
+	setHosts(h1, bad)
+	assertDenied(top, errFacilityFence)
+	bad = h2
+	bad.Domains = append(slices.Clone(bad.Domains), bad.Domains[0])
+	setHosts(h1, bad)
+	assertDenied(top, errFacilityFence)
+	setHosts(h1, h2)
+	exec("UPDATE public.compute_facility_placement_envelopes SET pool_id='wrong-pool' WHERE allocation_id=$1", top.AllocationID)
+	assertDenied(top, errFacilityFence)
+	exec("UPDATE public.compute_facility_placement_envelopes SET pool_id=$1,request_digest='sha256:' || repeat('f',64) WHERE allocation_id=$2", top.PoolID, top.AllocationID)
+	assertDenied(top, errFacilityFence)
+	exec(`UPDATE public.compute_facility_placement_envelopes e SET request_digest=w.request_digest,state='REVOKED'
+		FROM public.compute_workloads w WHERE e.workload_id=w.workload_id AND e.allocation_id=$1`, top.AllocationID)
+	assertDenied(top, errFacilityFence)
+	exec("UPDATE public.compute_facility_placement_envelopes SET state='ACTIVE',valid_until=clock_timestamp()-interval '1 second' WHERE allocation_id=$1", top.AllocationID)
+	assertDenied(top, errFacilityFence)
+	assertCount(top.AllocationID, 0)
+	exec("UPDATE public.compute_facility_placement_envelopes SET valid_until=clock_timestamp()+interval '10 minutes' WHERE allocation_id=$1", top.AllocationID)
+	if changed, err := repo.reserveFacilityCandidate(ctx, top); !changed || err != nil {
+		t.Fatalf("complete topology envelope: %t %v", changed, err)
+	}
+	assertState(top, "RESERVED", 3)
+	for _, d := range top.Demands {
+		var total, count int64
+		if err := db.QueryRowContext(ctx, `SELECT COALESCE(sum(watts),0)::bigint,count(*) FROM public.compute_facility_capacity_reservations
+			WHERE allocation_id=$1 AND domain_id=$2 AND kind=$3 AND topology_revision=1
+			AND topology_evidence_digest='sha256:' || repeat('e',64)`, top.AllocationID, d.Domain.ID, d.Domain.Kind).Scan(&total, &count); err != nil || total != d.Watts || count != 1 {
+			t.Fatalf("distinct domain must be charged full bounds exactly once: %d %d %v", total, count, err)
+		}
+	}
+	bad = h2
+	bad.RackID = "rack-moved"
+	setHosts(h1, bad)
+	assertCommitDenied(top, errFacilityFence)
+	setHosts(h1, h2)
+	exec("UPDATE public.compute_facility_placement_envelopes SET topology_revision=2 WHERE allocation_id=$1", top.AllocationID)
+	assertCommitDenied(top, errFacilityFence)
+	exec("UPDATE public.compute_facility_placement_envelopes SET topology_revision=1,state='REVOKED' WHERE allocation_id=$1", top.AllocationID)
+	assertCommitDenied(top, errFacilityFence)
+	assertState(top, "RESERVED", 3)
+	if changed, err := reconnected.reserveFacilityCandidate(ctx, top); changed || err != nil {
+		t.Fatalf("revoked topology historical replay must not actuate: %t %v", changed, err)
+	}
+	// Restore only in the disposable fixture to verify the exact receipt.
+	exec("UPDATE public.compute_facility_placement_envelopes SET state='ACTIVE' WHERE allocation_id=$1", top.AllocationID)
+	if changed, err := repo.commitFacilityCandidate(ctx, top); !changed || err != nil {
+		t.Fatalf("commit pinned topology: %t %v", changed, err)
+	}
+	assertState(top, "COMMITTED", 3)
+	noPlan := newRequest(tp, tc1)
+	exec("DELETE FROM public.compute_facility_placement_envelopes WHERE allocation_id=$1", noPlan.AllocationID)
+	assertDenied(noPlan, errFacilityFence)
+	assertCount(noPlan.AllocationID, 0)
+	t.Log("facility_topology_candidate=PASS postgres=real scoped_hosts=verified full_union=verified receipt_pinned=true revoked_held=true production=false")
 	t.Log("facility_qualification_candidate=PASS postgres=real non_real_denied=true receipt_pinned=true concurrent_revocation=denied held_retained=true production=false")
 
 	// A constraint failure during the UPDATE must roll back all state changes.
@@ -451,7 +583,7 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 	if changed, err := repo.commitFacilityCandidate(ctx, exact); !changed || err != nil {
 		t.Fatalf("exact fit commit: %t %v", changed, err)
 	}
-	assertState(exact, "COMMITTED", 1)
+	assertState(exact, "COMMITTED", 2)
 	assertDenied(newRequest(full), errFacilityCapacity)
 	// Actual below the existing commitment must not be deducted again;
 	// the original 10k remains charged even at zero actual.
@@ -507,7 +639,7 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertCommitDenied(uncommitted, errFacilityFence)
-	assertState(uncommitted, "RESERVED", 1)
+	assertState(uncommitted, "RESERVED", 2)
 	var accountingState string
 	if err := db.QueryRowContext(ctx, `SELECT accounting_state FROM public.compute_facility_capacity_accounting
 		WHERE allocation_id=$1`, uncommitted.AllocationID).Scan(&accountingState); err != nil || accountingState != "UNKNOWN" {
@@ -790,6 +922,15 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 	}
 	assess(admission, e, nil)
 	assess(admission, e, nil) // no new deduction on repeated assessment
+	// Even the pinned suspended Job cannot turn a stale topology receipt into
+	// a fresh quota-pending decision. The commitment remains fully charged.
+	exec("UPDATE public.compute_facility_placement_envelopes SET topology_revision=2 WHERE allocation_id=$1", admission.AllocationID)
+	assess(admission, e, errFacilityFence)
+	exec("UPDATE public.compute_facility_placement_envelopes SET topology_revision=1,state='REVOKED' WHERE allocation_id=$1", admission.AllocationID)
+	assess(admission, e, errFacilityFence)
+	exec("UPDATE public.compute_facility_placement_envelopes SET state='ACTIVE' WHERE allocation_id=$1", admission.AllocationID)
+	assess(admission, e, nil)
+	assertState(admission, "COMMITTED", 2)
 	wrong := e
 	wrong.Job.UID, wrong.KueueOwnerJobUID = "another-job", "another-job"
 	assess(admission, wrong, errFacilityFence)
@@ -932,6 +1073,7 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 	// Evidence expiry does not waive the terminal fence, nor does it prevent
 	// consuming a durable terminal result. New admission still fails closed.
 	exec("UPDATE public.compute_facility_capacity_domains SET revision=2,valid_until=clock_timestamp()-interval '1 second',qualification_state='REVOKED' WHERE domain_id=$1", rp.Domain.ID)
+	exec("UPDATE public.compute_facility_placement_envelopes SET state='REVOKED',valid_until=clock_timestamp()-interval '1 second' WHERE allocation_id=$1", release.AllocationID)
 	exec(`ALTER TABLE public.compute_facility_capacity_reservations ADD CONSTRAINT fixture_release_failure
 		CHECK (domain_id<>'i-release-cooling' OR state<>'RELEASED')`)
 	pgErr = nil
@@ -1039,6 +1181,7 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, query := range []string{
+		"SELECT count(*) FROM public.compute_facility_placement_envelopes",
 		"SELECT count(*) FROM public.compute_facility_capacity_accounting",
 		"SELECT count(*) FROM public.compute_facility_capacity_observations",
 	} {

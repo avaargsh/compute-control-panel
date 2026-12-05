@@ -26,6 +26,31 @@ CREATE TABLE public.compute_facility_capacity_domains (
     CHECK (qualification_state<>'QUALIFIED' OR qualification_revision IS NOT NULL)
 );
 
+-- Administrative pre-placement envelope, scoped to exact accepted request.
+-- Neither this table nor its fixture issues a physical host binding.
+CREATE TABLE public.compute_facility_placement_envelopes (
+    allocation_id TEXT PRIMARY KEY,
+    workload_id TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    provider_id TEXT NOT NULL,
+    pool_id TEXT NOT NULL,
+    desired_generation BIGINT NOT NULL CHECK (desired_generation > 0),
+    create_operation_id TEXT NOT NULL,
+    request_digest TEXT NOT NULL CHECK (request_digest ~ '^sha256:[a-f0-9]{64}$'),
+    topology_revision BIGINT NOT NULL CHECK (topology_revision > 0),
+    evidence_digest TEXT NOT NULL CHECK (evidence_digest ~ '^sha256:[a-f0-9]{64}$'),
+    valid_until TIMESTAMPTZ NOT NULL CHECK (isfinite(valid_until)),
+    state TEXT NOT NULL CHECK (state IN ('ACTIVE','REVOKED')),
+    power_watts BIGINT NOT NULL CHECK (power_watts > 0),
+    cooling_watts BIGINT NOT NULL CHECK (cooling_watts > 0),
+    hosts JSONB NOT NULL CHECK (CASE WHEN jsonb_typeof(hosts)='array'
+        THEN jsonb_array_length(hosts) BETWEEN 1 AND 64 ELSE FALSE END),
+    FOREIGN KEY (allocation_id, workload_id, tenant_id, provider_id, desired_generation)
+        REFERENCES public.compute_allocations (allocation_id, workload_id, tenant_id, provider_id, desired_generation),
+    FOREIGN KEY (create_operation_id, workload_id, tenant_id, provider_id, desired_generation)
+        REFERENCES public.compute_operations (compute_operation_id, workload_id, tenant_id, provider_id, desired_generation)
+);
+
 -- Each entry preserves one immutable budget receipt on an existing Allocation.
 -- RESERVED and COMMITTED remain charged until a persisted terminal release
 -- result is consumed. RELEASED retains the receipt, but no longer charges.
@@ -48,6 +73,10 @@ CREATE TABLE public.compute_facility_capacity_reservations (
     qualification_evidence_digest TEXT NOT NULL CHECK (qualification_evidence_digest ~ '^sha256:[a-f0-9]{64}$'),
     qualification_valid_until TIMESTAMPTZ NOT NULL CHECK (isfinite(qualification_valid_until)),
     qualification_watts BIGINT NOT NULL CHECK (qualification_watts >= watts),
+    topology_revision BIGINT NOT NULL CHECK (topology_revision > 0),
+    topology_evidence_digest TEXT NOT NULL CHECK (topology_evidence_digest ~ '^sha256:[a-f0-9]{64}$'),
+    topology_valid_until TIMESTAMPTZ NOT NULL CHECK (isfinite(topology_valid_until)),
+    topology_manifest_digest TEXT NOT NULL CHECK (topology_manifest_digest ~ '^sha256:[a-f0-9]{64}$'),
     reserved_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     state TEXT NOT NULL DEFAULT 'RESERVED' CHECK (state IN ('RESERVED','COMMITTED','RELEASED')),
     committed_at TIMESTAMPTZ,
@@ -61,10 +90,10 @@ CREATE TABLE public.compute_facility_capacity_reservations (
         REFERENCES public.compute_operations (compute_operation_id, workload_id, tenant_id, provider_id, desired_generation),
     FOREIGN KEY (domain_id, kind)
         REFERENCES public.compute_facility_capacity_domains (domain_id, kind),
-    CHECK (reserved_at < evidence_valid_until AND reserved_at < qualification_valid_until),
+    CHECK (reserved_at < evidence_valid_until AND reserved_at < qualification_valid_until AND reserved_at < topology_valid_until),
     CHECK (committed_at IS NULL OR (isfinite(committed_at)
            AND reserved_at <= committed_at AND committed_at < evidence_valid_until
-           AND committed_at < qualification_valid_until)),
+           AND committed_at < qualification_valid_until AND committed_at < topology_valid_until)),
     CHECK ((state='RESERVED' AND committed_at IS NULL) OR
            (state='COMMITTED' AND committed_at IS NOT NULL) OR state='RELEASED'),
     CHECK ((state<>'RELEASED' AND released_at IS NULL AND release_event_id IS NULL
@@ -116,6 +145,7 @@ CREATE TABLE public.compute_facility_capacity_observations (
 );
 
 REVOKE ALL ON public.compute_facility_capacity_domains,
+    public.compute_facility_placement_envelopes,
     public.compute_facility_capacity_reservations,
     public.compute_facility_capacity_accounting,
     public.compute_facility_capacity_observations FROM PUBLIC;
