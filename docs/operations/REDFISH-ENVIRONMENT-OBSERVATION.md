@@ -211,3 +211,66 @@ not attested by Redfish equipment labels. Operators must independently verify
 wiring, redundancy, shared upstream water/capacity limits and revision
 lifecycle. This is unmounted diagnostic evidence only; no scheduler authority,
 budget, write path or new persistent registry is introduced.
+
+## Phase 3A/3B: diagnostic per-connector heat projection
+
+`AssessCoolingHeat(domainObservation, profiles, now)` consumes a fresh
+`CoolingDomainObservation` from Phase 2C. It performs no additional I/O or
+expiry extension. Each configured CDU keeps its identity and all shared
+domain memberships, raw device health, separate primary and secondary
+connector readings, connector resource URI/schema, response digest and poll
+window. Absent groups remain absent. It does **not** total the two sides or
+add a shared CDU's power across domains.
+
+The projection preserves the device-reported `HeatRemovedkW` independently
+from an optional model estimate. The operator must explicitly supply a
+`ConnectorHeatProfile` scoped to topology revision, facility, source, CDU
+and connector URI, including a calibration/profile revision, density
+(kg/m³), specific heat (J/kg/K), absolute positive uncertainty bounds on
+density, specific heat, flow (L/min) and each temperature (°C), and the
+applicable temperature range and maximum model flow. There is no default
+water property, no inference from a different connector, and no silent
+fallback to another profile. Duplicate, unmatched or invalid profiles,
+stale observations, malformed sensor values, ambiguous connector ownership
+or missing required resource evidence reject the projection.
+
+For an advertised Pair connector with flow and both temperatures within
+the entire declared model envelope, estimate:
+
+```text
+Q_model [kW] = (flow [L/min] / 60000) * density [kg/m³]
+                * specific_heat [J/kg/K] * (return - supply) [K] / 1000
+```
+
+This is a single-phase constant-property sensible-heat approximation with
+a declared nonnegative forward-flow assumption. Reverse reported flow is
+outside the model; zero flow remains zero at the nominal point (lower flow
+bound truncated to zero under the assumption). A negative or zero
+temperature gradient is retained, not converted to absolute magnitude.
+Estimate bounds propagate the supplied absolute input-error intervals:
+use both temperature errors in the delta, lower and upper positive fluid
+properties and flow, and all four signed product extrema. Nonfinite
+arithmetic is unavailable, not zero. These intervals are conditional
+engineering bounds, **not** statistical confidence bounds or a guarantee
+of total measurement accuracy. Transients, sensor sample skew, coolant
+composition drift, phase changes and model bias are not bounded by this
+calculation; Redfish poll freshness is still not sensor sample freshness.
+
+A missing profile/reading, non-Pair connector, or out-of-envelope model
+input yields an explicit reason and no estimate; device-reported heat
+remains independently available when present. The complete matched profile
+is retained with the result even when an estimate is not possible. For
+synthetic fixture values 42 L/min, 30/40°C, density 1000 kg/m³ and cp 4180
+J/kg/K, the nominal model gives 29.26 kW while the device fixture reports
+25.48 kW; neither replaces or validates the other.
+
+The report is a pure diagnostic projection of trusted in-process inputs,
+not a new authorization or sensor attestation contract. Digest format,
+resource schema/path ownership and ordered collection windows are checked;
+without retained raw bodies they cannot cryptographically re-verify sensor
+values or prove the operator's physical calibration. No sensor-sample time
+is inferred, no CDU or domain capacity, redundancy, available headroom or
+SLO is asserted, and no OT register, control API or scheduler is mounted.
+Before any thermal budget, independently verify wiring, measurement
+bounds, operating conditions, validity of each fluid profile, and actual
+available cooling capacity with facility owners and lab measurements.
