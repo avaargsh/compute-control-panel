@@ -434,3 +434,66 @@ constraints, revision fencing and expiry/reconciliation. Do not create a
 second independent allocation authority or use an assessment as a grant.
 No real CDU capacity, workload heat model or concurrent reservation has
 been validated here.
+
+## Phase 4B1: signed declarations and pending Allocation binding
+
+The unsigned Phase 4A evaluator remains available for engineering experiments.
+Do not use it for admission. The new in-process
+`FacilityTopology.AssessSignedThermalBudget` additionally checks:
+
+1. Independently provisioned Ed25519 facility-budget and workload-demand
+   policies, with distinct authority IDs, key IDs and public keys. The
+   trusted caller supplies the current facility, topology, budget and demand
+   revisions and exact current Allocation identity; claims cannot choose the
+   keys or revisions. No key provisioning, rotation or revocation registry
+   is implemented here.
+2. The versioned signature payloads are constructed by
+   `ThermalBudgetSigningBytes` / `ThermalDemandSigningBytes`: respective
+   ASCII domain prefixes `ccp/thermal-budget/v1` and
+   `ccp/thermal-demand/v1` followed by NUL and the Go struct JSON, with
+   UTC RFC3339Nano timestamps and ordered arrays. The candidate contract
+   restricts all identities to the existing bounded ASCII route-ID format.
+   Preserve array order; the demand includes `sha256:` plus the lowercase
+   hex SHA-256 of the **entire** budget signing payload (domain included).
+   Altering limits, commitments, host demand, identity, times or revisions
+   invalidates the corresponding signature or hash join. This is a v1
+   Go-to-Go signing contract, not a general canonical JSON wire protocol.
+3. `Repository.ReadThermalAllocationCandidate` reads the existing tenant
+   Workload/Allocation/Operation snapshot. Exactly the current ACTIVE,
+   ACCEPTED Workload, latest PENDING Allocation and pristine PENDING CREATE
+   (version 1, fence 0, no observed resource/cleanup) are required, with no
+   ambiguous current-generation rows or truncated history. Demand signs
+   tenant/project/workload/allocation/provider/pool, generation, Workload
+   and Allocation versions, CREATE identity/version and both request digests.
+   Every demanded host must belong to the same tenant/provider and its exact
+   provisioned topology. Actual pool membership, physical host assignment,
+   Project authorization and trusted SQL connection/search_path are still
+   independently verified caller obligations.
+4. Independent signer windows, positive maximum evidence age (at most one
+   hour), and declaration validity windows constrain the result to the
+   earliest expiry. A verified result preserves the exact signed payload
+   digests and allocation binding. It exposes a copied constraint projection
+   and time-only freshness, never a grant; unverified input returns no usable
+   result. Both fit and exceeds remain advisory.
+
+The repository test exercises existing acceptance and lease transitions,
+with a real PostgreSQL requirement in the existing Go workflow. In
+particular, a claimed CREATE must no longer resolve as a pristine candidate.
+These reads are not synchronized with facility policy, provider placement
+or later writes. A valid signature proves possession of the corresponding
+configured private key, not physical truth, key non-revocation, monotonic
+revision currency or authority provisioning. An old caller policy can
+accept an old signed claim; there is no durable replay ledger here.
+
+**Do not reserve by calling this after acceptance.** The existing
+`AcceptWorkload` commits a dispatchable operation and outbox event, so a
+subsequent advisory read can race dispatch. Thermal-enabled acceptance (or
+the existing dispatch boundary, with a proven gate before side effects)
+must validate the current declaration/key/revision and exact existing
+allocation lineage under lock, serialize shared facility constraints across
+tenants, and atomically persist the budget charge with the authoritative
+operation. Committed watts must not count the same reservation twice when
+a new facility snapshot arrives. A hold cannot expire into free capacity
+merely because the declaration expires; release requires the existing
+recovery/absence proof. No new tables, roles, mutation APIs or scheduler
+hooks are introduced in this increment.
