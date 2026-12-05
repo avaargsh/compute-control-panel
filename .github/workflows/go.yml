@@ -253,7 +253,7 @@ jobs:
         env:
           DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
         run: go test -race -count=1 ./...
-      - name: Require durable Allocation GPU lineage PostgreSQL test (no skip)
+      - name: Require durable Allocation GPU and thermal lineage PostgreSQL tests (no skip)
         shell: bash
         env:
           DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
@@ -261,8 +261,37 @@ jobs:
           set -euo pipefail
           log="$(mktemp)"
           trap 'rm -f "$log"' EXIT
-          go test -race -count=1 -v -run '^TestReadAllocationGPUCreateLineagePostgres$' ./internal/store/postgres | tee "$log"
+          go test -race -count=1 -v -run '^(TestReadAllocationGPUCreateLineagePostgres|TestReadThermalAllocationCandidatePostgres)$' ./internal/store/postgres | tee "$log"
           grep -Eq '^--- PASS: TestReadAllocationGPUCreateLineagePostgres ' "$log"
+          grep -Eq '^--- PASS: TestReadThermalAllocationCandidatePostgres ' "$log"
+          if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
+      - name: Require isolated thermal shadow reservation PostgreSQL candidate (no skip)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+          PGPASSWORD: compute-ci
+          CCP_THERMAL_SHADOW_DB_TEST: '1'
+        run: |
+          set -euo pipefail
+          # Candidate DDL in this disposable CI database only; never in the migration runner.
+          psql --host=127.0.0.1 --username=postgres --dbname=postgres --set=ON_ERROR_STOP=1 --single-transaction --file=migrations/candidates/thermal_shadow_reservation.sql
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          go test -race -count=1 -v -run '^(TestThermalShadowReservationPostgres|TestFacilityShadowReservationPostgres)$' ./internal/store/postgres | tee "$log"
+          grep -F 'thermal_shadow=PASS postgres=real shared_cdu=12000 concurrent_winners=1 replay=immutable rollback=atomic expired_holds=retained production_gate=false' "$log"
+          grep -F 'thermal_shadow_release_preflight=PASS postgres=real recorded_absence=exact immutable_history=true revoked_replay=denied hold_retained=true physical_release=false' "$log"
+          grep -F 'thermal_shadow_claim_coverage=PASS postgres=real expected_devices=2 partial=denied rollback=atomic replay=immutable physical_release=false' "$log"
+          grep -F 'thermal_shadow_placement=PASS postgres=real hosts_per_hold=2 shared_cdu=12000 historical_manifest=immutable topology_drift=denied physical_release=false' "$log"
+          grep -F 'thermal_shadow_observed_placement=PASS postgres=real external_observations=synthetic create_pin=exact hold=unchanged releasing=denied physical_use=false' "$log"
+          grep -F 'thermal_shadow_job_placement=PASS postgres=real external_observations=synthetic pods=2 hosts=2 partial_roster=denied hold=unchanged physical_use=false' "$log"
+          grep -F 'thermal_shadow_hybrid_placement=PASS postgres=real signatures=real pool_authority=synthetic external_observations=synthetic dual_refs=2 distinct_candidate=1 hold=unchanged physical_use=false' "$log"
+          grep -F 'thermal_shadow_plugin_placement=PASS postgres=real signatures=real pool_authority=synthetic external_observations=synthetic pods=2 hosts=1 historical_charges_once=true hold=unchanged releasing=denied physical_use=false' "$log"
+          grep -F 'facility_shadow_decision=PASS postgres=real declared=classified ledger=classified unknown=fail_closed exact_replay=true lock_expiry=unknown no_write=true production_gate=false' "$log"
+          grep -F 'facility_shadow_manifest=PASS postgres=real late_power=denied late_cooling=denied legacy_cooling=denied accounting=unchanged' "$log"
+          grep -F 'facility_shadow_recovery=PASS postgres=real scopes=exact lineage=exact malformed_history=denied expired_holds=retained lifecycle_change=retained readonly=true physical_use=false' "$log"
+          grep -F 'facility_shadow=PASS postgres=real signatures=real power_bottleneck=1 cooling_bottleneck=1 atomic_rollback=true lock_expiry=denied expired_holds=retained replay=immutable thermal_bypass=denied production_gate=false' "$log"
+          grep -Eq '^--- PASS: TestFacilityShadowReservationPostgres ' "$log"
+          grep -Eq '^--- PASS: TestThermalShadowReservationPostgres ' "$log"
           if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
       - name: Require native NVML CPU stub fixture (no skip)
         shell: bash
