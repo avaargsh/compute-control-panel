@@ -88,14 +88,15 @@ type kubeOwner struct {
 }
 
 type kubeMeta struct {
-	Namespace       string            `json:"namespace"`
-	Name            string            `json:"name"`
-	UID             string            `json:"uid"`
-	ResourceVersion string            `json:"resourceVersion"`
-	Labels          map[string]string `json:"labels"`
-	Annotations     map[string]string `json:"annotations"`
-	OwnerReferences []kubeOwner       `json:"ownerReferences"`
-	Continue        string            `json:"continue"`
+	Namespace         string            `json:"namespace"`
+	Name              string            `json:"name"`
+	UID               string            `json:"uid"`
+	ResourceVersion   string            `json:"resourceVersion"`
+	DeletionTimestamp string            `json:"deletionTimestamp"`
+	Labels            map[string]string `json:"labels"`
+	Annotations       map[string]string `json:"annotations"`
+	OwnerReferences   []kubeOwner       `json:"ownerReferences"`
+	Continue          string            `json:"continue"`
 }
 
 type kubeCondition struct {
@@ -269,6 +270,16 @@ func (r *KubernetesObservationReader) read(ctx context.Context, path string, int
 func (r *KubernetesObservationReader) ObserveJob(
 	ctx context.Context, q KubernetesJobQuery,
 ) (KueueJobEvidence, KueueObservationStage, error) {
+	return r.observeJob(ctx, q, nil)
+}
+
+// The signing path supplies the exact durable CREATE request. Unlike generic
+// structural collection it also verifies all CREATE annotations and re-lists
+// the owner's Workload after the Pod read. Sequential reads still are not a
+// Kubernetes transaction; the returned UID/RV is a snapshot, not write authority.
+func (r *KubernetesObservationReader) observeJob(
+	ctx context.Context, q KubernetesJobQuery, create *Request,
+) (KueueJobEvidence, KueueObservationStage, error) {
 	reject := func(err error) (KueueJobEvidence, KueueObservationStage, error) {
 		return KueueJobEvidence{}, KueueUnproven, err
 	}
@@ -288,6 +299,9 @@ func (r *KubernetesObservationReader) ObserveJob(
 		job.Metadata.Annotations[kueueAnnotationDesiredGeneration] != strconv.FormatUint(q.DesiredGeneration, 10) {
 		return reject(ErrInvalidKueueObservation)
 	}
+	if create != nil && !facilityCreateMetadataMatches(job.Metadata, *create) {
+		return reject(ErrInvalidKueueObservation)
+	}
 	e := KueueJobEvidence{
 		TenantID: q.TenantID, WorkloadID: q.WorkloadID,
 		DesiredGeneration: q.DesiredGeneration,
@@ -295,11 +309,12 @@ func (r *KubernetesObservationReader) ObserveJob(
 		JobDesiredGeneration: q.DesiredGeneration,
 	}
 
+	workloadsPath := fmt.Sprintf("/apis/kueue.x-k8s.io/v1beta1/namespaces/%s/workloads", q.Namespace)
 	var kueueList kubeObjectList
-	if err := r.read(ctx, fmt.Sprintf("/apis/kueue.x-k8s.io/v1beta1/namespaces/%s/workloads", q.Namespace), &kueueList); err != nil {
+	if err := r.read(ctx, workloadsPath, &kueueList); err != nil {
 		return reject(err)
 	}
-	if kueueList.Metadata.Continue != "" {
+	if kueueList.Metadata.Continue != "" || (create != nil && kueueList.Items == nil) {
 		return reject(ErrInvalidKueueObservation)
 	}
 	for _, workload := range kueueList.Items {
@@ -307,7 +322,8 @@ func (r *KubernetesObservationReader) ObserveJob(
 			continue
 		}
 		if presentKubernetesRef(e.KueueWorkload) || !validKubernetesRef(refFromKube(workload.Metadata)) ||
-			workload.Metadata.Namespace != q.Namespace {
+			workload.Metadata.Namespace != q.Namespace ||
+			(create != nil && workload.Metadata.DeletionTimestamp != "") {
 			return reject(ErrInvalidKueueObservation)
 		}
 		e.KueueWorkload = refFromKube(workload.Metadata)
@@ -365,7 +381,32 @@ func (r *KubernetesObservationReader) ObserveJob(
 			e.JobSuspended = true
 		}
 	}
-	if e.KueueAdmitted || e.JobSuspended {
+	if create != nil && e.JobSuspended {
+		// A label-filtered list cannot establish absence if a live Pod's
+		// label was removed. The strict signing path inspects the entire
+		// bounded namespace list and fails closed on partial/malformed data.
+		var pods kubeObjectList
+		if err := r.read(ctx, fmt.Sprintf("/api/v1/namespaces/%s/pods", q.Namespace), &pods); err != nil {
+			return reject(err)
+		}
+		if pods.Items == nil || pods.Metadata.Continue != "" {
+			return reject(ErrInvalidKueueObservation)
+		}
+		e.PodAbsenceObserved = true
+		for _, pod := range pods.Items {
+			if !validKubernetesRef(refFromKube(pod.Metadata)) || pod.Metadata.Namespace != q.Namespace {
+				return reject(ErrInvalidKueueObservation)
+			}
+			if pod.Metadata.Labels["batch.kubernetes.io/controller-uid"] == jobRef.UID {
+				e.PodAbsenceObserved = false
+			}
+			for _, owner := range pod.Metadata.OwnerReferences {
+				if owner.UID == jobRef.UID {
+					e.PodAbsenceObserved = false
+				}
+			}
+		}
+	} else if e.KueueAdmitted || e.JobSuspended {
 		var pods kubeObjectList
 		selector := url.QueryEscape("batch.kubernetes.io/controller-uid=" + jobRef.UID)
 		if err := r.read(ctx, fmt.Sprintf("/api/v1/namespaces/%s/pods?labelSelector=%s", q.Namespace, selector), &pods); err != nil {
@@ -397,6 +438,29 @@ func (r *KubernetesObservationReader) ObserveJob(
 		}
 	}
 
+	if create != nil && e.JobSuspended && e.PodAbsenceObserved {
+		var latest kubeObjectList
+		if err := r.read(ctx, workloadsPath, &latest); err != nil {
+			return reject(err)
+		}
+		if latest.Items == nil || latest.Metadata.Continue != "" {
+			return reject(ErrInvalidKueueObservation)
+		}
+		var matches int
+		for _, w := range latest.Items {
+			if !isControlledBy(w.Metadata, jobRef.UID) {
+				continue
+			}
+			if refFromKube(w.Metadata) != e.KueueWorkload || w.Metadata.DeletionTimestamp != "" {
+				return reject(ErrInvalidKueueObservation)
+			}
+			matches++
+		}
+		if matches != 1 {
+			return reject(ErrInvalidKueueObservation)
+		}
+	}
+
 	// Catch Job name reuse or changes while Kueue and Pod were read. These
 	// sequential GETs are not a transactional Kubernetes snapshot.
 	var current kubeObject
@@ -404,7 +468,8 @@ func (r *KubernetesObservationReader) ObserveJob(
 		return reject(err)
 	}
 	if current.Metadata.UID != jobRef.UID ||
-		current.Metadata.ResourceVersion != jobRef.ResourceVersion {
+		current.Metadata.ResourceVersion != jobRef.ResourceVersion ||
+		(create != nil && (refFromKube(current.Metadata) != jobRef || !facilityCreateMetadataMatches(current.Metadata, *create))) {
 		return reject(ErrInvalidKueueObservation)
 	}
 	stage, err := AssessKueueJobObservation(e)

@@ -1388,6 +1388,11 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 	}
 	assess(admission, e, nil)
 	assess(admission, e, nil) // no new deduction on repeated assessment
+	// The enrolled source can now issue an actual HTTPS-derived observation
+	// from the durable pin; the independent capacity transaction consumes it.
+	issued := exerciseFacilityAdmissionIssuer(t, ctx, binding, admissionCreate, e, clusterScope, privateKey)
+	assessSigned(admission, issued, nil)
+	t.Log("facility_admission_issuer=PASS postgres=real api=https_fixture durable_pin=required native_relist=verified credential_rotation=verified no_status_write=true production=false")
 	// Fresh signed telemetry can re-evaluate a previously committed exact
 	// hold. A derate or outage must deny without modifying original evidence.
 	applyTelemetry(makeSample(ac, 3, 10_000), admissionKey, true, nil)
