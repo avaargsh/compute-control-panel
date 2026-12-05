@@ -119,9 +119,10 @@ CREATE TABLE ccp_thermal_shadow_candidate.power_charges (
 );
 CREATE INDEX thermal_shadow_power_charges_facility_scope
     ON ccp_thermal_shadow_candidate.power_charges(facility_id, scope_kind, scope_id);
--- Defer the pair check until commit so both dimensions can be written in
--- either transaction order after the base reservation insert. Even an older
--- thermal-only writer cannot commit a hold against a joint-mode pin.
+-- Defer complete-manifest checks until commit so charge rows may be written
+-- after the base reservation insert. Even an older thermal-only writer
+-- cannot commit against a joint-mode pin. Trigger on charge inserts too:
+-- append-only history must not grow beyond its original host manifests.
 CREATE FUNCTION ccp_thermal_shadow_candidate.require_joint_evidence()
 RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $guard$
 BEGIN
@@ -157,6 +158,26 @@ BEGIN
             RAISE EXCEPTION 'joint shadow hold electrical charge manifest mismatch' USING ERRCODE='23514';
         END IF;
     END IF;
+    -- Cooling is conserved in both legacy thermal-only and joint mode.
+    IF EXISTS (
+        WITH expected AS (
+            SELECT item->'Scope'->>'Kind' AS scope_kind, item->'Scope'->>'DomainID' AS domain_id,
+                item->'Scope'->>'SourceID' AS source_id, item->'Scope'->>'CDUID' AS cdu_id,
+                sum((item->>'Watts')::bigint) AS watts
+            FROM ccp_thermal_shadow_candidate.reservations h
+            CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(h.host_charges) AS e(item)
+            WHERE h.allocation_id=NEW.allocation_id AND h.facility_id=NEW.facility_id
+            GROUP BY 1,2,3,4
+        ), actual AS (
+            SELECT scope_kind,domain_id,source_id,cdu_id,watts
+            FROM ccp_thermal_shadow_candidate.charges
+            WHERE allocation_id=NEW.allocation_id AND facility_id=NEW.facility_id
+        )
+        SELECT 1 FROM expected e FULL JOIN actual a USING (scope_kind,domain_id,source_id,cdu_id)
+        WHERE e.scope_kind IS NULL OR a.scope_kind IS NULL OR e.watts IS DISTINCT FROM a.watts
+    ) THEN
+        RAISE EXCEPTION 'shadow hold cooling charge manifest mismatch' USING ERRCODE='23514';
+    END IF;
     RETURN NEW;
 END;
 $guard$;
@@ -165,6 +186,16 @@ CREATE CONSTRAINT TRIGGER thermal_joint_requires_evidence
     AFTER INSERT ON ccp_thermal_shadow_candidate.reservations
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION ccp_thermal_shadow_candidate.require_joint_evidence();
 ALTER TABLE ccp_thermal_shadow_candidate.reservations ENABLE ALWAYS TRIGGER thermal_joint_requires_evidence;
+-- Protect late INSERTs after the original reservation has committed.
+-- The same deferred final-state check prevents surplus rows.
+CREATE CONSTRAINT TRIGGER thermal_cooling_manifest
+    AFTER INSERT ON ccp_thermal_shadow_candidate.charges
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION ccp_thermal_shadow_candidate.require_joint_evidence();
+ALTER TABLE ccp_thermal_shadow_candidate.charges ENABLE ALWAYS TRIGGER thermal_cooling_manifest;
+CREATE CONSTRAINT TRIGGER thermal_joint_power_manifest
+    AFTER INSERT ON ccp_thermal_shadow_candidate.power_charges
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION ccp_thermal_shadow_candidate.require_joint_evidence();
+ALTER TABLE ccp_thermal_shadow_candidate.power_charges ENABLE ALWAYS TRIGGER thermal_joint_power_manifest;
 
 REVOKE ALL ON ALL TABLES IN SCHEMA ccp_thermal_shadow_candidate FROM PUBLIC;
 

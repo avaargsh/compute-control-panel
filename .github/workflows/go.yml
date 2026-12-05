@@ -286,6 +286,7 @@ jobs:
           grep -F 'thermal_shadow_job_placement=PASS postgres=real external_observations=synthetic pods=2 hosts=2 partial_roster=denied hold=unchanged physical_use=false' "$log"
           grep -F 'thermal_shadow_hybrid_placement=PASS postgres=real signatures=real pool_authority=synthetic external_observations=synthetic dual_refs=2 distinct_candidate=1 hold=unchanged physical_use=false' "$log"
           grep -F 'thermal_shadow_plugin_placement=PASS postgres=real signatures=real pool_authority=synthetic external_observations=synthetic pods=2 hosts=1 historical_charges_once=true hold=unchanged releasing=denied physical_use=false' "$log"
+          grep -F 'facility_shadow_manifest=PASS postgres=real late_power=denied late_cooling=denied legacy_cooling=denied accounting=unchanged' "$log"
           grep -F 'facility_shadow_recovery=PASS postgres=real scopes=exact lineage=exact malformed_history=denied expired_holds=retained lifecycle_change=retained readonly=true physical_use=false' "$log"
           grep -F 'facility_shadow=PASS postgres=real signatures=real power_bottleneck=1 cooling_bottleneck=1 atomic_rollback=true lock_expiry=denied expired_holds=retained replay=immutable thermal_bypass=denied production_gate=false' "$log"
           grep -Eq '^--- PASS: TestFacilityShadowReservationPostgres ' "$log"

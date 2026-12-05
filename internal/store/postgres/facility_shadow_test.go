@@ -19,6 +19,7 @@ import (
 	"github.com/avaargsh/compute-control-panel/internal/hostidentity"
 	"github.com/avaargsh/compute-control-panel/internal/observation"
 	"github.com/avaargsh/compute-control-panel/internal/operation"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestFacilityShadowRejectsZeroReceipt(t *testing.T) {
@@ -43,6 +44,10 @@ func TestFacilityShadowReservationPostgres(t *testing.T) {
 			checkFacilityShadowReservation(t, db, r, mode)
 		})
 	}
+	if t.Failed() {
+		return
+	}
+	t.Log("facility_shadow_manifest=PASS postgres=real late_power=denied late_cooling=denied legacy_cooling=denied accounting=unchanged")
 	t.Log("facility_shadow_recovery=PASS postgres=real scopes=exact lineage=exact malformed_history=denied expired_holds=retained lifecycle_change=retained readonly=true physical_use=false")
 	t.Log("facility_shadow=PASS postgres=real signatures=real power_bottleneck=1 cooling_bottleneck=1 atomic_rollback=true lock_expiry=denied expired_holds=retained replay=immutable thermal_bypass=denied production_gate=false")
 }
@@ -216,11 +221,16 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 		if created, err := r.ReserveThermalShadowCandidate(ctx, v0.CoolingEvidence()); !created || err != nil {
 			t.Fatalf("legacy thermal-only hold %t %v", created, err)
 		}
-		if legacy, err := r.InspectThermalShadowHold(ctx, v0.Allocation().Scope, facility); err != nil || !legacy.Held {
+		legacy, err := r.InspectThermalShadowHold(ctx, v0.Allocation().Scope, facility)
+		if err != nil || !legacy.Held {
 			t.Fatalf("legacy hold read %+v %v", legacy, err)
 		}
 		if got, err := r.InspectFacilityShadowHold(ctx, v0.Allocation().Scope, facility); !errors.Is(err, ErrFacilityShadowInspectUnproven) || !reflect.DeepEqual(got, FacilityShadowHoldStatus{}) {
 			t.Fatalf("thermal-only hold returned as joint %+v %v", got, err)
+		}
+		assertLateFacilityChargeDenied(t, ctx, db, facility, v0.Allocation().Scope.AllocationID, false)
+		if got, err := r.InspectThermalShadowHold(ctx, v0.Allocation().Scope, facility); err != nil || !reflect.DeepEqual(legacy, got) {
+			t.Fatalf("legacy hold after late insertion attempt %+v %v", got, err)
 		}
 		return
 	}
@@ -411,6 +421,8 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 	win := []observation.VerifiedFacilityAssessment{v0, v1}[winner]
 	assertFacilityShadowRead(t, ctx, r, facility, win, false, false, operation.Pending)
 	checkFacilityShadowInspectFaults(t, ctx, db, r, facility, win)
+	assertLateFacilityChargeDenied(t, ctx, db, facility, win.Allocation().Scope.AllocationID, true)
+	assertFacilityShadowRead(t, ctx, r, facility, win, false, false, operation.Pending)
 	counts(1, 8000, 7000)
 	before, err := r.InspectThermalShadowHold(ctx, plans[winner].binding.Scope, facility)
 	if err != nil || !before.Held || before.EvidenceExpired || !reflect.DeepEqual(before.HostCharges, win.Assessment().Cooling.HostCharges) {
@@ -474,4 +486,38 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 	}
 	deny(stale, ErrThermalShadowUnproven)
 	counts(2, 12000, 10500)
+}
+
+// A valid, committed allocation cannot grow its normalized charge manifests
+// by inserting a previously unused scope. Check commit, not only INSERT.
+func assertLateFacilityChargeDenied(t *testing.T, ctx context.Context, db *sql.DB, facility, allocation string, joint bool) {
+	t.Helper()
+	type chargeCase struct{ dimension, query string }
+	cases := []chargeCase{
+		{"cooling", `INSERT INTO ccp_thermal_shadow_candidate.charges
+			(allocation_id,facility_id,scope_kind,domain_id,source_id,cdu_id,watts)
+			VALUES($1,$2,'cooling-domain','late-domain','','',1)`},
+	}
+	if joint {
+		cases = append(cases, chargeCase{"electrical", `INSERT INTO ccp_thermal_shadow_candidate.power_charges
+			(allocation_id,facility_id,scope_kind,scope_id,watts)
+			VALUES($1,$2,'power-domain','late-domain',1)`})
+	}
+	for _, c := range cases {
+		t.Run("late-"+c.dimension, func(t *testing.T) {
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.ExecContext(ctx, c.query, allocation, facility); err != nil {
+				_ = tx.Rollback()
+				t.Fatalf("late %s fixture insert: %v", c.dimension, err)
+			}
+			err = tx.Commit()
+			var pgErr *pgconn.PgError
+			if !errors.As(err, &pgErr) || pgErr.Code != "23514" || !strings.Contains(pgErr.Message, c.dimension+" charge manifest mismatch") {
+				t.Fatalf("late %s charge commit must fail the manifest constraint: %v", c.dimension, err)
+			}
+		})
+	}
 }

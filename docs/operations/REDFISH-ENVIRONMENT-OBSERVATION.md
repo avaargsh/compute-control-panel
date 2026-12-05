@@ -833,7 +833,9 @@ provisioning, not by converting an existing hold or changing a budget.
   CREATE/Workload/Allocation fence. The thermal-only writer fails closed on
   a joint pin; a deferred constraint trigger additionally prevents
   committing a thermal-only reservation or an incomplete electrical charge
-  manifest in joint mode. Missing paired
+  manifest in joint mode. The same deferred check conserves cooling scope
+  totals in both modes, and fires on charge inserts as well as reservation
+  inserts to reject surplus rows appended after a hold commits. Missing paired
   historical evidence is rejected, not interpreted as extra capacity.
 - Aggregate each dimension independently: facility/rack/all feed constraints
   for electrical watts, facility/cooling domain/CDU for thermal watts.
@@ -887,4 +889,7 @@ facility balance endpoint, release, rollover, scheduling or OT control exists.
 The mandatory disposable PostgreSQL test includes cross-scope denials,
 expired and advanced-lifecycle readback, rollback-only owner fault injection
 against stored power/cooling rows and lineage, and checks that reservations
-and both charge sets remain unchanged. No unproven partial result is exposed.
+and both charge sets remain unchanged. Separate commit-time regression tests
+reject late extra electrical and cooling rows (including legacy cooling-only
+holds) with SQLSTATE 23514 and verify historical readback remains intact.
+No unproven partial result is exposed.
