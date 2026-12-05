@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/avaargsh/compute-control-panel/internal/capacity/facility"
+	"github.com/avaargsh/compute-control-panel/internal/operation"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -363,6 +364,209 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 		t.Fatalf("commit changed Allocation: phase=%s version=%d err=%v", phase, version, err)
 	}
 	t.Log("facility_commit_candidate=PASS postgres=real single_transition=verified rollback=verified committed_accounting=verified expired_replay=non_actuating production=false")
+	lateDomain := seed("late-power", facility.Power, 100_000)
+	late := newRequest(lateDomain)
+	var lateOp string
+	if err := db.QueryRowContext(ctx, `SELECT compute_operation_id FROM public.compute_operations
+		WHERE allocation_id=$1 AND operation_kind='CREATE'`, late.AllocationID).Scan(&lateOp); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.ClaimOperation(ctx, late.TenantID, lateOp, 1, "late-worker", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	assertDenied(late, errFacilityFence)
+	assertCount(late.AllocationID, 0)
+	// A reservation that was never committed cannot be promoted after the
+	// existing CREATE journal begins dispatch, even if all capacity fits.
+	uncommitted := newRequest(lateDomain)
+	if created, err := repo.reserveFacilityCandidate(ctx, uncommitted); !created || err != nil {
+		t.Fatalf("uncommitted reserve: %t %v", created, err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT create_operation_id FROM public.compute_facility_capacity_reservations
+		WHERE allocation_id=$1`, uncommitted.AllocationID).Scan(&lateOp); err != nil {
+		t.Fatal(err)
+	}
+	lateClaim, err := repo.ClaimOperation(ctx, uncommitted.TenantID, lateOp, 1, "late-worker", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lateStarted, err := repo.StartOperation(ctx, uncommitted.TenantID, lateOp, lateClaim.Version, "late-worker", lateClaim.FenceToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertCommitDenied(uncommitted, errFacilityFence)
+	assertState(uncommitted, "RESERVED", 1)
+	var accountingState string
+	if err := db.QueryRowContext(ctx, `SELECT accounting_state FROM public.compute_facility_capacity_accounting
+		WHERE allocation_id=$1`, uncommitted.AllocationID).Scan(&accountingState); err != nil || accountingState != "UNKNOWN" {
+		t.Fatalf("uncommitted dispatch must be UNKNOWN: %s %v", accountingState, err)
+	}
+	if changed, err := repo.observeFacilityCandidate(ctx, uncommitted, lateStarted.Version); !changed || err != nil {
+		t.Fatalf("uncommitted dispatch audit: %t %v", changed, err)
+	}
+
+	// Existing Operation Journal is the sole source for accounting state.
+	// An independent pair of domains proves projection applies to the whole
+	// reservation, without decrementing actual from available a second time.
+	statePower := seed("state-power", facility.Power, 30_000)
+	stateCooling := seed("state-cooling", facility.Cooling, 30_000)
+	held := newRequest(statePower, stateCooling)
+	if created, err := repo.reserveFacilityCandidate(ctx, held); !created || err != nil {
+		t.Fatalf("state reservation: created=%t err=%v", created, err)
+	}
+	var opID string
+	if err := db.QueryRowContext(ctx, `SELECT create_operation_id FROM public.compute_facility_capacity_reservations
+		WHERE allocation_id=$1 LIMIT 1`, held.AllocationID).Scan(&opID); err != nil {
+		t.Fatal(err)
+	}
+	observe := func(r *Repository, p facilityReserveRequest, version uint64, wantCreated bool, wantErr error) {
+		t.Helper()
+		if created, err := r.observeFacilityCandidate(ctx, p, version); created != wantCreated || !errors.Is(err, wantErr) {
+			t.Fatalf("observe version %d: created=%t err=%v, want %t %v", version, created, err, wantCreated, wantErr)
+		}
+	}
+	assertCharges := func(reserved, committed int64) {
+		t.Helper()
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		for _, d := range []facilityDemand{stateCooling, statePower} {
+			l, err := lockFacilityDomain(ctx, tx, d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := readFacilityDomainCharges(ctx, tx, d, &l.snapshot); err != nil {
+				t.Fatal(err)
+			}
+			if l.snapshot.ReservedWatts != reserved || l.snapshot.CommittedWatts != committed {
+				t.Fatalf("domain %s charges: reserved=%d committed=%d, want %d/%d", d.Domain.ID,
+					l.snapshot.ReservedWatts, l.snapshot.CommittedWatts, reserved, committed)
+			}
+		}
+	}
+	observe(repo, held, 1, true, nil)
+	observe(repo, held, 1, false, nil)
+	assertCharges(10_000, 0)
+	foreign = held
+	foreign.ProjectID += "-other"
+	observe(repo, foreign, 1, false, errFacilityFence)
+	foreign = held
+	foreign.Demands = held.Demands[:1]
+	observe(repo, foreign, 1, false, errFacilityFence)
+	// An operation writer takes Operation before Workload. The candidate
+	// must NOT wait for that row while holding Workload/Allocation locks.
+	opBlocker, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer opBlocker.Rollback()
+	if err := opBlocker.QueryRowContext(ctx, `SELECT version FROM public.compute_operations
+		WHERE compute_operation_id=$1 FOR UPDATE`, opID).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	pgErr = nil
+	if created, err := repo.observeFacilityCandidate(ctx, held, 1); created || !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+		t.Fatalf("busy Operation must fail without waiting: created=%t err=%v", created, err)
+	}
+	if err := opBlocker.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+
+	// The existing explicit commit is the only commitment authority. It
+	// precedes dispatch; observing the same Operation version can now
+	// append a different receipt phase without overwriting history.
+	if changed, err := repo.commitFacilityCandidate(ctx, held); !changed || err != nil {
+		t.Fatalf("pre-dispatch commitment: changed=%t err=%v", changed, err)
+	}
+	assertCharges(0, 10_000)
+	observe(repo, held, 1, true, nil)
+	observe(repo, held, 1, false, nil)
+	claimed, err := repo.ClaimOperation(ctx, held.TenantID, opID, 1, "facility-worker", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observe(repo, held, claimed.Version, true, nil)
+	assertCharges(0, 10_000)
+	started, err := repo.StartOperation(ctx, held.TenantID, opID, claimed.Version, "facility-worker", claimed.FenceToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observe(repo, held, started.Version, true, nil)
+	assertCharges(0, 10_000)
+	// No evidence of GPU placement is implied by an in-flight promise.
+	exec("UPDATE public.compute_facility_capacity_domains SET actual_managed_watts=8000 WHERE domain_id IN ($1,$2)", statePower.Domain.ID, stateCooling.Domain.ID)
+	extraPower, extraCooling := statePower, stateCooling
+	extraPower.Watts, extraCooling.Watts = 15_000, 15_000
+	extra := newRequest(extraPower, extraCooling)
+	if created, err := repo.reserveFacilityCandidate(ctx, extra); !created || err != nil {
+		t.Fatalf("actual should not be double charged: created=%t err=%v", created, err)
+	}
+	assertCharges(15_000, 10_000)
+
+	unknown, err := repo.MarkOperationUnknown(ctx, held.TenantID, opID, started.Version, "facility-worker", started.FenceToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Read live Operation state even before recording the audit observation.
+	// Never use the earlier COMMITTED observation as known actual allowance.
+	assertCharges(25_000, 0)
+	// Expire evidence and advance topology while the provider result is
+	// unknown. Recording the already-held promise must still be possible.
+	exec("UPDATE public.compute_facility_capacity_domains SET revision=2,valid_until=clock_timestamp()-interval '1 second' WHERE domain_id IN ($1,$2)", statePower.Domain.ID, stateCooling.Domain.ID)
+	observe(reconnected, held, unknown.Version, true, nil)
+	observe(reconnected, held, unknown.Version, false, nil)
+	observe(repo, held, started.Version, false, errFacilityFence)
+	assertCharges(25_000, 0)
+	// An exact replay cannot erase UNKNOWN or release the held budget.
+	if changed, err := reconnected.commitFacilityCandidate(ctx, held); changed || err != nil {
+		t.Fatalf("historical commit replay while unknown: %t %v", changed, err)
+	}
+	assertCharges(25_000, 0)
+	exec("UPDATE public.compute_facility_capacity_domains SET revision=3,valid_until=clock_timestamp()+interval '1 minute' WHERE domain_id IN ($1,$2)", statePower.Domain.ID, stateCooling.Domain.ID)
+	probe := statePower
+	probe.Revision, probe.Watts = 3, 1_000
+	// Actual is now unproven against a known committed promise: fail closed.
+	assertDenied(newRequest(probe), errFacilityCapacity)
+	exec("UPDATE public.compute_facility_capacity_domains SET actual_managed_watts=0 WHERE domain_id IN ($1,$2)", statePower.Domain.ID, stateCooling.Domain.ID)
+	probe.Watts = 6_000
+	assertDenied(newRequest(probe), errFacilityCapacity)
+	assertCharges(25_000, 0)
+
+	reconciling, err := reconnected.BeginOperationReconciliation(ctx, held.TenantID, opID, unknown.Version, "", 0, "facility-reconciler", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observe(reconnected, held, reconciling.Version, true, nil)
+	assertCharges(25_000, 0)
+	obs := trustedObservation(reconciling, operation.ResourcePresent)
+	if err := db.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&obs.ObservedAt); err != nil {
+		t.Fatal(err)
+	}
+	succeeded, err := reconnected.ReconcileOperation(ctx, held.TenantID, opID, reconciling.Version,
+		"facility-reconciler", reconciling.FenceToken, inspectionEvidence(reconciling, obs))
+	if err != nil || succeeded.Status != operation.Succeeded {
+		t.Fatalf("existing journal reconciliation: %+v %v", succeeded, err)
+	}
+	observe(reconnected, held, succeeded.Version, true, nil)
+	observe(repo, held, reconciling.Version, false, errFacilityFence)
+	observe(repo, held, succeeded.Version, false, nil)
+	assertCharges(15_000, 10_000)
+	assertCount(held.AllocationID, 2)
+	var observedVersions int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM public.compute_facility_capacity_observations
+		WHERE allocation_id=$1 AND create_operation_id=$2`, held.AllocationID, opID).Scan(&observedVersions); err != nil || observedVersions != 7 {
+		t.Fatalf("durable append-only projection: versions=%d err=%v", observedVersions, err)
+	}
+	// Neither the dispatch nor the successful Provider observation binds
+	// an Allocation or certifies physical capacity readiness.
+	if err := db.QueryRowContext(ctx, `SELECT phase,version FROM public.compute_allocations WHERE allocation_id=$1`,
+		held.AllocationID).Scan(&phase, &version); err != nil || phase != "PENDING" || version != 1 {
+		t.Fatalf("candidate unexpectedly changed Allocation: phase=%s version=%d err=%v", phase, version, err)
+	}
+	t.Log("facility_ledger_projection=PASS durable_create=bound pre_dispatch_commit=true live_unknown_retained=true stale_denied=true busy_operation=nowait reconnect=verified production=false")
+
 	// Existing restricted runtime logins must receive no raw facility grants.
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -375,6 +579,29 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 	pgErr = nil
 	if _, err := tx.ExecContext(ctx, "SELECT count(*) FROM public.compute_facility_capacity_reservations"); !errors.As(err, &pgErr) || pgErr.Code != "42501" {
 		t.Fatalf("restricted role unexpectedly allowed raw facility access: %v", err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{
+		"SELECT count(*) FROM public.compute_facility_capacity_accounting",
+		"SELECT count(*) FROM public.compute_facility_capacity_observations",
+	} {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err := tx.ExecContext(ctx, "SET LOCAL ROLE ccp_kueue_job_binding"); err != nil {
+			t.Fatal(err)
+		}
+		pgErr = nil
+		if _, err := tx.ExecContext(ctx, query); !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+			t.Fatalf("restricted role unexpectedly allowed facility projection access: %v", err)
+		}
+		if err := tx.Rollback(); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Log("facility_ledger_candidate=PASS postgres=real global_lock=observed atomic_rollback=verified replay=verified expired_retained=true restricted_read=denied production=false")
 }

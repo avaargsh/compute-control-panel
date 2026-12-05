@@ -26,6 +26,7 @@ CREATE TABLE public.compute_facility_capacity_reservations (
     tenant_id TEXT NOT NULL,
     provider_id TEXT NOT NULL,
     desired_generation BIGINT NOT NULL CHECK (desired_generation > 0),
+    create_operation_id TEXT NOT NULL,
     domain_id TEXT NOT NULL,
     kind TEXT NOT NULL,
     domain_revision BIGINT NOT NULL CHECK (domain_revision > 0),
@@ -38,6 +39,8 @@ CREATE TABLE public.compute_facility_capacity_reservations (
     PRIMARY KEY (allocation_id, domain_id, kind),
     FOREIGN KEY (allocation_id, workload_id, tenant_id, provider_id, desired_generation)
         REFERENCES public.compute_allocations (allocation_id, workload_id, tenant_id, provider_id, desired_generation),
+    FOREIGN KEY (create_operation_id, workload_id, tenant_id, provider_id, desired_generation)
+        REFERENCES public.compute_operations (compute_operation_id, workload_id, tenant_id, provider_id, desired_generation),
     FOREIGN KEY (domain_id, kind)
         REFERENCES public.compute_facility_capacity_domains (domain_id, kind),
     CHECK (reserved_at < evidence_valid_until),
@@ -48,5 +51,44 @@ CREATE TABLE public.compute_facility_capacity_reservations (
 CREATE INDEX compute_facility_reservations_by_domain
     ON public.compute_facility_capacity_reservations(domain_id, kind);
 
+-- Accounting is derived from the existing commitment AND live CREATE state.
+-- UNKNOWN stays held like RESERVED, including FAILED and SUPERSEDED; a
+-- dispatch without a prior commitment cannot create a commitment by itself.
+CREATE VIEW public.compute_facility_capacity_accounting AS
+SELECT r.allocation_id, r.domain_id, r.kind, r.watts,
+    CASE
+        WHEN c.status IN ('UNKNOWN','RECONCILING','FAILED','MANUAL_REVIEW','SUPERSEDED')
+          OR (c.status IN ('PENDING','LEASED') AND c.fence_token > 1)
+          OR (r.state='RESERVED' AND c.status IN ('IN_FLIGHT','SUCCEEDED')) THEN 'UNKNOWN'
+        ELSE r.state
+    END AS accounting_state
+FROM public.compute_facility_capacity_reservations r
+JOIN public.compute_operations c ON c.compute_operation_id=r.create_operation_id;
+
+-- Audit projections are not an admission or release authority. One version
+-- can have both a RESERVED and a COMMITTED observation before dispatch.
+CREATE TABLE public.compute_facility_capacity_observations (
+    allocation_id TEXT NOT NULL,
+    workload_id TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    provider_id TEXT NOT NULL,
+    desired_generation BIGINT NOT NULL CHECK (desired_generation > 0),
+    create_operation_id TEXT NOT NULL,
+    operation_version BIGINT NOT NULL CHECK (operation_version > 0),
+    fence_token BIGINT NOT NULL CHECK (fence_token >= 0),
+    operation_status TEXT NOT NULL CHECK (operation_status IN ('PENDING','LEASED','IN_FLIGHT','UNKNOWN','RECONCILING','SUCCEEDED','FAILED','MANUAL_REVIEW','SUPERSEDED')),
+    reservation_state TEXT NOT NULL CHECK (reservation_state IN ('RESERVED','COMMITTED')),
+    accounting_state TEXT NOT NULL CHECK (accounting_state IN ('RESERVED','COMMITTED','UNKNOWN')),
+    observed_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (allocation_id, operation_version, reservation_state),
+    FOREIGN KEY (allocation_id, workload_id, tenant_id, provider_id, desired_generation)
+        REFERENCES public.compute_allocations (allocation_id, workload_id, tenant_id, provider_id, desired_generation),
+    FOREIGN KEY (create_operation_id, workload_id, tenant_id, provider_id, desired_generation)
+        REFERENCES public.compute_operations (compute_operation_id, workload_id, tenant_id, provider_id, desired_generation),
+    CHECK (accounting_state='UNKNOWN' OR accounting_state=reservation_state)
+);
+
 REVOKE ALL ON public.compute_facility_capacity_domains,
-    public.compute_facility_capacity_reservations FROM PUBLIC;
+    public.compute_facility_capacity_reservations,
+    public.compute_facility_capacity_accounting,
+    public.compute_facility_capacity_observations FROM PUBLIC;

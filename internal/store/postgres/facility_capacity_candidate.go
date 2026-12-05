@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/avaargsh/compute-control-panel/internal/capacity/facility"
+	"github.com/avaargsh/compute-control-panel/internal/operation"
 )
 
 var (
@@ -87,11 +88,109 @@ func lockFacilityDomain(ctx context.Context, tx *sql.Tx, d facilityDemand) (faci
 	return l, nil
 }
 
+type facilityAllocationScope struct {
+	generation int64
+	state      string
+	phase      string
+	latest     sql.NullString
+}
+
+func lockFacilityAllocation(ctx context.Context, tx *sql.Tx, p facilityReserveRequest) (facilityAllocationScope, error) {
+	var generation int64
+	var state, phase string
+	var latest sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT desired_generation,desired_state,latest_allocation_id
+		FROM public.compute_workloads WHERE tenant_id=$1 AND project_id=$2 AND workload_id=$3
+		AND owner_service=$4 AND owner_resource_type=$5 AND owner_resource_id=$6 FOR UPDATE`,
+		p.TenantID, p.ProjectID, p.WorkloadID, p.Service, p.ResourceType, p.ResourceID).Scan(&generation, &state, &latest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return facilityAllocationScope{}, errFacilityFence
+	}
+	if err != nil {
+		return facilityAllocationScope{}, err
+	}
+	err = tx.QueryRowContext(ctx, `SELECT phase FROM public.compute_allocations WHERE allocation_id=$1
+		AND workload_id=$2 AND tenant_id=$3 AND provider_id=$4 AND pool_id=$5 AND desired_generation=$6 FOR UPDATE`,
+		p.AllocationID, p.WorkloadID, p.TenantID, p.ProviderID, p.PoolID, p.Generation).Scan(&phase)
+	if errors.Is(err, sql.ErrNoRows) {
+		return facilityAllocationScope{}, errFacilityFence
+	}
+	if err != nil {
+		return facilityAllocationScope{}, err
+	}
+	return facilityAllocationScope{generation: generation, state: state, phase: phase, latest: latest}, nil
+}
+
+func (s facilityAllocationScope) current(p facilityReserveRequest) bool {
+	return s.generation == p.Generation && s.state == "ACTIVE" && s.latest.Valid && s.latest.String == p.AllocationID
+}
+
+// Only the durable initial acceptance can identify the CREATE that owns
+// this reservation. A low-level CreateOperation is not acceptance authority.
+// NOWAIT avoids a lock cycle with operation writers that lock Operation
+// before Workload; a busy row rolls back this candidate transaction.
+func lockFacilityAcceptedCreate(ctx context.Context, tx *sql.Tx, p facilityReserveRequest) (operation.Operation, error) {
+	o, err := scanOperation(tx.QueryRowContext(ctx, "SELECT "+operationColumns+" FROM public.compute_operations WHERE "+
+		"tenant_id=$1 AND workload_id=$2 AND allocation_id=$3 AND provider_id=$4 AND desired_generation=$5 "+
+		"AND operation_kind='CREATE' AND compute_operation_id=(SELECT payload->>'operation_id' "+
+		"FROM public.compute_outbox_events WHERE producer=$6 AND tenant_id=$1 AND aggregate_type='compute_workload' "+
+		"AND aggregate_id=$2 AND aggregate_version=1 AND event_type=$7 AND payload->>'allocation_id'=$3 "+
+		"AND payload->>'workload_id'=$2 AND payload->>'desired_generation'=($5::bigint)::text) FOR UPDATE NOWAIT",
+		p.TenantID, p.WorkloadID, p.AllocationID, p.ProviderID, p.Generation, producerName, workloadAcceptedV1))
+	if errors.Is(err, sql.ErrNoRows) {
+		return operation.Operation{}, errFacilityFence
+	}
+	return o, err
+}
+
+type facilityReceipt struct {
+	digest     string
+	validUntil time.Time
+}
+
+func readFacilityReceipts(ctx context.Context, tx *sql.Tx, p facilityReserveRequest) ([]facilityDemand, map[facility.Domain]facilityReceipt, string, string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT domain_id,kind,domain_revision,watts,state,evidence_digest,evidence_valid_until,create_operation_id
+		FROM public.compute_facility_capacity_reservations WHERE allocation_id=$1 AND tenant_id=$2`, p.AllocationID, p.TenantID)
+	if err != nil {
+		return nil, nil, "", "", err
+	}
+	var existing []facilityDemand
+	receipts := make(map[facility.Domain]facilityReceipt)
+	var existingState, boundCreate string
+	for rows.Next() {
+		var d facilityDemand
+		var state, createID string
+		var proof facilityReceipt
+		if err := rows.Scan(&d.Domain.ID, &d.Domain.Kind, &d.Revision, &d.Watts, &state, &proof.digest, &proof.validUntil, &createID); err != nil {
+			rows.Close()
+			return nil, nil, "", "", err
+		}
+		if (state != "RESERVED" && state != "COMMITTED") || (existingState != "" && (state != existingState || createID != boundCreate)) {
+			rows.Close()
+			return nil, nil, "", "", errFacilityFence
+		}
+		existingState, boundCreate = state, createID
+		receipts[d.Domain] = proof
+		existing = append(existing, d)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, nil, "", "", err
+	}
+	if len(existing) == 0 {
+		return nil, receipts, "", "", nil
+	}
+	p.Demands = existing
+	sorted, err := canonicalFacilityDemands(p)
+	return sorted, receipts, existingState, boundCreate, err
+}
+
 // reserveFacilityCandidate is deliberately unmounted and uses only a dedicated
 // administrative candidate database in CI. It records RESERVED accounting
 // entries; it does not admit, start, update or release any Workload/Allocation.
-// Every writer must use the same Workload -> Allocation -> sorted domain lock
-// order. Domain sums are read in new READ COMMITTED statements after locking,
+// Lock order: Workload -> Allocation -> accepted CREATE (NOWAIT) ->
+// sorted domains. Domain sums are read in new READ COMMITTED statements after locking,
 // so different tenants cannot each reserve the same physical headroom.
 func (r *Repository) reserveFacilityCandidate(ctx context.Context, p facilityReserveRequest) (bool, error) {
 	return r.reserveOrCommitFacilityCandidate(ctx, p, false)
@@ -114,69 +213,19 @@ func (r *Repository) reserveOrCommitFacilityCandidate(ctx context.Context, p fac
 		return false, err
 	}
 	defer tx.Rollback()
-	var generation int64
-	var state, phase string
-	var latest sql.NullString
-	err = tx.QueryRowContext(ctx, `SELECT desired_generation,desired_state,latest_allocation_id
-		FROM public.compute_workloads WHERE tenant_id=$1 AND project_id=$2 AND workload_id=$3
-		AND owner_service=$4 AND owner_resource_type=$5 AND owner_resource_id=$6 FOR UPDATE`,
-		p.TenantID, p.ProjectID, p.WorkloadID, p.Service, p.ResourceType, p.ResourceID).Scan(&generation, &state, &latest)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, errFacilityFence
-	}
-	if err != nil {
-		return false, err
-	}
-	err = tx.QueryRowContext(ctx, `SELECT phase FROM public.compute_allocations WHERE allocation_id=$1
-		AND workload_id=$2 AND tenant_id=$3 AND provider_id=$4 AND pool_id=$5 AND desired_generation=$6 FOR UPDATE`,
-		p.AllocationID, p.WorkloadID, p.TenantID, p.ProviderID, p.PoolID, p.Generation).Scan(&phase)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, errFacilityFence
-	}
+	scope, err := lockFacilityAllocation(ctx, tx, p)
 	if err != nil {
 		return false, err
 	}
 
 	// Historical exact replay is non-actuating even if evidence has expired
 	// or the Allocation has subsequently entered a different phase.
-	rows, err := tx.QueryContext(ctx, `SELECT domain_id,kind,domain_revision,watts,state,evidence_digest,evidence_valid_until
-		FROM public.compute_facility_capacity_reservations WHERE allocation_id=$1 AND tenant_id=$2`, p.AllocationID, p.TenantID)
-	if err != nil {
-		return false, err
-	}
-	var existing []facilityDemand
-	type receipt struct {
-		digest     string
-		validUntil time.Time
-	}
-	receipts := make(map[facility.Domain]receipt)
-	var existingState string
-	for rows.Next() {
-		var d facilityDemand
-		var state string
-		var proof receipt
-		if err := rows.Scan(&d.Domain.ID, &d.Domain.Kind, &d.Revision, &d.Watts, &state, &proof.digest, &proof.validUntil); err != nil {
-			rows.Close()
-			return false, err
-		}
-		if (state != "RESERVED" && state != "COMMITTED") || (existingState != "" && state != existingState) {
-			rows.Close()
-			return false, errFacilityFence
-		}
-		existingState = state
-		receipts[d.Domain] = proof
-		existing = append(existing, d)
-	}
-	err = rows.Err()
-	rows.Close()
+	existing, receipts, existingState, boundCreate, err := readFacilityReceipts(ctx, tx, p)
 	if err != nil {
 		return false, err
 	}
 	if len(existing) != 0 {
-		replay := p
-		replay.Demands = existing
-		sorted, err := canonicalFacilityDemands(replay)
-		if err != nil || !slices.Equal(sorted, demands) {
+		if !slices.Equal(existing, demands) {
 			return false, ErrIdempotencyConflict
 		}
 		if !commit || existingState == "COMMITTED" {
@@ -185,7 +234,17 @@ func (r *Repository) reserveOrCommitFacilityCandidate(ctx context.Context, p fac
 	} else if commit {
 		return false, errFacilityFence
 	}
-	if generation != p.Generation || state != "ACTIVE" || !latest.Valid || latest.String != p.AllocationID || phase != "PENDING" {
+	if !scope.current(p) || scope.phase != "PENDING" {
+		return false, errFacilityFence
+	}
+
+	// New reservations and commitments must precede dispatch. Exact historical
+	// replays above remain non-actuating even after the Operation advances.
+	create, err := lockFacilityAcceptedCreate(ctx, tx, p)
+	if err != nil {
+		return false, err
+	}
+	if create.Status != operation.Pending || create.Version != 1 || (commit && boundCreate != create.ID) {
 		return false, errFacilityFence
 	}
 
@@ -211,10 +270,7 @@ func (r *Repository) reserveOrCommitFacilityCandidate(ctx context.Context, p fac
 	}
 	for i, d := range demands {
 		l := &locked[i]
-		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(sum(watts) FILTER (WHERE state='RESERVED'),0)::bigint,
-			COALESCE(sum(watts) FILTER (WHERE state='COMMITTED'),0)::bigint
-			FROM public.compute_facility_capacity_reservations WHERE domain_id=$1 AND kind=$2`,
-			d.Domain.ID, d.Domain.Kind).Scan(&l.snapshot.ReservedWatts, &l.snapshot.CommittedWatts); err != nil {
+		if err := readFacilityDomainCharges(ctx, tx, d, &l.snapshot); err != nil {
 			return false, err
 		}
 		budget, err := facility.EvaluateBudget(l.snapshot)
@@ -257,9 +313,9 @@ func (r *Repository) reserveOrCommitFacilityCandidate(ctx context.Context, p fac
 	for i, d := range demands {
 		l := locked[i]
 		if _, err := tx.ExecContext(ctx, `INSERT INTO public.compute_facility_capacity_reservations
-			(allocation_id,workload_id,tenant_id,provider_id,desired_generation,domain_id,kind,domain_revision,watts,evidence_digest,evidence_valid_until,reserved_at)
-			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,clock_timestamp())`,
-			p.AllocationID, p.WorkloadID, p.TenantID, p.ProviderID, p.Generation, d.Domain.ID, d.Domain.Kind,
+			(allocation_id,workload_id,tenant_id,provider_id,desired_generation,create_operation_id,domain_id,kind,domain_revision,watts,evidence_digest,evidence_valid_until,reserved_at)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,clock_timestamp())`,
+			p.AllocationID, p.WorkloadID, p.TenantID, p.ProviderID, p.Generation, create.ID, d.Domain.ID, d.Domain.Kind,
 			d.Revision, d.Watts, l.digest, l.validUntil); err != nil {
 			return false, err
 		}
@@ -268,4 +324,70 @@ func (r *Repository) reserveOrCommitFacilityCandidate(ctx context.Context, p fac
 		return false, err
 	}
 	return true, nil
+}
+
+// readFacilityDomainCharges reads live Operation state, so a lost ACK is
+// conservative even before its audit observation is persisted. UNKNOWN is
+// still charged exactly once, but cannot justify actual managed load.
+func readFacilityDomainCharges(ctx context.Context, tx *sql.Tx, d facilityDemand, snapshot *facility.BudgetSnapshot) error {
+	return tx.QueryRowContext(ctx, `SELECT
+		COALESCE(sum(watts) FILTER (WHERE accounting_state<>'COMMITTED'),0)::bigint,
+		COALESCE(sum(watts) FILTER (WHERE accounting_state='COMMITTED'),0)::bigint
+		FROM public.compute_facility_capacity_accounting WHERE domain_id=$1 AND kind=$2`,
+		d.Domain.ID, d.Domain.Kind).Scan(&snapshot.ReservedWatts, &snapshot.CommittedWatts)
+}
+
+// observeFacilityCandidate records an audit projection of the exact accepted
+// CREATE and the existing budget receipt. It changes neither authority. A
+// version mismatch rejects delayed events; UNKNOWN/terminal failure never
+// removes an underlying reservation, regardless of physical evidence expiry.
+func (r *Repository) observeFacilityCandidate(ctx context.Context, p facilityReserveRequest, expectedVersion uint64) (bool, error) {
+	demands, err := canonicalFacilityDemands(p)
+	if err != nil || expectedVersion == 0 {
+		return false, errFacilityFence
+	}
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	if _, err := lockFacilityAllocation(ctx, tx, p); err != nil {
+		return false, err
+	}
+	existing, _, receiptState, boundCreate, err := readFacilityReceipts(ctx, tx, p)
+	if err != nil {
+		return false, err
+	}
+	if !slices.Equal(existing, demands) {
+		return false, errFacilityFence
+	}
+	o, err := lockFacilityAcceptedCreate(ctx, tx, p)
+	if err != nil {
+		return false, err
+	}
+	if o.Version != expectedVersion || o.ID != boundCreate {
+		return false, errFacilityFence
+	}
+	// All rows have the same immutable binding and base reservation phase.
+	var state string
+	if err := tx.QueryRowContext(ctx, `SELECT DISTINCT accounting_state
+		FROM public.compute_facility_capacity_accounting WHERE allocation_id=$1`,
+		p.AllocationID).Scan(&state); err != nil {
+		return false, err
+	}
+	result, err := tx.ExecContext(ctx, `INSERT INTO public.compute_facility_capacity_observations
+		(allocation_id,workload_id,tenant_id,provider_id,desired_generation,create_operation_id,operation_version,fence_token,operation_status,reservation_state,accounting_state)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING`,
+		p.AllocationID, p.WorkloadID, p.TenantID, p.ProviderID, p.Generation, o.ID, int64(o.Version), int64(o.FenceToken), o.Status, receiptState, state)
+	if err != nil {
+		return false, err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return affected == 1, nil
 }
