@@ -856,3 +856,35 @@ dispatch permission, budget rollover/refund, scheduler modification or OT
 control is introduced. A joint hold is still a disconnected shadow candidate,
 not a safe-to-run assertion. Current signer revocation and physical wiring,
 equipment limits and cooling performance need independent validation.
+
+### Joint hold recovery projection (read-only)
+
+`InspectFacilityShadowHold` reads the exact tenant/project/workload/allocation,
+provider/pool and facility scope in one PostgreSQL statement snapshot. It joins
+the existing thermal hold, immutable joint evidence, both frozen pins, and
+authoritative Allocation/CREATE generation. It returns no partial projection
+for missing or inconsistent evidence, including a thermal-only hold.
+
+The historical check verifies canonical domain-separated bytes/digests, the
+original reservation binding and cross-dimension demand linkage, exact host
+set and matching rack declarations, positive facility/rack/feed contributions,
+all normalized scope totals and signed electrical limit membership. Historical
+recording and expiry must remain bounded by stored pins and signed windows.
+Normalized output charges are explicitly held watts, not remaining capacity.
+The current workload generation/version, allocation version, CREATE status and
+version, desired state, latest allocation and expiry are diagnostic only.
+Lifecycle advancement or expiry never releases either hold. The inspection
+does not prove a pristine CREATE fence, refresh signatures or mutate rows.
+
+The full historical topology manifest, historical signer keys and cooling
+budget payload are not persisted by this candidate. The stored topology
+digest and cooling budget digest are checked against their exact pins; this
+cannot reconstruct physical routing, detect every coherent privileged rewrite
+of the route declarations, or reverify signature authenticity/current trust.
+The caller still independently authorizes all scope access. No cross-tenant
+facility balance endpoint, release, rollover, scheduling or OT control exists.
+
+The mandatory disposable PostgreSQL test includes cross-scope denials,
+expired and advanced-lifecycle readback, rollback-only owner fault injection
+against stored power/cooling rows and lineage, and checks that reservations
+and both charge sets remain unchanged. No unproven partial result is exposed.

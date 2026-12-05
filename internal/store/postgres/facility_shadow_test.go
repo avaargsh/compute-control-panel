@@ -43,6 +43,7 @@ func TestFacilityShadowReservationPostgres(t *testing.T) {
 			checkFacilityShadowReservation(t, db, r, mode)
 		})
 	}
+	t.Log("facility_shadow_recovery=PASS postgres=real scopes=exact lineage=exact malformed_history=denied expired_holds=retained lifecycle_change=retained readonly=true physical_use=false")
 	t.Log("facility_shadow=PASS postgres=real signatures=real power_bottleneck=1 cooling_bottleneck=1 atomic_rollback=true lock_expiry=denied expired_holds=retained replay=immutable thermal_bypass=denied production_gate=false")
 }
 
@@ -201,6 +202,9 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 		t.Fatal("concurrent demands must independently fit")
 	}
 	deny(v0, ErrThermalShadowUnproven)
+	if got, err := r.InspectFacilityShadowHold(ctx, v0.Allocation().Scope, facility); !errors.Is(err, ErrFacilityShadowInspectUnproven) || !reflect.DeepEqual(got, FacilityShadowHoldStatus{}) {
+		t.Fatalf("missing joint hold %+v %v", got, err)
+	}
 	d := v0.Digests()
 	if mode == "thermal-only" {
 		if _, err := db.ExecContext(ctx, `INSERT INTO ccp_thermal_shadow_candidate.facility_budgets
@@ -209,6 +213,15 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 		}
 		deny(v0, ErrThermalShadowUnproven)
 		counts(0, 0, 0)
+		if created, err := r.ReserveThermalShadowCandidate(ctx, v0.CoolingEvidence()); !created || err != nil {
+			t.Fatalf("legacy thermal-only hold %t %v", created, err)
+		}
+		if legacy, err := r.InspectThermalShadowHold(ctx, v0.Allocation().Scope, facility); err != nil || !legacy.Held {
+			t.Fatalf("legacy hold read %+v %v", legacy, err)
+		}
+		if got, err := r.InspectFacilityShadowHold(ctx, v0.Allocation().Scope, facility); !errors.Is(err, ErrFacilityShadowInspectUnproven) || !reflect.DeepEqual(got, FacilityShadowHoldStatus{}) {
+			t.Fatalf("thermal-only hold returned as joint %+v %v", got, err)
+		}
 		return
 	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO ccp_thermal_shadow_candidate.facility_budgets
@@ -396,6 +409,9 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 	}
 	counts(1, 8000, 7000)
 	win := []observation.VerifiedFacilityAssessment{v0, v1}[winner]
+	assertFacilityShadowRead(t, ctx, r, facility, win, false, false, operation.Pending)
+	checkFacilityShadowInspectFaults(t, ctx, db, r, facility, win)
+	counts(1, 8000, 7000)
 	before, err := r.InspectThermalShadowHold(ctx, plans[winner].binding.Scope, facility)
 	if err != nil || !before.Held || before.EvidenceExpired || !reflect.DeepEqual(before.HostCharges, win.Assessment().Cooling.HostCharges) {
 		t.Fatalf("existing thermal projection %+v %v", before, err)
@@ -438,6 +454,15 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 		t.Fatal(err)
 	}
 	deny(fill, ErrThermalShadowUnproven)
+	assertFacilityShadowRead(t, ctx, r, facility, fill, true, false, operation.Pending)
+	// A valid existing CREATE lease advances lifecycle, but does not
+	// release either reservation. Read-back remains historical only.
+	bodyWinner := plans[winner].binding
+	leased, err := r.ClaimOperation(ctx, bodyWinner.Scope.TenantID, bodyWinner.CreateOperationID, bodyWinner.CreateVersion, "joint-inspect-worker", time.Minute)
+	if err != nil || leased.Status != operation.Leased {
+		t.Fatalf("advance held CREATE %+v %v", leased, err)
+	}
+	assertFacilityShadowRead(t, ctx, r, facility, win, false, true, operation.Leased)
 	deny(sign(2, 1, 1, longExpiry, powerBudget), ErrThermalShadowExceeded)
 	counts(2, 12000, 10500)
 
