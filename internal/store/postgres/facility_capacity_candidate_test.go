@@ -6,6 +6,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"slices"
@@ -739,6 +742,76 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 		WHERE domain_id=$1 AND accounting_state='COMMITTED'`, mp.Domain.ID).Scan(&charged); err != nil || charged != 20_000 {
 		t.Fatalf("refresh must not deduct again: %d %v", charged, err)
 	}
+	// Exercise the read-only HTTP contract through the same signed ingest and
+	// global budget transaction. All readings are synthetic, not meter/CDU
+	// evidence; PostgreSQL and its locks/constraints are real.
+	pp := seed("prometheus-power", facility.Power, 30_000)
+	pc := seed("prometheus-cooling", facility.Cooling, 30_000)
+	ppkey, pckey := provisionTelemetry(pp), provisionTelemetry(pc)
+	assertDenied(newRequest(pp, pc), errFacilityFence)
+	readProm := func(d facilityDemand) facility.TelemetrySample {
+		t.Helper()
+		input := makeSample(d, 2, 30_000)
+		observed := input.ObservedAt.Add(-time.Second).Truncate(time.Millisecond)
+		seconds := func(at time.Time) string {
+			return fmt.Sprintf("%d.%06d", at.Unix(), at.Nanosecond()/1000)
+		}
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			eval, err := time.Parse(time.RFC3339Nano, req.URL.Query().Get("time"))
+			if err != nil || req.Method != http.MethodGet || req.URL.Path != "/api/v1/query" {
+				t.Errorf("prometheus request: %v", err)
+				http.Error(w, "invalid fixture request", http.StatusBadRequest)
+				return
+			}
+			metrics := []string{"ccp_facility_operational_watts", "ccp_facility_unmanaged_watts", "ccp_facility_actual_managed_watts", "ccp_facility_observed_timestamp_seconds", "ccp_facility_snapshot_revision"}
+			values := []string{"30000", "15000", "0", seconds(observed), "2"}
+			var result []map[string]any
+			for i, metric := range metrics {
+				for _, timestamp := range []bool{false, true} {
+					labels := map[string]string{"source_id": input.SourceID, "domain_id": d.Domain.ID, "kind": string(d.Domain.Kind), "job": "synthetic", "instance": "fixture:9090"}
+					field, value := metric, values[i]
+					if timestamp {
+						field, value = metric+":timestamp", seconds(observed.Add(100*time.Millisecond))
+					} else {
+						labels["__name__"] = metric
+					}
+					labels["ccp_adapter_field"] = field
+					result = append(result, map[string]any{"metric": labels, "value": []any{json.Number(seconds(eval)), value}})
+				}
+			}
+			if err := json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "vector", "result": result}}); err != nil {
+				t.Error(err)
+			}
+		}))
+		defer server.Close()
+		reader, err := facility.NewPrometheusReader(server.URL, input.SourceID, d.Domain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := reader.Read(ctx)
+		if err != nil || s.Quality != facility.TelemetryGood || !s.ObservedAt.Equal(observed) {
+			t.Fatalf("normalize Prometheus observation: %+v %v", s, err)
+		}
+		return s
+	}
+	promPower, promCooling := readProm(pp), readProm(pc)
+	applyTelemetry(promPower, pckey, false, errFacilityFence)
+	applyTelemetry(promPower, ppkey, true, nil)
+	applyTelemetry(promCooling, pckey, true, nil)
+	applyTelemetry(promPower, ppkey, false, nil)
+	pp.Revision, pc.Revision = 2, 2
+	promHold := newRequest(pp, pc)
+	if changed, err := reconnected.reserveFacilityCandidate(ctx, promHold); !changed || err != nil {
+		t.Fatalf("adapter-backed reserve: %t %v", changed, err)
+	}
+	if changed, err := repo.commitFacilityCandidate(ctx, promHold); !changed || err != nil {
+		t.Fatalf("adapter-backed commit: %t %v", changed, err)
+	}
+	assertState(promHold, "COMMITTED", 2)
+	overbook := newRequest(pp, pc)
+	assertDenied(overbook, errFacilityCapacity)
+	assertCount(overbook.AllocationID, 0)
+	t.Log("facility_prometheus_candidate=PASS postgres=real http=synthetic signed_ingest=verified cross_key=denied replay=non_actuating overbudget=denied production=false")
 	t.Log("facility_telemetry_candidate=PASS postgres=real signed_scope=verified monotonic=verified projection_atomic=verified outage_denied=true held_retained=true production=false")
 	t.Log("facility_topology_candidate=PASS postgres=real scoped_hosts=verified full_union=verified receipt_pinned=true revoked_held=true production=false")
 	t.Log("facility_qualification_candidate=PASS postgres=real non_real_denied=true receipt_pinned=true concurrent_revocation=denied held_retained=true production=false")

@@ -59,7 +59,7 @@ func sameWatts(a, b *int64) bool {
 
 // applyFacilityTelemetryCandidate is an unmounted ingest rehearsal. Source
 // enrollment and key trust are administrative inputs; there is no runtime
-// source enrollment, network adapter or production writer. Lock the global
+// source enrollment, mounted adapter or production writer. Lock the global
 // domain to serialize samples with reserve, commit, admission and release.
 func (r *Repository) applyFacilityTelemetryCandidate(ctx context.Context, s facility.TelemetrySample, signature []byte) (bool, error) {
 	payload, err := facility.CanonicalTelemetry(s)
