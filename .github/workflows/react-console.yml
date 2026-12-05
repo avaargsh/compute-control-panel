@@ -15,6 +15,8 @@ on:
       - 'Makefile'
       - '.gitignore'
       - 'scripts/package-react-preview.sh'
+      - 'scripts/package-react-container.sh'
+      - 'Dockerfile.react-preview'
       - 'scripts/collect-react-preview.py'
       - 'scripts/verify-react-preview.py'
       - 'scripts/test-react-preview.py'
@@ -36,7 +38,7 @@ permissions:
 jobs:
   web:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: web
@@ -135,6 +137,60 @@ jobs:
           grep -F 'react_embedded_live=PASS auth=actual inventory=https-fixture logout=401 physical_gpu=false' "$log"
           grep -F 'react_embedded_binaries=PASS assets_at_runtime=false node_at_runtime=false legacy_defaults=verified preflight=verified physical_gpu=false' "$log"
           rm -f "$log"
+      - name: Package and load the unsigned container from the verified native archive
+        working-directory: .
+        run: |
+          set -euo pipefail
+          archive="dist/ccp-react-preview-$GITHUB_SHA-linux-amd64.tar.gz"
+          digest="$(sha256sum "$archive" | cut -d ' ' -f1)"
+          mkdir dist/react-container
+          bash scripts/package-react-container.sh "$archive" "$GITHUB_SHA" "$digest" dist/react-container
+          image="ccp-react-preview:$GITHUB_SHA"
+          image_id="$(docker image inspect --format '{{.Id}}' "$image")"
+          container_archive="ccp-react-container-$GITHUB_SHA-linux-amd64.tar.gz"
+          (cd dist/react-container && sha256sum -c "$container_archive.sha256")
+          docker image rm "$image"
+          docker image load --input "dist/react-container/$container_archive"
+          test "$(docker image inspect --format '{{.Id}}' "$image")" = "$image_id"
+          docker image inspect "$image" | python3 -c '
+          import json, sys
+          image, = json.load(sys.stdin)
+          config = image["Config"]
+          assert image["Os"] == "linux" and image["Architecture"] == "amd64"
+          assert config["User"] == "65532:65532"
+          assert config["Entrypoint"] == ["/opt/ccp-react-preview/bin/ccp-console"]
+          assert config["Cmd"] == ["-check-config"]
+          assert "PATH=" in config["Env"]
+          assert config["Labels"]["org.opencontainers.image.revision"] == sys.argv[1]
+          assert config["Labels"]["io.ccp.react.preview.archive.sha256"] == sys.argv[2]
+          ' "$GITHUB_SHA" "$digest"
+          cid="$(docker create --pull never "$image")"
+          trap 'docker rm "$cid" >/dev/null' EXIT
+          copied="$(mktemp -d)"
+          docker cp "$cid:/opt/ccp-react-preview/." "$copied"
+          diff -r "$CCP_REACT_INSTALLED" "$copied"
+          (cd "$copied" && sha256sum -c SHA256SUMS)
+          for binary in ccp-demo ccp-console; do
+            docker run --pull never --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+              --entrypoint "/opt/ccp-react-preview/bin/$binary" "$image" -version | grep -F "(commit $GITHUB_SHA,"
+          done
+          status=0
+          docker run --pull never --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges "$image" || status=$?
+          test "$status" = 1
+          printf 'react_container_payload=PASS source_sha=%s image_id=%s archive_reload=verified payload=exact default=fail-closed production=false\n' "$GITHUB_SHA" "$image_id"
+      - name: Exercise loaded React container in a real Chromium browser
+        working-directory: .
+        run: |
+          set -euo pipefail
+          chrome="$(command -v google-chrome || command -v chromium)"
+          mv web/dist "$RUNNER_TEMP/ccp-built-react"
+          trap 'mv "$RUNNER_TEMP/ccp-built-react" web/dist' EXIT
+          log="$(mktemp)"
+          timeout 180s node web/tests/embedded-smoke.mjs "$chrome" "$CCP_REACT_INSTALLED/bin/ccp-demo" "$CCP_REACT_INSTALLED/bin/ccp-console" "$RUNNER_TEMP/ccp-plain-demo" "$RUNNER_TEMP/ccp-plain-live" "ccp-react-preview:$GITHUB_SHA" | tee "$log"
+          grep -F 'react_embedded_demo=PASS source=synthetic physical_gpu=false' "$log"
+          grep -F 'react_embedded_live=PASS auth=actual inventory=https-fixture logout=401 physical_gpu=false' "$log"
+          grep -F 'react_container=PASS nonroot=verified readonly=verified wildcard=denied tls=verified session=verified legacy_defaults=verified preflight=verified physical_gpu=false production=false' "$log"
+          rm -f "$log"
       - name: Verify dependency lock did not change
         run: git diff --exit-code -- package-lock.json
 
@@ -145,6 +201,17 @@ jobs:
           path: |
             dist/ccp-react-preview-*.tar.gz
             dist/ccp-react-preview-*.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - name: Store verified unsigned React container (not a release)
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 immutable commit
+        with:
+          name: ccp-react-container-${{ github.sha }}-linux-amd64
+          path: |
+            dist/react-container/*.tar.gz
+            dist/react-container/*.tar.gz.sha256
           if-no-files-found: error
           retention-days: 7
           compression-level: 0

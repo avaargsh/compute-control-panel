@@ -3,8 +3,10 @@
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import tarfile
+import subprocess
 import tempfile
 import unittest
 from importlib.util import spec_from_file_location, module_from_spec
@@ -72,6 +74,31 @@ class PreviewArchive(unittest.TestCase):
             verify.verify(self.archive, SHA, digest)
         with self.assertRaisesRegex(verify.base.InvalidCandidate, "manifest_mismatch"):
             verify.verify(self.archive, SHA, self.make(tamper=True))
+
+    def test_container_packaging_denies_wrong_digest_before_docker(self):
+        digest = self.make()
+        fake = self.path / "fake-bin"
+        fake.mkdir()
+        marker = self.path / "docker-called"
+        docker = fake / "docker"
+        docker.write_text('#!/bin/sh\ntouch "$CCP_DOCKER_MARKER"\nexit 99\n')
+        docker.chmod(0o755)
+        out = self.path / "output"
+        out.mkdir()
+        script = Path(__file__).with_name("package-react-container.sh").resolve()
+        env = dict(os.environ, PATH=str(fake) + os.pathsep + os.environ["PATH"],
+                   CCP_DOCKER_MARKER=str(marker))
+        result = subprocess.run(["bash", str(script), str(self.archive), SHA, "d" * 64, str(out)],
+                                capture_output=True, text=True, env=env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("archive_trusted_digest_mismatch", result.stderr)
+        self.archive.write_bytes(self.archive.read_bytes() + b"tampered")
+        result = subprocess.run(["bash", str(script), str(self.archive), SHA, digest, str(out)],
+                                capture_output=True, text=True, env=env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("archive_checksum_mismatch", result.stderr)
+        self.assertFalse(marker.exists(), "untrusted archive must never reach Docker")
+        self.assertEqual(list(out.iterdir()), [], "failed packaging leaves no archive")
 
     def test_unexpected_traversal_symlink_and_duplicate(self):
         for name, kind in [("migrations/0001_bad.sql", tarfile.REGTYPE), ("../escape", tarfile.REGTYPE),
