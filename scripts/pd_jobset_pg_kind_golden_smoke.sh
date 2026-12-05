@@ -5,8 +5,8 @@
 set -Eeuo pipefail
 [[ "${CCP_DISPOSABLE_KIND_SMOKE:-}" == 1 ]] || exit 2
 [[ "$(kubectl config current-context)" == kind-ccp-kueue-smoke ]] || exit 2
-for tool in kubectl jq go; do command -v "$tool" >/dev/null || exit 2; done
-for key in CCP_PD_KIND_ADMIN_DSN CCP_PD_KIND_BINDING_DSN CCP_PD_KIND_API_URL CCP_PD_KIND_CA_PATH; do
+for tool in kubectl jq go docker kind helm git; do command -v "$tool" >/dev/null || exit 2; done
+for key in CCP_PD_KIND_ADMIN_DSN CCP_PD_KIND_BINDING_DSN CCP_PD_KIND_API_URL CCP_PD_KIND_CA_PATH CCP_PD_KIND_POD_PG_HOST; do
   [[ -n "${!key:-}" ]] || { echo "missing $key (disposable fixture)" >&2; exit 2; }
 done
 ns=ccp-pd-paired-smoke
@@ -20,7 +20,27 @@ for verb in patch update delete; do
 done
 
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+revision="$(git rev-parse --verify HEAD)"
+[[ "$revision" =~ ^[a-f0-9]{40}$ ]] || exit 2
+cleanup_image="ccp-pd-cleanup:ci-$revision"
+image_created=false
+cleanup() {
+  rc=$?
+  if [[ "$image_created" == true ]]; then docker image rm "$cleanup_image" >/dev/null || rc=1; fi
+  rm -rf "$tmp" || rc=1
+  exit "$rc"
+}
+trap cleanup EXIT
+if docker image inspect "$cleanup_image" >/dev/null 2>&1; then
+  echo "refusing to overwrite an existing cleanup image" >&2; exit 2
+fi
+git archive "$revision" | docker build -f Dockerfile.pd-cleanup \
+  --build-arg "CCP_SOURCE_REVISION=$revision" --build-arg SOURCE_DATE_EPOCH=0 -t "$cleanup_image" -
+image_created=true
+test "$(docker image inspect --format '{{.Config.User}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$cleanup_image")" = "65532:65532 $revision"
+test "$(docker run --rm --network none "$cleanup_image" --version)" = "ccp-pd-cleanup $revision (commit $revision, built 1970-01-01T00:00:00Z)"
+kind load docker-image "$cleanup_image" --name ccp-kueue-smoke
+
 (umask 077; kubectl -n "$ns" create token ccp-pd-staging --duration=15m >"$tmp/token")
 [[ -s "$tmp/token" && -s "$CCP_PD_KIND_CA_PATH" ]] || exit 1
 receipt="$tmp/receipt.json"
@@ -169,13 +189,15 @@ run_cleanup() {
   CCP_PD_KIND_CA_PATH="$CCP_PD_KIND_CA_PATH" \
   CCP_PD_KIND_CLEANUP_TOKEN_PATH="$tmp/cleanup-token" \
   CCP_PD_KIND_CLEANUP_BINARY="$tmp/ccp-pd-cleanup" \
+  CCP_PD_KIND_CLEANUP_IMAGE="$cleanup_image" \
+  CCP_PD_KIND_POD_PG_HOST="$CCP_PD_KIND_POD_PG_HOST" \
   CCP_PD_KIND_NAMESPACE="$ns" \
   CCP_PD_KIND_RECEIPT_PATH="$receipt" \
   CCP_PD_KIND_JOBSET_NAME="$jsname" \
   CCP_PD_KIND_CLEANUP_MODE="$mode" \
   CCP_PD_KIND_CLEANUP_RECEIPT_PATH="$result_file" \
   CCP_DISPOSABLE_KIND_SMOKE=1 \
-    go test -count=1 -timeout 60s -run '^TestPDPostgresKubeJobSetCleanup$' -v ./internal/store/postgres
+    go test -count=1 -timeout 180s -run '^TestPDPostgresKubeJobSetCleanup$' -v ./internal/store/postgres
   [[ -s "$result_file" ]] || { echo "FAIL: no cleanup receipt" >&2; exit 1; }
   jq -e --arg uid "$uid" --arg mode "$mode" '
     .uid==$uid and .mode==$mode and .durable_tombstone==true and
@@ -183,6 +205,7 @@ run_cleanup() {
     .cleanup_sigkill==($mode=="delete") and .worker_sweep==($mode=="delete") and
     .historical_recovery==($mode=="delete") and .restricted_journal==($mode=="delete") and
     .installed_worker==($mode=="delete") and .graceful_shutdown==($mode=="delete") and
+    .kubernetes_deployment==($mode=="delete") and
     .allocation_phase=="PENDING" and .physical_gpu_verified==false and
     .released==false and .driver_unprepared==false and .cost_final==false and
     (if $mode=="delete" then .result=="TARGET_ABSENT"
@@ -216,7 +239,7 @@ successor_uid="$(kubectl -n "$ns" get "$resource/$jsname" -o jsonpath='{.metadat
 run_cleanup replay
 kubectl -n "$ns" get "$resource/$jsname" -o json |
   jq -e --arg uid "$successor_uid" '.metadata.uid==$uid and .metadata.deletionTimestamp==null and .spec.suspend==true' >/dev/null || exit 1
-echo "pd_pg_kube_inert_cleanup=PASS named_rbac=true cross_process_pin=true canonical_cleanup=true actual_cleanup_sigkill=true worker_sweep=true historical_recovery=true restricted_journal=true installed_worker=true graceful_shutdown=true foreground_gc=true successor_preserved=true allocation_released=false physical_gpu_verified=false"
+echo "pd_pg_kube_inert_cleanup=PASS named_rbac=true cross_process_pin=true canonical_cleanup=true actual_cleanup_sigkill=true worker_sweep=true historical_recovery=true restricted_journal=true installed_worker=true graceful_shutdown=true kubernetes_deployment=true foreground_gc=true successor_preserved=true allocation_released=false physical_gpu_verified=false"
 
 # Independently require all four fault receipts; ordinary Go tests skip this
 # opt-in suite, so a missing receipt cannot be accepted as success.

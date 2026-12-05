@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -37,13 +36,14 @@ func TestPDPostgresKubeJobSetCleanup(t *testing.T) {
 		"CCP_PD_KIND_CA_PATH", "CCP_PD_KIND_CLEANUP_TOKEN_PATH",
 		"CCP_PD_KIND_RECEIPT_PATH", "CCP_PD_KIND_CLEANUP_RECEIPT_PATH",
 		"CCP_PD_KIND_JOBSET_NAME", "CCP_PD_KIND_CLEANUP_BINARY",
+		"CCP_PD_KIND_CLEANUP_IMAGE", "CCP_PD_KIND_POD_PG_HOST",
 	} {
 		if os.Getenv(key) == "" {
 			t.Fatalf("missing cleanup fixture field %s", key)
 		}
 	}
 	db := openIntegrationDB(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 	defer cancel()
 	if string(pdFaultKubectl(t, ctx, nil, "config", "current-context")) != "kind-ccp-kueue-smoke\n" {
 		t.Fatal("not disposable Kind context")
@@ -174,19 +174,11 @@ func TestPDPostgresKubeJobSetCleanup(t *testing.T) {
 		if pending, err := repo.GetOperation(ctx, owner.TenantID, req.OperationID); err != nil || pending.Status != operation.Pending {
 			t.Fatalf("failed bootstrap changed cleanup operation: %+v %v", pending, err)
 		}
-		cmd := startCleanupCommand(t, ctx, owner, worker, plan.ProviderID, poolID, journalDSN)
-		cmd.awaitLog(t, ctx, "pd_cleanup_event", eventID, string(operation.InFlight))
-		if err := cmd.command.Process.Kill(); err != nil {
-			t.Fatal(err)
-		}
-		var exited *exec.ExitError
-		if err := cmd.wait(); !errors.As(err, &exited) {
-			t.Fatalf("expected killed cleanup command: %v", err)
-		}
-		status, ok := exited.Sys().(syscall.WaitStatus)
-		if !ok || !status.Signaled() || status.Signal() != syscall.SIGKILL {
-			t.Fatal("cleanup process did not receive SIGKILL")
-		}
+		// Dispatch using the shipped image in a real Deployment. Confirm the
+		// original runtime container was forcibly terminated, not just deleted.
+		deployed := newPDCleanupDeployment(t, ctx, owner, worker, plan.ProviderID, poolID, journalDSN)
+		first := deployed.awaitEvent(ctx, eventID, string(operation.InFlight))
+		deployed.stopContainer(ctx, first, 0, 137)
 		started, err := repo.GetOperation(ctx, owner.TenantID, req.OperationID)
 		if err != nil || started.Status != operation.InFlight || started.LeaseOwner != worker || started.FenceToken == 0 {
 			t.Fatalf("dispatch did not persist IN_FLIGHT: %+v %v", started, err)
@@ -206,6 +198,7 @@ func TestPDPostgresKubeJobSetCleanup(t *testing.T) {
 		if err != nil || history.Operation != started {
 			t.Fatalf("historical acceptance lost after restoring source: %+v %v", history, err)
 		}
+		deployed.pause(ctx, worker)
 		for {
 			ids, err := repo.ListAcceptedPDCleanupWakeups(ctx, owner, plan.ProviderID, poolID, req.TargetResourceID, "", 10)
 			if err != nil {
@@ -220,17 +213,19 @@ func TestPDPostgresKubeJobSetCleanup(t *testing.T) {
 			case <-time.After(100 * time.Millisecond):
 			}
 		}
-		// The restart is a fresh OS process, with a fresh restricted
-		// adapter and no manually expired lease or fabricated observation.
-		restart := startCleanupCommand(t, ctx, owner, "pd-cleanup-inspector", plan.ProviderID, poolID, journalDSN)
-		restart.awaitLog(t, ctx, "pd_cleanup_event", eventID, string(operation.Succeeded))
-		if err := restart.command.Process.Signal(syscall.SIGTERM); err != nil {
-			t.Fatal(err)
+		// Reinstall a single replica with a fresh identity after natural lease
+		// expiry. Only the durable journal and restricted mounted credentials
+		// cross the process boundary.
+		deployed.upgrade(ctx, 1, "pd-cleanup-inspector")
+		restart := deployed.awaitEvent(ctx, eventID, string(operation.Succeeded))
+		if restart.Metadata.UID == first.Metadata.UID {
+			t.Fatal("recovery reused the crashed Pod")
 		}
-		if err := restart.wait(); err != nil || !restart.hasLog("pd_cleanup_worker_stopped", "", "") {
-			t.Fatalf("installed cleanup worker did not shut down cleanly: %v", err)
-		}
+		deployed.stopContainer(ctx, restart, 15, 0)
+		deployed.pause(ctx, "pd-cleanup-inspector")
+		deployed.uninstall(ctx)
 		t.Log("pd_cleanup_installed_worker=PASS config_file=true file_credentials=true scope_rejected=true sigkill=true sigterm=true")
+		t.Log("pd_cleanup_deployment=PASS image=source_pinned helm=install,scale,upgrade,uninstall pod=real restricted_rbac=true forced_exit=137 graceful_exit=0 external_secrets_preserved=true")
 		cleanup, err = repo.GetOperation(ctx, owner.TenantID, req.OperationID)
 		if err != nil || cleanup.Status != operation.Succeeded || cleanup.FenceToken < started.FenceToken+2 {
 			t.Fatalf("cleanup failed independent reconciliation: %+v %v", cleanup, err)
@@ -289,7 +284,7 @@ func TestPDPostgresKubeJobSetCleanup(t *testing.T) {
 		"mode": mode, "uid": pinnedUID, "result": result.Result,
 		"reason": result.ReasonCode, "durable_tombstone": acknowledged,
 		"allocation_phase": allocationPhase, "physical_gpu_verified": false,
-		"cleanup_operation_status": cleanup.Status, "canonical_cleanup": true, "cleanup_sigkill": mode == "delete", "worker_sweep": mode == "delete", "historical_recovery": mode == "delete", "restricted_journal": mode == "delete", "installed_worker": mode == "delete", "graceful_shutdown": mode == "delete",
+		"cleanup_operation_status": cleanup.Status, "canonical_cleanup": true, "cleanup_sigkill": mode == "delete", "worker_sweep": mode == "delete", "historical_recovery": mode == "delete", "restricted_journal": mode == "delete", "installed_worker": mode == "delete", "graceful_shutdown": mode == "delete", "kubernetes_deployment": mode == "delete",
 		"released": false, "driver_unprepared": false, "cost_final": false,
 	})
 	if err != nil {
@@ -400,21 +395,4 @@ func (p *cleanupCommand) hasFailureReason(reason string) bool {
 		}
 	}
 	return false
-}
-
-func (p *cleanupCommand) awaitLog(t *testing.T, ctx context.Context, message, eventID, status string) {
-	t.Helper()
-	for {
-		if p.hasLog(message, eventID, status) {
-			return
-		}
-		select {
-		case err := <-p.done:
-			p.waited = true
-			t.Fatalf("installed worker exited before %s/%s: %v", message, status, err)
-		case <-ctx.Done():
-			t.Fatalf("installed worker did not report %s/%s: %v", message, status, ctx.Err())
-		case <-time.After(25 * time.Millisecond):
-		}
-	}
 }

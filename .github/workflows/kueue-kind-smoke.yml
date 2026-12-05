@@ -41,6 +41,12 @@ on:
       - 'internal/store/postgres/pd_*.go'
       - 'cmd/pd-jobset-provider-smoke/**'
       - 'cmd/ccp-pd-cleanup/**'
+      - 'Dockerfile.pd-cleanup'
+      - 'charts/ccp-pd-cleanup/**'
+      - '.dockerignore'
+      - 'scripts/build-date.sh'
+      - 'go.mod'
+      - 'go.sum'
   workflow_dispatch:
 
 concurrency:

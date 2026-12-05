@@ -14,7 +14,10 @@ make build
 bin/ccp-pd-cleanup --version
 ```
 The executable is source-built; the existing five-binary unsigned release
-candidate archive is unchanged. This is not a production release.
+candidate archive is unchanged. This is not a production release. For Kubernetes, see the separately built
+[PD cleanup worker image and Helm chart](../../charts/ccp-pd-cleanup/README.md).
+The chart does not provision database credentials or change the candidate
+release archive.
 
 Before starting the process, an independent operator/DBA must:
 
@@ -87,8 +90,11 @@ SIGTERM/SIGINT cancel the bounded scan and close the owned database pool.
 The next process re-scans durable events after lease expiry; ACK is not
 absence evidence. No broker-delivery dependency or in-memory fallback exists.
 
-The exact installed executable is exercised by the disposable Kind/PG16
+The exact source-built image and Helm Deployment are exercised by the disposable Kind/PG16
 acceptance: mismatched scope rejection, real DELETE, SIGKILL after durable ACK,
-lease expiry, a fresh process recovering via Inspect, and SIGTERM shutdown.
+lease expiry, a fresh Pod recovering via Inspect, and SIGTERM shutdown.
+The negative scope bootstrap also exercises the standalone host command;
+actual runtime exit codes 137 and 0, name-scoped RBAC, install/scale/upgrade/
+uninstall, and externally provisioned Secret preservation are required.
 This tests the simulated controller/API boundary, not physical GPU operation
 or hostile-worker-proof observation authenticity.
