@@ -301,6 +301,7 @@ func TestThermalShadowReservationPostgres(t *testing.T) {
 
 	recovered, err := r.InspectThermalShadowHold(ctx, plans[winner].binding.Scope, facility)
 	if err != nil || !recovered.Held || recovered.TopologyRevision != "topology-1" ||
+		recovered.CreateOperationID != plans[winner].binding.CreateOperationID || recovered.Generation != plans[winner].binding.Generation ||
 		!slices.Equal(recovered.HostCharges, win.Assessment().HostCharges) || len(recovered.HostCharges) != 6 {
 		t.Fatalf("multi-host placement recovery %+v %v", recovered, err)
 	}
@@ -356,6 +357,8 @@ func TestThermalShadowReservationPostgres(t *testing.T) {
 	t.Log("thermal_shadow_placement=PASS postgres=real hosts_per_hold=2 shared_cdu=12000 historical_manifest=immutable topology_drift=denied physical_release=false")
 
 	deny(sign(2, 1, longExpiry, budget), ErrThermalShadowExceeded)
+	counts(2, 6, 12000)
+	checkThermalShadowPlacementPostgres(t, ctx, db, r, plans[winner].binding, facility, plans[winner].host)
 	counts(2, 6, 12000)
 	t.Log("thermal_shadow=PASS postgres=real shared_cdu=12000 concurrent_winners=1 replay=immutable rollback=atomic expired_holds=retained production_gate=false")
 }

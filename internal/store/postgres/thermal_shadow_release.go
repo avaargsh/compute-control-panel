@@ -19,6 +19,8 @@ var ErrThermalShadowReleaseUnproven = errors.New("thermal shadow release preflig
 // per-device preflight never means that the shadow charge can be returned.
 type ThermalShadowHoldStatus struct {
 	FacilityID, TopologyRevision, BudgetRevision, BudgetSHA256, DemandSHA256 string
+	CreateOperationID                                                        string
+	Generation                                                               int64
 	EvidenceExpiresAt                                                        time.Time
 	EvidenceExpired                                                          bool
 	WorkloadPhase, AllocationPhase                                           string
@@ -39,7 +41,7 @@ func (r *Repository) InspectThermalShadowHold(ctx context.Context, s observation
 	var payload, signature, hostJSON, aggregateJSON []byte
 	// One SELECT snapshot includes the immutable host declaration and
 	// aggregate charges. Do not consult live topology or refresh expiry.
-	err := r.db.QueryRowContext(ctx, `SELECT h.facility_id,h.topology_revision,h.budget_revision,h.budget_sha256,h.demand_sha256,h.evidence_expires_at,
+	err := r.db.QueryRowContext(ctx, `SELECT h.facility_id,h.topology_revision,h.budget_revision,h.budget_sha256,h.demand_sha256,h.create_operation_id,h.generation,h.evidence_expires_at,
 		h.evidence_expires_at <= pg_catalog.clock_timestamp(),w.observed_phase,a.phase,c.status,
 		(SELECT count(*) FROM ccp_thermal_shadow_candidate.release_preflights p WHERE p.allocation_id=h.allocation_id),
 		h.demand_payload,h.demand_signature,h.host_charges,
@@ -52,9 +54,9 @@ func (r *Repository) InspectThermalShadowHold(ctx context.Context, s observation
 		JOIN public.compute_operations c ON c.compute_operation_id=h.create_operation_id AND c.tenant_id=h.tenant_id AND c.workload_id=h.workload_id AND c.provider_id=h.provider_id
 		WHERE h.tenant_id=$1 AND h.workload_id=$2 AND h.allocation_id=$3 AND h.provider_id=$4 AND w.project_id=$5 AND a.pool_id=$6 AND h.facility_id=$7`,
 		s.TenantID, s.WorkloadID, s.AllocationID, s.ProviderID, s.ProjectID, s.PoolID, facilityID).Scan(
-		&out.FacilityID, &out.TopologyRevision, &out.BudgetRevision, &out.BudgetSHA256, &out.DemandSHA256, &out.EvidenceExpiresAt, &out.EvidenceExpired,
+		&out.FacilityID, &out.TopologyRevision, &out.BudgetRevision, &out.BudgetSHA256, &out.DemandSHA256, &out.CreateOperationID, &out.Generation, &out.EvidenceExpiresAt, &out.EvidenceExpired,
 		&out.WorkloadPhase, &out.AllocationPhase, &out.CreateStatus, &out.ReleasePreflightCount, &payload, &signature, &hostJSON, &aggregateJSON)
-	if err != nil {
+	if err != nil || out.CreateOperationID == "" || out.Generation <= 0 {
 		return ThermalShadowHoldStatus{}, ErrThermalShadowReleaseUnproven
 	}
 	var aggregate []observation.ThermalConstraintAssessment
