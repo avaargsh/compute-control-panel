@@ -131,6 +131,8 @@ type kubeObject struct {
 			ClusterQueue      string                 `json:"clusterQueue"`
 			PodSetAssignments []kubePodSetAssignment `json:"podSetAssignments"`
 		} `json:"admission"`
+
+		AdmissionChecks []kueueCheckState `json:"admissionChecks"`
 	} `json:"status"`
 }
 
@@ -352,8 +354,18 @@ func (r *KubernetesObservationReader) ObserveJob(
 		e.KueueAdmitted = admitted
 		e.KueueEvicted = evictedCondition.Status == "True"
 		e.KueuePreempted = preemptedCondition.Status == "True"
+		if reserved && admissionCondition.Status == "False" &&
+			admissionCondition.Reason == "AdmissionCheckPending" &&
+			len(workload.Status.AdmissionChecks) > 0 && job.Spec.Suspend != nil && *job.Spec.Suspend {
+			checks, err := json.Marshal(workload.Status.AdmissionChecks)
+			if err != nil {
+				return reject(err)
+			}
+			e.KueueAdmissionChecksJSON = string(checks)
+			e.JobSuspended = true
+		}
 	}
-	if e.KueueAdmitted {
+	if e.KueueAdmitted || e.JobSuspended {
 		var pods kubeObjectList
 		selector := url.QueryEscape("batch.kubernetes.io/controller-uid=" + jobRef.UID)
 		if err := r.read(ctx, fmt.Sprintf("/api/v1/namespaces/%s/pods?labelSelector=%s", q.Namespace, selector), &pods); err != nil {
@@ -362,7 +374,9 @@ func (r *KubernetesObservationReader) ObserveJob(
 		if pods.Metadata.Continue != "" || len(pods.Items) > 1 {
 			return reject(ErrInvalidKueueObservation)
 		}
-		if len(pods.Items) == 1 {
+		if e.JobSuspended {
+			e.PodAbsenceObserved = pods.Items != nil && len(pods.Items) == 0
+		} else if len(pods.Items) == 1 {
 			pod := pods.Items[0]
 			if !validKubernetesRef(refFromKube(pod.Metadata)) ||
 				pod.Metadata.Namespace != q.Namespace ||

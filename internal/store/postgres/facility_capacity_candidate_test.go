@@ -14,6 +14,7 @@ import (
 
 	"github.com/avaargsh/compute-control-panel/internal/capacity/facility"
 	"github.com/avaargsh/compute-control-panel/internal/operation"
+	"github.com/avaargsh/compute-control-panel/internal/provider"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -725,6 +726,108 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 		}
 		return succeeded
 	}
+	// A Kueue quota reservation arrives only after the suspended Job CREATE.
+	// Recheck the exact COMMITTED budgets, without another capacity deduction.
+	ap := seed("admission-power", facility.Power, 10_000)
+	ac := seed("admission-cooling", facility.Cooling, 10_000)
+	admission := newRequest(ap, ac)
+	for _, step := range []func(context.Context, facilityReserveRequest) (bool, error){repo.reserveFacilityCandidate, repo.commitFacilityCandidate} {
+		if changed, err := step(ctx, admission); !changed || err != nil {
+			t.Fatalf("admission fixture setup: %t %v", changed, err)
+		}
+	}
+	admissionCreate := finishCreate(admission)
+	ns, jobName, found := strings.Cut(admissionCreate.ProviderResourceID, "/")
+	if !found {
+		t.Fatal("missing Job namespace")
+	}
+	e := provider.KueueJobEvidence{
+		TenantID:                   admission.TenantID,
+		WorkloadID:                 admission.WorkloadID,
+		DesiredGeneration:          1,
+		Job:                        provider.KubernetesResourceRef{Namespace: ns, Name: jobName, UID: admissionCreate.ProviderResourceUID, ResourceVersion: "11"},
+		JobTenantID:                admission.TenantID,
+		JobWorkloadID:              admission.WorkloadID,
+		JobDesiredGeneration:       1,
+		KueueWorkload:              provider.KubernetesResourceRef{Namespace: ns, Name: "queue-workload", UID: "queue-uid", ResourceVersion: "22"},
+		KueueOwnerJobUID:           admissionCreate.ProviderResourceUID,
+		KueueClusterQueue:          "cq-facility",
+		KueueQuotaReserved:         true,
+		KueueQuotaCondition:        provider.KueueConditionEvidence{Status: "True"},
+		KueueAdmissionCondition:    provider.KueueConditionEvidence{Status: "False", Reason: "AdmissionCheckPending"},
+		KueueEvictedCondition:      provider.KueueConditionEvidence{Status: "MISSING"},
+		KueuePreemptedCondition:    provider.KueueConditionEvidence{Status: "MISSING"},
+		KueuePodSetAssignmentsJSON: `[{"name":"main","resourceUsage":{"cpu":"1"}}]`,
+		KueueAdmissionChecksJSON:   `[{"name":"ccp-facility","state":"Pending"}]`,
+		JobSuspended:               true,
+		PodAbsenceObserved:         true,
+	}
+	assess := func(p facilityReserveRequest, evidence provider.KueueJobEvidence, want error) {
+		t.Helper()
+		ok, err := repo.assessFacilityAdmissionCandidate(ctx, p, evidence, "ccp-facility", "cq-facility")
+		if ok != (want == nil) || !errors.Is(err, want) {
+			t.Fatalf("admission assessment: eligible=%t err=%v want=%v", ok, err, want)
+		}
+	}
+	assess(admission, e, errFacilityFence) // missing durable Job UID pin
+	binding, err := provider.NewPostgresKueueJobBindingStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := binding.PutCreatePin(ns, provider.Request{
+		OperationID:       admissionCreate.ID,
+		TenantID:          admissionCreate.TenantID,
+		WorkloadID:        admissionCreate.WorkloadID,
+		ProviderID:        admissionCreate.ProviderID,
+		IdempotencyKey:    admissionCreate.IdempotencyKey,
+		RequestDigest:     admissionCreate.RequestDigest,
+		DesiredGeneration: admissionCreate.Generation,
+		Kind:              admissionCreate.Kind,
+		TargetResourceID:  admissionCreate.TargetResourceID,
+		TargetResourceUID: admissionCreate.TargetResourceUID,
+	}, jobName, admissionCreate.ProviderResourceUID); err != nil {
+		t.Fatal(err)
+	}
+	assess(admission, e, nil)
+	assess(admission, e, nil) // no new deduction on repeated assessment
+	wrong := e
+	wrong.Job.UID, wrong.KueueOwnerJobUID = "another-job", "another-job"
+	assess(admission, wrong, errFacilityFence)
+	wrong = e
+	wrong.KueueAdmissionCondition.Status = "Unknown"
+	assess(admission, wrong, provider.ErrInvalidKueueObservation)
+	wrong = e
+	wrong.KueueAdmissionCondition.Status = "True"
+	wrong.KueueAdmitted = true
+	assess(admission, wrong, provider.ErrInvalidKueueObservation)
+	wrong = e
+	wrong.TenantID, wrong.JobTenantID = "foreign-tenant", "foreign-tenant"
+	assess(admission, wrong, errFacilityFence)
+	incomplete := admission
+	incomplete.Demands = []facilityDemand{ap}
+	assess(incomplete, e, errFacilityFence)
+	exec(`UPDATE public.compute_facility_capacity_domains SET operational_watts=9000 WHERE domain_id=$1`, ap.Domain.ID)
+	assess(admission, e, errFacilityCapacity)
+	exec(`UPDATE public.compute_facility_capacity_domains SET operational_watts=10000,actual_managed_watts=NULL WHERE domain_id=$1`, ap.Domain.ID)
+	assess(admission, e, errFacilityCapacity)
+	exec(`UPDATE public.compute_facility_capacity_domains SET actual_managed_watts=0 WHERE domain_id=$1`, ap.Domain.ID)
+	exec(`UPDATE public.compute_facility_capacity_domains SET evidence_digest='sha256:' || repeat('c',64) WHERE domain_id=$1`, ap.Domain.ID)
+	assess(admission, e, errFacilityFence)
+	exec(`UPDATE public.compute_facility_capacity_domains SET evidence_digest='sha256:' || repeat('a',64) WHERE domain_id=$1`, ap.Domain.ID)
+	exec(`UPDATE public.compute_facility_capacity_domains SET qualification_state='REVOKED' WHERE domain_id=$1`, ac.Domain.ID)
+	assess(admission, e, errFacilityFence)
+	assertCount(admission.AllocationID, 2)
+	var committed int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM public.compute_facility_capacity_reservations
+		WHERE allocation_id=$1 AND state='COMMITTED'`, admission.AllocationID).Scan(&committed); err != nil || committed != 2 {
+		t.Fatalf("assessment changed committed budget: %d %v", committed, err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT phase,version FROM public.compute_allocations WHERE allocation_id=$1`,
+		admission.AllocationID).Scan(&phase, &version); err != nil || phase != "PENDING" || version != 1 {
+		t.Fatalf("assessment changed Allocation: %s %d %v", phase, version, err)
+	}
+	t.Log("facility_admission_candidate=PASS postgres=real committed_reused=true uid_pin=required denied_retained=true no_status_write=true production=false")
+
 	releaseCreate := finishCreate(release)
 	competitor := newRequest(rp, rc)
 	eventID := "sha256:" + strings.Repeat("c", 64)
