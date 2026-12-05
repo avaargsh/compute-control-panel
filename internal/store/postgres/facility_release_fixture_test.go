@@ -16,7 +16,7 @@ import (
 type facilityReleaseFixture struct {
 	eventID, deleteID, correlationID, causationID string
 	driverEventID, driverDigest, snapshotDigest   string
-	receipt                                      provider.DRAUnprepareEvent
+	receipt                                       provider.DRAUnprepareEvent
 }
 
 // Exercise the real accepted DELETE, reconciliation outbox and restricted
