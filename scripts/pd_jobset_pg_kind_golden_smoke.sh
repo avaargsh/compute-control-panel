@@ -5,7 +5,7 @@
 set -Eeuo pipefail
 [[ "${CCP_DISPOSABLE_KIND_SMOKE:-}" == 1 ]] || exit 2
 [[ "$(kubectl config current-context)" == kind-ccp-kueue-smoke ]] || exit 2
-for tool in kubectl jq go docker kind helm git; do command -v "$tool" >/dev/null || exit 2; done
+for tool in kubectl jq go docker kind helm git python3 sha256sum; do command -v "$tool" >/dev/null || exit 2; done
 for key in CCP_PD_KIND_ADMIN_DSN CCP_PD_KIND_BINDING_DSN CCP_PD_KIND_API_URL CCP_PD_KIND_CA_PATH CCP_PD_KIND_POD_PG_HOST; do
   [[ -n "${!key:-}" ]] || { echo "missing $key (disposable fixture)" >&2; exit 2; }
 done
@@ -24,8 +24,10 @@ revision="$(git rev-parse --verify HEAD)"
 [[ "$revision" =~ ^[a-f0-9]{40}$ ]] || exit 2
 cleanup_image="ccp-pd-cleanup:ci-$revision"
 image_created=false
+image_container=""
 cleanup() {
   rc=$?
+  if [[ -n "$image_container" ]]; then docker rm "$image_container" >/dev/null || rc=1; fi
   if [[ "$image_created" == true ]]; then docker image rm "$cleanup_image" >/dev/null || rc=1; fi
   rm -rf "$tmp" || rc=1
   exit "$rc"
@@ -39,7 +41,19 @@ git archive "$revision" | docker build -f Dockerfile.pd-cleanup \
 image_created=true
 test "$(docker image inspect --format '{{.Config.User}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$cleanup_image")" = "65532:65532 $revision"
 test "$(docker run --rm --network none "$cleanup_image" --version)" = "ccp-pd-cleanup $revision (commit $revision, built 1970-01-01T00:00:00Z)"
-kind load docker-image "$cleanup_image" --name ccp-kueue-smoke
+# Import exactly the bytes that will be delivered; never rebuild after testing.
+image_id="$(docker image inspect --format '{{.Id}}' "$cleanup_image")"
+[[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+docker save -o "$tmp/cleanup-image.tar" "$cleanup_image"
+git diff --quiet HEAD -- charts/ccp-pd-cleanup
+mkdir "$tmp/chart"
+helm package charts/ccp-pd-cleanup --destination "$tmp/chart"
+chart_archives=("$tmp"/chart/*.tgz)
+[[ "${#chart_archives[@]}" -eq 1 && -f "${chart_archives[0]}" ]] || exit 1
+chart="${chart_archives[0]}"
+image_archive_digest="$(sha256sum "$tmp/cleanup-image.tar" | cut -d ' ' -f1)"
+chart_digest="$(sha256sum "$chart" | cut -d ' ' -f1)"
+kind load image-archive "$tmp/cleanup-image.tar" --name ccp-kueue-smoke
 
 (umask 077; kubectl -n "$ns" create token ccp-pd-staging --duration=15m >"$tmp/token")
 [[ -s "$tmp/token" && -s "$CCP_PD_KIND_CA_PATH" ]] || exit 1
@@ -190,6 +204,7 @@ run_cleanup() {
   CCP_PD_KIND_CLEANUP_TOKEN_PATH="$tmp/cleanup-token" \
   CCP_PD_KIND_CLEANUP_BINARY="$tmp/ccp-pd-cleanup" \
   CCP_PD_KIND_CLEANUP_IMAGE="$cleanup_image" \
+  CCP_PD_KIND_CLEANUP_CHART="$chart" \
   CCP_PD_KIND_POD_PG_HOST="$CCP_PD_KIND_POD_PG_HOST" \
   CCP_PD_KIND_NAMESPACE="$ns" \
   CCP_PD_KIND_RECEIPT_PATH="$receipt" \
@@ -260,3 +275,25 @@ jq -e '
   .physical_gpu_verified==false and .allocation_ready==false and .released==false and .cost_final==false
 ' "$fault_receipt" >/dev/null
 echo "pd_pg_kube_fault_matrix=$(jq -c . "$fault_receipt")"
+
+# The artifact is optional outside CI. Only explicit disposable acceptance
+# can produce it, after all cleanup and staging fault receipts have passed.
+if [[ -n "${CCP_PD_CANDIDATE_OUTPUT:-}" ]]; then
+  [[ "$CCP_PD_CANDIDATE_OUTPUT" == /* ]] || exit 2
+  test "$(sha256sum "$tmp/cleanup-image.tar" | cut -d ' ' -f1)" = "$image_archive_digest"
+  test "$(sha256sum "$chart" | cut -d ' ' -f1)" = "$chart_digest"
+  test "$(docker image inspect --format '{{.Id}}' "$cleanup_image")" = "$image_id"
+  image_container="$(docker create "$cleanup_image")"
+  docker cp "$image_container:/usr/local/bin/ccp-pd-cleanup" "$tmp/installed-cleanup-binary"
+  docker rm "$image_container" >/dev/null
+  image_container=""
+  python3 -B scripts/pd-cleanup-candidate.py create --source "$revision" \
+    --image-id "$image_id" --arch "$(go env GOARCH)" --image "$tmp/cleanup-image.tar" \
+    --chart "$chart" --binary "$tmp/installed-cleanup-binary" --output "$CCP_PD_CANDIDATE_OUTPUT"
+  # Bind the producer checksum to the subsequent independent reload gate.
+  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+    checksums_digest="$(sha256sum "$CCP_PD_CANDIDATE_OUTPUT/SHA256SUMS" | cut -d ' ' -f1)"
+    [[ "$checksums_digest" =~ ^[0-9a-f]{64}$ ]] || exit 1
+    printf 'cleanup-checksums-sha256=%s\n' "$checksums_digest" >> "$GITHUB_OUTPUT"
+  fi
+fi

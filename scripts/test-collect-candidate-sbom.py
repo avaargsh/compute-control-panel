@@ -42,6 +42,17 @@ class Contract(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.parse(info() + "\n\t=>\t./replacement\t(devel)")
 
+    def test_source_archive_mode_keeps_native_vcs_gate(self):
+        no_vcs = "\n".join(line for line in info().splitlines() if "vcs." not in line)
+        with self.assertRaisesRegex(ValueError, "identity"):
+            self.parse(no_vcs)
+        self.assertEqual(sbom.linked_binary(no_vcs, "ccp-console", REVISION,
+                                           "amd64", "go1.27.4", SUMS, source_archive=True),
+                         {(MODULE, "v1.0.0"): CHECKSUM})
+        with self.assertRaisesRegex(ValueError, "VCS metadata"):
+            sbom.linked_binary(info(), "ccp-console", REVISION, "amd64",
+                               "go1.27.4", SUMS, source_archive=True)
+
     def test_duplicate_build_setting(self):
         with self.assertRaisesRegex(ValueError, "invalid binary setting"):
             self.parse(info() + "\n\tbuild\tGOOS=linux")

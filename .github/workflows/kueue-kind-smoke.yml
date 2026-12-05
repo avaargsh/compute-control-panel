@@ -45,6 +45,20 @@ on:
       - 'charts/ccp-pd-cleanup/**'
       - '.dockerignore'
       - 'scripts/build-date.sh'
+      - 'scripts/pd-cleanup-candidate.py'
+      - 'scripts/test-pd-cleanup-candidate.py'
+      - 'scripts/verify-pd-cleanup-candidate-ci.sh'
+      - 'scripts/collect-candidate-sbom.py'
+      - 'scripts/collect-release-licenses.py'
+      - 'scripts/verify-candidate.py'
+      - 'scripts/test-collect-candidate-sbom.py'
+      - 'scripts/release-sbom-schema-ci.sh'
+      - 'scripts/validate-sbom-schema.py'
+      - 'scripts/test-validate-sbom-schema.py'
+      - 'docs/operations/PD-CLEANUP-CANDIDATE.md'
+      - 'docs/operations/PD-CLEANUP-WORKER.md'
+      - 'LICENSE'
+      - 'NOTICE'
       - 'go.mod'
       - 'go.sum'
   workflow_dispatch:
@@ -117,7 +131,10 @@ jobs:
           go install sigs.k8s.io/kind@v0.30.0
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: Verify PD smoke source paths and invocation contract
-        run: python3 .github/scripts/test_pd_kind_source_paths.py
+        run: |
+          python3 -B .github/scripts/test_pd_kind_source_paths.py
+          python3 -B scripts/test-pd-cleanup-candidate.py
+          python3 -B scripts/test-collect-candidate-sbom.py
       - name: Verify exact quota snapshot regression (jq fixtures)
         run: python3 .github/scripts/test_kueue_relist_quota.py
       - name: Check shell syntax before starting Docker
@@ -130,13 +147,31 @@ jobs:
           bash -n scripts/pd_jobset_activation_gate_kind_smoke.sh
           bash -n scripts/pd_jobset_provider_kind_smoke.sh
           bash -n scripts/pd_jobset_pg_kind_golden_smoke.sh
+          bash -n scripts/verify-pd-cleanup-candidate-ci.sh
           bash -n scripts/kueue_relist_kind_smoke.sh
           bash -n scripts/kueue_preemption_kind_smoke.sh
           bash -n scripts/kueue_cohort_kind_smoke.sh
       - name: Kubernetes 1.34 / Kueue v0.19.6 + simulated DRA v0.2.0 + PG16 (disposable)
+        id: kind-smoke
         env:
           CCP_DISPOSABLE_KIND_SMOKE: '1'
+          CCP_PD_CANDIDATE_OUTPUT: ${{ runner.temp }}/ccp-pd-cleanup-candidate
         run: bash scripts/kueue_kind_smoke.sh
+      - name: Verify exact image archive reload, linked Go SBOM and vulnerability gate
+        env:
+          CCP_DISPOSABLE_KIND_SMOKE: '1'
+          EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          EXPECTED_CANDIDATE_CHECKSUMS: ${{ steps.kind-smoke.outputs.cleanup-checksums-sha256 }}
+          CCP_PD_CANDIDATE_OUTPUT: ${{ runner.temp }}/ccp-pd-cleanup-candidate
+        run: bash scripts/verify-pd-cleanup-candidate-ci.sh
+      - name: Store installation-validated PD cleanup candidate (not a release)
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 immutable commit
+        with:
+          name: ccp-pd-cleanup-candidate-${{ github.event.pull_request.head.sha || github.sha }}-linux
+          path: ${{ runner.temp }}/ccp-pd-cleanup-candidate/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 6
 
 
   required-kind:

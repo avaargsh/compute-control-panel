@@ -36,7 +36,7 @@ func TestPDPostgresKubeJobSetCleanup(t *testing.T) {
 		"CCP_PD_KIND_CA_PATH", "CCP_PD_KIND_CLEANUP_TOKEN_PATH",
 		"CCP_PD_KIND_RECEIPT_PATH", "CCP_PD_KIND_CLEANUP_RECEIPT_PATH",
 		"CCP_PD_KIND_JOBSET_NAME", "CCP_PD_KIND_CLEANUP_BINARY",
-		"CCP_PD_KIND_CLEANUP_IMAGE", "CCP_PD_KIND_POD_PG_HOST",
+		"CCP_PD_KIND_CLEANUP_IMAGE", "CCP_PD_KIND_CLEANUP_CHART", "CCP_PD_KIND_POD_PG_HOST",
 	} {
 		if os.Getenv(key) == "" {
 			t.Fatalf("missing cleanup fixture field %s", key)
