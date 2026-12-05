@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/url"
 	"os"
@@ -82,6 +83,32 @@ func checkThermalShadowReleasePreflight(t *testing.T, ctx context.Context, db *s
 	}
 	d := operation.Operation{ID: "delete-shadow-" + suffix, TenantID: s.TenantID, WorkloadID: s.WorkloadID, ProviderID: s.ProviderID, Generation: 2, Version: 1, Kind: operation.Delete,
 		Status: operation.Pending, RequestDigest: "sha256:" + strings.Repeat("d", 64), IdempotencyKey: "delete-key-" + suffix, TargetResourceID: target, TargetResourceUID: uid}
+	// Persist the actual structural snapshot and CREATE pin before DELETE
+	// intent. Both fixture devices belong to the same historical Claim.
+	var asOf time.Time
+	if err := db.QueryRowContext(ctx, "SELECT pg_catalog.clock_timestamp()").Scan(&asOf); err != nil {
+		t.Fatal(err)
+	}
+	fence := ReleaseCommitFence{TenantID: s.TenantID, WorkloadID: s.WorkloadID, AllocationID: s.AllocationID, ProviderID: s.ProviderID,
+		CreateOperationID: create.ID, DeleteOperationID: d.ID, TargetResourceID: target, TargetResourceUID: uid, AllocationGeneration: 1, DeleteGeneration: 2,
+		WorkloadVersion: 2, AllocationVersion: 2, CreateOperationVersion: int64(create.Version), DeleteOperationVersion: int64(d.Version)}
+	candidate, signed, verifier, privateKey := signedSameTxFixture(t, fence, asOf)
+	snapshot := *candidate.PreDeleteSnapshot
+	secondDevice := snapshot.Devices[0]
+	secondDevice.Device = "device-b"
+	snapshot.Devices = append(snapshot.Devices, secondDevice)
+	bindings, err := provider.NewPostgresKueueJobBindingStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bindings.PutCreatePin(snapshot.Namespace, thermalOperationRequest(create), snapshot.Job.Name, snapshot.Job.UID); err != nil {
+		t.Fatal(err)
+	}
+	pin, err := bindings.PutPreDeleteDRASnapshot(snapshot.Namespace, thermalOperationRequest(d), snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate.PreDeleteSnapshot = &pin
 	d, _, err = r.CreateOperation(ctx, d, "delete-event-"+suffix, "corr-shadow")
 	if err != nil {
 		t.Fatal(err)
@@ -115,15 +142,28 @@ func checkThermalShadowReleasePreflight(t *testing.T, ctx context.Context, db *s
 	if err != nil {
 		t.Fatal(err)
 	}
-	var asOf time.Time
-	if err := db.QueryRowContext(ctx, "SELECT pg_catalog.clock_timestamp()").Scan(&asOf); err != nil {
+	candidate.Create, candidate.Delete, candidate.ProviderAbsence = create, d, durable.Observation
+	second := candidate
+	second.PriorPodClaim.Claim.Device = secondDevice
+	second.ClaimUnallocated.PreviousDevice = secondDevice
+	secondSigned := signed
+	secondSigned.Event.EventID += "-second"
+	secondSigned.Event.AllocatedDevice = secondDevice
+	payload, err := json.Marshal(secondSigned.Event)
+	if err != nil {
 		t.Fatal(err)
 	}
-	fence := ReleaseCommitFence{TenantID: s.TenantID, WorkloadID: s.WorkloadID, AllocationID: s.AllocationID, ProviderID: s.ProviderID,
-		CreateOperationID: create.ID, DeleteOperationID: d.ID, TargetResourceID: target, TargetResourceUID: uid, AllocationGeneration: 1, DeleteGeneration: 2,
-		WorkloadVersion: 2, AllocationVersion: 2, CreateOperationVersion: int64(create.Version), DeleteOperationVersion: int64(d.Version)}
-	candidate, signed, verifier, privateKey := signedSameTxFixture(t, fence, asOf)
-	candidate.Create, candidate.Delete, candidate.ProviderAbsence = create, d, durable.Observation
+	secondSigned.Signature = ed25519.Sign(privateKey, append([]byte("CCP:DRA:NodeUnprepareResources:v1\n"), payload...))
+	firstInput := ThermalShadowDevicePreflight{Verifier: verifier, Candidate: candidate, Signed: signed}
+	secondInput := ThermalShadowDevicePreflight{Verifier: verifier, Candidate: second, Signed: secondSigned}
+	full := []ThermalShadowDevicePreflight{firstInput, secondInput}
+	denyBatch := func(batch []ThermalShadowDevicePreflight, want error) {
+		t.Helper()
+		if n, err := r.RecordThermalShadowClaimCoverage(ctx, s, facility, batch); n != 0 || !errors.Is(err, want) {
+			t.Fatalf("batch denial appended=%d err=%v want=%v", n, err, want)
+		}
+	}
+
 	deny := func(scope observation.ThermalAllocationScope, c provider.ReleaseEvidenceCandidate, v provider.SignedDRAUnprepare, want error) {
 		t.Helper()
 		if fresh, err := r.RecordThermalShadowReleasePreflight(ctx, scope, facility, verifier, c, v); fresh || !errors.Is(err, want) {
@@ -182,18 +222,49 @@ func checkThermalShadowReleasePreflight(t *testing.T, ctx context.Context, db *s
 	if got, err := r.InspectThermalShadowHold(ctx, s, facility); err != nil || got.ReleasePreflightCount != 0 || !got.Held {
 		t.Fatalf("partial record after rollback %+v %v", got, err)
 	}
-	if fresh, err := r.RecordThermalShadowReleasePreflight(ctx, s, facility, verifier, candidate, signed); err != nil || !fresh {
-		t.Fatalf("preflight append %t %v", fresh, err)
+	denyBatch(full[:1], ErrThermalShadowReleaseUnproven)
+	wrongCreatePin := firstInput
+	wrongCreatePin.Candidate.Create.RequestDigest = "sha256:" + strings.Repeat("e", 64)
+	denyBatch([]ThermalShadowDevicePreflight{wrongCreatePin, secondInput}, ErrThermalShadowReleaseUnproven)
+	changedView := secondInput
+	changedView.Candidate.ClaimUnallocated.CurrentClaim.ResourceVersion = "different-view"
+	denyBatch([]ThermalShadowDevicePreflight{firstInput, changedView}, ErrThermalShadowReleaseUnproven)
+	denyBatch([]ThermalShadowDevicePreflight{firstInput, firstInput}, ErrThermalShadowReleaseUnproven)
+	crossCluster := secondInput
+	crossCluster.Signed.Event.ClusterID = "different-cluster"
+	denyBatch([]ThermalShadowDevicePreflight{firstInput, crossCluster}, ErrThermalShadowReleaseUnproven)
+	underspecified := firstInput
+	badPin := pin
+	badPin.Devices = pin.Devices[:1]
+	badPin.Digest = "sha256:" + strings.Repeat("a", 64)
+	underspecified.Candidate.PreDeleteSnapshot = &badPin
+	denyBatch([]ThermalShadowDevicePreflight{underspecified}, ErrThermalShadowReleaseUnproven)
+	denyBatch([]ThermalShadowDevicePreflight{underspecified, secondInput}, ErrThermalShadowReleaseUnproven)
+	// First event is journaled and valid; second is not. The first append
+	// must roll back, including when the caller reversed device order.
+	denyBatch([]ThermalShadowDevicePreflight{secondInput, firstInput}, provider.ErrDRAReceiptNotRecorded)
+	if got, err := r.InspectThermalShadowHold(ctx, s, facility); err != nil || got.ReleasePreflightCount != 0 || !got.Held {
+		t.Fatalf("partial batch persisted %+v %v", got, err)
 	}
+	if fresh, err := journal.VerifyAndRecord(ctx, verifier, second, secondSigned, asOf); err != nil || !fresh {
+		t.Fatalf("second journal record %t %v", fresh, err)
+	}
+	if n, err := r.RecordThermalShadowClaimCoverage(ctx, s, facility, full); err != nil || n != 2 {
+		t.Fatalf("complete claim append %d %v", n, err)
+	}
+	if n, err := r.RecordThermalShadowClaimCoverage(ctx, s, facility, []ThermalShadowDevicePreflight{secondInput, firstInput}); err != nil || n != 0 {
+		t.Fatalf("complete claim replay %d %v", n, err)
+	}
+
 	var recorded time.Time
-	if err := db.QueryRowContext(ctx, `SELECT recorded_at FROM ccp_thermal_shadow_candidate.release_preflights WHERE allocation_id=$1`, s.AllocationID).Scan(&recorded); err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT recorded_at FROM ccp_thermal_shadow_candidate.release_preflights WHERE allocation_id=$1 AND event_id=$2`, s.AllocationID, signed.Event.EventID).Scan(&recorded); err != nil {
 		t.Fatal(err)
 	}
 	if fresh, err := r.RecordThermalShadowReleasePreflight(ctx, s, facility, verifier, candidate, signed); err != nil || fresh {
 		t.Fatalf("preflight replay %t %v", fresh, err)
 	}
 	var after time.Time
-	if err := db.QueryRowContext(ctx, `SELECT recorded_at FROM ccp_thermal_shadow_candidate.release_preflights WHERE allocation_id=$1`, s.AllocationID).Scan(&after); err != nil || !after.Equal(recorded) {
+	if err := db.QueryRowContext(ctx, `SELECT recorded_at FROM ccp_thermal_shadow_candidate.release_preflights WHERE allocation_id=$1 AND event_id=$2`, s.AllocationID, signed.Event.EventID).Scan(&after); err != nil || !after.Equal(recorded) {
 		t.Fatalf("replay rewrote time %v %v", after, err)
 	}
 	for _, q := range []string{
@@ -210,11 +281,13 @@ func checkThermalShadowReleasePreflight(t *testing.T, ctx context.Context, db *s
 	// A version advance does not rewrite the historical record.
 	execOne("UPDATE public.compute_workloads SET version=version+1 WHERE tenant_id=$1 AND workload_id=$2", s.TenantID, s.WorkloadID)
 	deny(s, candidate, signed, ErrIdempotencyConflict)
+	denyBatch(full, ErrIdempotencyConflict)
 	if _, err := db.ExecContext(ctx, `INSERT INTO public.dra_unprepare_source_revocations(cluster_id,source_id,key_id,reason) VALUES($1,$2,$3,'shadow-test-revocation')`,
 		signed.Event.ClusterID, signed.Event.SourceID, signed.Event.KeyID); err != nil {
 		t.Fatal(err)
 	}
 	deny(s, candidate, signed, provider.ErrDRAReceiptSourceUntrusted)
+	denyBatch(full, provider.ErrDRAReceiptSourceUntrusted)
 	// New repository instance observes persisted history and retained hold;
 	// this is not a claim that a PostgreSQL server restart was exercised.
 	reopened, err := NewRepository(db)
@@ -222,9 +295,10 @@ func checkThermalShadowReleasePreflight(t *testing.T, ctx context.Context, db *s
 		t.Fatal(err)
 	}
 	got, err := reopened.InspectThermalShadowHold(ctx, s, facility)
-	if err != nil || !got.Held || !got.EvidenceExpired || got.ReleasePreflightCount != 1 || got.CreateStatus != operation.Succeeded || got.AllocationPhase != "RELEASING" || got.WorkloadPhase != "RELEASING" ||
+	if err != nil || !got.Held || !got.EvidenceExpired || got.ReleasePreflightCount != 2 || got.CreateStatus != operation.Succeeded || got.AllocationPhase != "RELEASING" || got.WorkloadPhase != "RELEASING" ||
 		got.BudgetSHA256 != status.BudgetSHA256 || got.DemandSHA256 != status.DemandSHA256 {
 		t.Fatalf("recovery projection changed accounting/authority %+v %v", got, err)
 	}
+	t.Log("thermal_shadow_claim_coverage=PASS postgres=real expected_devices=2 partial=denied rollback=atomic replay=immutable physical_release=false")
 	t.Log("thermal_shadow_release_preflight=PASS postgres=real recorded_absence=exact immutable_history=true revoked_replay=denied hold_retained=true physical_release=false")
 }

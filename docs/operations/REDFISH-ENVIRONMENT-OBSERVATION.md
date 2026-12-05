@@ -618,3 +618,56 @@ a transactionally durable terminal authority. Only then design a single
 append-only release accounting transition and reconcile a new signed facility
 budget revision with existing commitments. Do not derive refund authority
 from this preflight journal.
+
+## Phase 4B3B.1: exact historical Claim device coverage
+
+The next isolated preflight can validate the complete device set of **one**
+historical DRA Claim, not a complete Allocation. The existing binding store
+supports a single generated Claim, direct non-shared device request and a
+single placed Pod; its immutable snapshot cannot establish that every
+physical GPU/host charged by the thermal demand belongs to this Claim.
+No authoritative Allocation terminal transition is implemented here.
+
+- `ReadPinnedPreDeleteDRASnapshotSameTx` reads the existing immutable
+  PostgreSQL snapshot and CREATE pin in the caller's transaction, verifies
+  the canonical digest and exact CREATE/DELETE request lineage, and refuses a
+  missing or different pin. No caller-supplied reduced device list may define
+  the expected set. The underlying snapshot has structural provenance only.
+- `RecordThermalShadowClaimCoverage` requires a bounded batch of exactly
+  one independently signed, recorded receipt per device in the stored
+  Claim epoch (same cluster, Pod, Node, Claim UID/resourceVersion,
+  snapshot and CREATE/DELETE identifiers). Reject omissions, duplicates,
+  extra devices and inconsistent Kueue/Pod/Claim absence views; the source
+  registry and exact journal correlation are still required for each event.
+  The caller must independently authorize the scope and source/cluster
+  identity; the snapshot itself does not pin a cluster or authenticate a driver.
+- Use one READ COMMITTED transaction and the existing per-device preflight
+  writer, with source locks acquired in deterministic source/key order. Each
+  operation, scope and durable absence is independently matched under the
+  existing reservation/operation fences. Revalidate every source and
+  receipt at the live database clock after all appends and lock waits. Any
+  error rolls back all new preflights; already committed history remains.
+  Replay of the complete still-current set appends zero records; there is
+  no renewal. Version changes and source revocation deny replay.
+- The return count is the number of new **per-device history rows**, not
+  release authority. There is no separate claim-completion authority/table,
+  no reinterpretation of a historical preflight count as current coverage,
+  and no change to the shadow accounting sum. All facility/domain/CDU
+  charges remain held even if the full pinned Claim batch validates.
+
+The mandatory disposable PostgreSQL acceptance now uses two fixture devices
+in a persisted pre-delete binding snapshot, real restricted journal writes
+and durable DELETE absence. It requires missing/duplicate/foreign or
+inconsistent evidence denial, forged smaller manifest denial, no partial
+append when the second receipt is missing, exact replay in reverse order,
+version/revocation denial, and unchanged shared CDU charges. A completed
+run demonstrates transaction and identity invariants, not actual driver
+execution or physical cooling safety.
+
+Remaining gates: trusted complete Placement/Allocation device and host
+manifest (including multi-Pod, multi-Claim and non-DRA workloads), binding
+of that manifest to the charged thermal demand/topology, independently
+authenticated physical deallocation and authoritative terminal lifecycle
+evidence. A whole-Allocation refund and budget revision rollover remain
+blocked until these are established. No production schema, API, or OT
+control is introduced.
