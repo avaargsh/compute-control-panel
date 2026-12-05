@@ -317,3 +317,59 @@ check. No cross-node performance correlation, allocation decision, switch
 telemetry, workload attribution or bottleneck inference is introduced.
 Independent route provisioning, real hardware/driver evidence and controlled
 transport/workload measurements remain prerequisites for broader conclusions.
+
+## Cross-node RDMA measurement-window coverage (P0-E1)
+
+`ReadCrossNodeRDMAEvidence` is a read-only, unmounted join of two P0-D2
+opaque handles for one explicitly selected directional endpoint pair.
+The caller independently authorizes both complete host reports and
+provides the expected source/destination scope, local HCA name, port
+number, node GUID, a measurement interval and a verified common time
+basis. The current contract is deliberately intra-tenant,
+intra-provider and intra-cluster, requiring different Host IDs and
+different Node UIDs. Endpoint identifiers must match their own original
+report exactly; the same HCA name or GUID on different reports does
+not establish that they refer to the same physical adapter or link.
+
+The function performs fresh P0-D2 reads on **both** endpoints and
+keeps the original evidence IDs and report bytes. The selected source
+`port_xmit_data` and destination `port_rcv_data` must both contain
+`OBSERVED_DELTA` in bytes, including valid explicit zero. Missing,
+unsupported, saturated, overflowed, or discontinuous counters cannot
+satisfy the join. Each counter has its own read-time bounds (not the
+enclosing topology or full frame timestamps).
+
+Given a caller-provided nonnegative clock-offset bound `u` for each
+reader relative to the measurement interval's common clock:
+
+```text
+coverage.start = max(source.before_read_finished, destination.before_read_finished) + u
+coverage.end   = min(source.after_read_started,   destination.after_read_started)   - u
+```
+
+Require a nonempty supplied measurement interval entirely contained in
+that coverage. Zero clock uncertainty is valid only if independently
+justified; the function cannot verify clock synchronization. Shrinking
+the read-time intervals is conservative timestamp alignment, not a
+statement about when the hardware updated its counters.
+
+The resulting `ccp.network.rdma-cross-node.v1` envelope retains the
+requested measurement interval, conservative coverage, declared clock
+uncertainty, two separately scoped D2 reports with exact counter
+references, final check time and the earliest exclusive validity
+deadline. Both original deadlines bound the read attempt, and any
+shortened source recheck deadline also caps the destination read. No
+partial output on any mismatched scope/endpoint, invalid counter/window,
+failed recheck, timeout or cancellation.
+
+This checks **measurement-window coverage only**. The caller's
+interval does not demonstrate that a benchmark actually ran. Raw
+increments remain tied to their own sampling spans, not the coverage
+intersection; subtracting Tx/Rx, calculating packet loss, attributing
+traffic to a benchmark, or inferring measured bandwidth, path
+adjacency or bottlenecks is not justified. No active network probe,
+benchmark execution, vendor/clock attestation, scheduler, exporter,
+persistent store, or cross-cluster support is introduced. Actual
+controlled two-node/collective measurements, independently provisioned
+endpoints, clock validation, and switch/transport/workload evidence
+remain necessary for performance conclusions.
