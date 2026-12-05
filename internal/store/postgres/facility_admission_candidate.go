@@ -88,6 +88,9 @@ func (r *Repository) assessFacilityAdmissionCandidate(ctx context.Context, p fac
 		if err != nil {
 			return false, err
 		}
+		if err := requireFacilityTelemetryCandidate(ctx, tx, l); err != nil {
+			return false, err
+		}
 		proof := receipts[d.Domain]
 		if l.snapshot.Revision != d.Revision || l.digest != proof.digest ||
 			!l.validUntil.Equal(proof.validUntil) || l.qualificationState != "QUALIFIED" ||

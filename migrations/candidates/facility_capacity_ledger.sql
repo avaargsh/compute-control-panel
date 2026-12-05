@@ -13,6 +13,13 @@ CREATE TABLE public.compute_facility_capacity_domains (
     actual_managed_watts BIGINT CHECK (actual_managed_watts >= 0),
     evidence_digest TEXT NOT NULL CHECK (evidence_digest ~ '^sha256:[a-f0-9]{64}$'),
     valid_until TIMESTAMPTZ NOT NULL CHECK (isfinite(valid_until)),
+    -- Explicit candidate trust mode. FIXTURE is only for disposable tests.
+    telemetry_mode TEXT NOT NULL CHECK (telemetry_mode IN ('FIXTURE','SIGNED')),
+    telemetry_source_id TEXT CHECK (length(telemetry_source_id) BETWEEN 1 AND 256 AND btrim(telemetry_source_id)=telemetry_source_id),
+    telemetry_public_key BYTEA CHECK (octet_length(telemetry_public_key)=32),
+    telemetry_source_state TEXT CHECK (telemetry_source_state IN ('ACTIVE','REVOKED')),
+    CHECK ((telemetry_mode='FIXTURE' AND num_nonnulls(telemetry_source_id,telemetry_public_key,telemetry_source_state)=0)
+           OR (telemetry_mode='SIGNED' AND num_nonnulls(telemetry_source_id,telemetry_public_key,telemetry_source_state)=3)),
     -- Independent site qualification; telemetry cannot substitute for a
     -- qualification receipt. Only administrative fixture inputs exist here.
     qualification_state TEXT NOT NULL DEFAULT 'UNQUALIFIED'
@@ -24,6 +31,23 @@ CREATE TABLE public.compute_facility_capacity_domains (
     PRIMARY KEY (domain_id, kind),
     CHECK (num_nonnulls(qualification_evidence_type,qualification_revision,qualification_evidence_digest,qualification_valid_until) IN (0,4)),
     CHECK (qualification_state<>'QUALIFIED' OR qualification_revision IS NOT NULL)
+);
+
+-- Immutable-by-contract signed observations; projected domain updates and
+-- sample inserts commit together. No runtime grants or source rotation path.
+CREATE TABLE public.compute_facility_telemetry_samples (
+    domain_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    revision BIGINT NOT NULL CHECK (revision>0),
+    source_id TEXT NOT NULL,
+    observed_at TIMESTAMPTZ NOT NULL CHECK (isfinite(observed_at)),
+    valid_until TIMESTAMPTZ NOT NULL CHECK (isfinite(valid_until)),
+    evidence_digest TEXT NOT NULL CHECK (evidence_digest ~ '^sha256:[a-f0-9]{64}$'),
+    payload BYTEA NOT NULL CHECK (octet_length(payload) BETWEEN 1 AND 8192),
+    signature BYTEA NOT NULL CHECK (octet_length(signature)=64),
+    PRIMARY KEY (domain_id,kind,revision),
+    FOREIGN KEY (domain_id,kind) REFERENCES public.compute_facility_capacity_domains(domain_id,kind),
+    CHECK (observed_at<valid_until AND valid_until-observed_at<=interval '2 minutes')
 );
 
 -- Administrative pre-placement envelope, scoped to exact accepted request.
@@ -145,6 +169,7 @@ CREATE TABLE public.compute_facility_capacity_observations (
 );
 
 REVOKE ALL ON public.compute_facility_capacity_domains,
+    public.compute_facility_telemetry_samples,
     public.compute_facility_placement_envelopes,
     public.compute_facility_capacity_reservations,
     public.compute_facility_capacity_accounting,

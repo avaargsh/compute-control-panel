@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"crypto/ed25519"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -56,9 +57,9 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 		t.Helper()
 		exec(`INSERT INTO public.compute_facility_capacity_domains
 			(domain_id,kind,revision,rated_watts,qualified_watts,operational_watts,safety_margin_watts,
-			 unmanaged_watts,actual_managed_watts,evidence_digest,valid_until,
+			 unmanaged_watts,actual_managed_watts,evidence_digest,valid_until,telemetry_mode,
 			 qualification_state,qualification_evidence_type,qualification_revision,qualification_evidence_digest,qualification_valid_until)
-			VALUES($1,$2,1,$3,$3,$3,0,0,0,'sha256:' || repeat('a',64),clock_timestamp()+interval '10 minutes',
+			VALUES($1,$2,1,$3,$3,$3,0,0,0,'sha256:' || repeat('a',64),clock_timestamp()+interval '10 minutes','FIXTURE',
 			 'QUALIFIED','REAL',1,'sha256:' || repeat('b',64),clock_timestamp()+interval '10 minutes')`, id, kind, limit)
 		return facilityDemand{Domain: facility.Domain{ID: id, Kind: kind}, Revision: 1, Watts: 10_000}
 	}
@@ -540,6 +541,149 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 	exec("DELETE FROM public.compute_facility_placement_envelopes WHERE allocation_id=$1", noPlan.AllocationID)
 	assertDenied(noPlan, errFacilityFence)
 	assertCount(noPlan.AllocationID, 0)
+	// Signed domain inputs are provisioned only in this disposable candidate.
+	// The signature is not physical measurement evidence: these are synthetic
+	// signed samples, not meter/CDU observations.
+	provisionTelemetry := func(d facilityDemand) ed25519.PrivateKey {
+		t.Helper()
+		pub, key, err := ed25519.GenerateKey(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		exec(`UPDATE public.compute_facility_capacity_domains SET telemetry_mode='SIGNED',
+			telemetry_source_id=$2,telemetry_public_key=$3,telemetry_source_state='ACTIVE'
+			WHERE domain_id=$1 AND kind=$4`, d.Domain.ID, "meter-"+d.Domain.ID, []byte(pub), d.Domain.Kind)
+		return key
+	}
+	makeSample := func(d facilityDemand, rev, watts int64) facility.TelemetrySample {
+		t.Helper()
+		var at time.Time
+		if err := db.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		zero := int64(0)
+		return facility.TelemetrySample{SourceID: "meter-" + d.Domain.ID, DomainID: d.Domain.ID, Kind: d.Domain.Kind,
+			Revision: rev, ObservedAt: at, ValidUntil: at.Add(time.Minute), Quality: facility.TelemetryGood,
+			OperationalWatts: watts, UnmanagedWatts: &zero, ActualManagedWatts: &zero}
+	}
+	signTelemetry := func(sample facility.TelemetrySample, key ed25519.PrivateKey) []byte {
+		t.Helper()
+		payload, err := facility.CanonicalTelemetry(sample)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ed25519.Sign(key, payload)
+	}
+	applyTelemetry := func(sample facility.TelemetrySample, key ed25519.PrivateKey, wantChange bool, wantErr error) {
+		t.Helper()
+		changed, err := repo.applyFacilityTelemetryCandidate(ctx, sample, signTelemetry(sample, key))
+		if changed != wantChange || !errors.Is(err, wantErr) {
+			t.Fatalf("telemetry revision %d: changed=%t err=%v want %t %v", sample.Revision, changed, err, wantChange, wantErr)
+		}
+	}
+	mp := seed("signed-meter-power", facility.Power, 100_000)
+	mc := seed("signed-meter-cooling", facility.Cooling, 100_000)
+	pkey, ckey := provisionTelemetry(mp), provisionTelemetry(mc)
+	missingTelemetry := newRequest(mp, mc)
+	assertDenied(missingTelemetry, errFacilityFence)
+	powerSample := makeSample(mp, 2, 40_000)
+	coolingSample := makeSample(mc, 2, 40_000)
+	applyTelemetry(powerSample, ckey, false, errFacilityFence)
+	badSample := powerSample
+	badSample.SourceID = "foreign-meter"
+	applyTelemetry(badSample, pkey, false, errFacilityFence)
+	badSample = powerSample
+	badSample.OperationalWatts = 100_001
+	applyTelemetry(badSample, pkey, false, errFacilityFence)
+	badSample = powerSample
+	badSample.ObservedAt = powerSample.ObservedAt.Add(time.Minute)
+	badSample.ValidUntil = badSample.ObservedAt.Add(time.Minute)
+	applyTelemetry(badSample, pkey, false, errFacilityFence)
+	badSample = powerSample
+	badSample.ObservedAt = powerSample.ObservedAt.Add(-2 * time.Minute)
+	badSample.ValidUntil = badSample.ObservedAt.Add(time.Minute)
+	applyTelemetry(badSample, pkey, false, errFacilityFence)
+	// Two independent connections submit the same verified sample. Domain
+	// serialization and immutable revision identity must yield one update.
+	signedResults := make(chan result, 2)
+	sig := signTelemetry(powerSample, pkey)
+	for _, writer := range []*Repository{repo, reconnected} {
+		go func() {
+			changed, err := writer.applyFacilityTelemetryCandidate(ctx, powerSample, sig)
+			signedResults <- result{created: changed, err: err}
+		}()
+	}
+	var updates int
+	for range 2 {
+		got := <-signedResults
+		if got.err != nil {
+			t.Fatal(got.err)
+		}
+		if got.created {
+			updates++
+		}
+	}
+	if updates != 1 {
+		t.Fatalf("concurrent telemetry replay wrote %d times", updates)
+	}
+	applyTelemetry(coolingSample, ckey, true, nil)
+	applyTelemetry(powerSample, pkey, false, nil)
+	badSample = powerSample
+	badSample.OperationalWatts--
+	applyTelemetry(badSample, pkey, false, errFacilityFence)
+	badSample = powerSample
+	badSample.Revision++
+	applyTelemetry(badSample, pkey, false, errFacilityFence)
+	mp.Revision, mc.Revision = 2, 2
+	signedHold := newRequest(mp, mc)
+	// A changed projection with the same revision and digest is not evidence.
+	exec("UPDATE public.compute_facility_capacity_domains SET operational_watts=39999 WHERE domain_id=$1", mp.Domain.ID)
+	assertDenied(signedHold, errFacilityFence)
+	exec("UPDATE public.compute_facility_capacity_domains SET operational_watts=40000 WHERE domain_id=$1", mp.Domain.ID)
+	if changed, err := repo.reserveFacilityCandidate(ctx, signedHold); !changed || err != nil {
+		t.Fatalf("signed reserve: %t %v", changed, err)
+	}
+	assertState(signedHold, "RESERVED", 2)
+	exec("UPDATE public.compute_facility_capacity_domains SET telemetry_source_state='REVOKED' WHERE domain_id=$1", mp.Domain.ID)
+	assertCommitDenied(signedHold, errFacilityFence)
+	applyTelemetry(makeSample(mp, 3, 40000), pkey, false, errFacilityFence)
+	assertState(signedHold, "RESERVED", 2)
+	exec("UPDATE public.compute_facility_capacity_domains SET telemetry_source_state='ACTIVE' WHERE domain_id=$1", mp.Domain.ID)
+	// A signed outage is accepted as new evidence but blocks new decisions.
+	outage := makeSample(mp, 3, 0)
+	outage.Quality = facility.TelemetryUnavailable
+	outage.UnmanagedWatts, outage.ActualManagedWatts = nil, nil
+	applyTelemetry(outage, pkey, true, nil)
+	assertCommitDenied(signedHold, errFacilityFence)
+	mp.Revision = 3
+	assertDenied(newRequest(mp, mc), errFacilityFence)
+	applyTelemetry(powerSample, pkey, false, errFacilityFence)
+	assertState(signedHold, "RESERVED", 2)
+	// Failed projection update rolls the append-only sample back.
+	exec(`ALTER TABLE public.compute_facility_capacity_domains ADD CONSTRAINT fixture_telemetry_projection_failure
+		CHECK (domain_id<>'signed-meter-power' OR revision<>4)`)
+	recoverySample := makeSample(mp, 4, 40_000)
+	pgErr = nil
+	if changed, err := repo.applyFacilityTelemetryCandidate(ctx, recoverySample, signTelemetry(recoverySample, pkey)); changed || !errors.As(err, &pgErr) || pgErr.ConstraintName != "fixture_telemetry_projection_failure" {
+		t.Fatalf("telemetry rollback: %t %v", changed, err)
+	}
+	exec("ALTER TABLE public.compute_facility_capacity_domains DROP CONSTRAINT fixture_telemetry_projection_failure")
+	var samples int
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM public.compute_facility_telemetry_samples WHERE domain_id=$1", mp.Domain.ID).Scan(&samples); err != nil || samples != 2 {
+		t.Fatalf("durable samples after rollback: %d %v", samples, err)
+	}
+	applyTelemetry(recoverySample, pkey, true, nil)
+	mp.Revision = 4
+	freshSigned := newRequest(mp, mc)
+	if changed, err := reconnected.reserveFacilityCandidate(ctx, freshSigned); !changed || err != nil {
+		t.Fatalf("fresh signed reserve after reconnect: %t %v", changed, err)
+	}
+	if changed, err := reconnected.commitFacilityCandidate(ctx, freshSigned); !changed || err != nil {
+		t.Fatalf("fresh signed commit: %t %v", changed, err)
+	}
+	assertState(signedHold, "RESERVED", 2)
+	assertState(freshSigned, "COMMITTED", 2)
+	t.Log("facility_telemetry_candidate=PASS postgres=real signed_scope=verified monotonic=verified projection_atomic=verified outage_denied=true held_retained=true production=false")
 	t.Log("facility_topology_candidate=PASS postgres=real scoped_hosts=verified full_union=verified receipt_pinned=true revoked_held=true production=false")
 	t.Log("facility_qualification_candidate=PASS postgres=real non_real_denied=true receipt_pinned=true concurrent_revocation=denied held_retained=true production=false")
 
@@ -816,6 +960,14 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 	// establish real GPU absence; the candidate consumes no caller evidence.
 	rp := seed("h-release-power", facility.Power, 10_000)
 	rc := seed("i-release-cooling", facility.Cooling, 10_000)
+	releaseKey := provisionTelemetry(rc)
+	releaseSample := makeSample(rc, 2, 10_000)
+	applyTelemetry(releaseSample, releaseKey, true, nil)
+	releasePayload, err := facility.CanonicalTelemetry(releaseSample)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc.Revision = 2
 	release := newRequest(rp, rc)
 	for _, step := range []func(context.Context, facilityReserveRequest) (bool, error){repo.reserveFacilityCandidate, repo.commitFacilityCandidate} {
 		if changed, err := step(ctx, release); !changed || err != nil {
@@ -862,6 +1014,9 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 	// Recheck the exact COMMITTED budgets, without another capacity deduction.
 	ap := seed("admission-power", facility.Power, 10_000)
 	ac := seed("admission-cooling", facility.Cooling, 10_000)
+	admissionKey := provisionTelemetry(ac)
+	applyTelemetry(makeSample(ac, 2, 10_000), admissionKey, true, nil)
+	ac.Revision = 2
 	admission := newRequest(ap, ac)
 	for _, step := range []func(context.Context, facilityReserveRequest) (bool, error){repo.reserveFacilityCandidate, repo.commitFacilityCandidate} {
 		if changed, err := step(ctx, admission); !changed || err != nil {
@@ -922,6 +1077,10 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 	}
 	assess(admission, e, nil)
 	assess(admission, e, nil) // no new deduction on repeated assessment
+	exec("UPDATE public.compute_facility_capacity_domains SET telemetry_source_state='REVOKED' WHERE domain_id=$1", ac.Domain.ID)
+	assess(admission, e, errFacilityFence)
+	exec("UPDATE public.compute_facility_capacity_domains SET telemetry_source_state='ACTIVE' WHERE domain_id=$1", ac.Domain.ID)
+	assess(admission, e, nil)
 	// Even the pinned suspended Job cannot turn a stale topology receipt into
 	// a fresh quota-pending decision. The commitment remains fully charged.
 	exec("UPDATE public.compute_facility_placement_envelopes SET topology_revision=2 WHERE allocation_id=$1", admission.AllocationID)
@@ -1074,6 +1233,7 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 	// consuming a durable terminal result. New admission still fails closed.
 	exec("UPDATE public.compute_facility_capacity_domains SET revision=2,valid_until=clock_timestamp()-interval '1 second',qualification_state='REVOKED' WHERE domain_id=$1", rp.Domain.ID)
 	exec("UPDATE public.compute_facility_placement_envelopes SET state='REVOKED',valid_until=clock_timestamp()-interval '1 second' WHERE allocation_id=$1", release.AllocationID)
+	exec("UPDATE public.compute_facility_capacity_domains SET telemetry_source_state='REVOKED' WHERE domain_id=$1", rc.Domain.ID)
 	exec(`ALTER TABLE public.compute_facility_capacity_reservations ADD CONSTRAINT fixture_release_failure
 		CHECK (domain_id<>'i-release-cooling' OR state<>'RELEASED')`)
 	pgErr = nil
@@ -1105,8 +1265,8 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 	var releasedCount int
 	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM public.compute_facility_capacity_reservations
 		WHERE allocation_id=$1 AND state='RELEASED' AND release_event_id=$2 AND release_evidence_digest='sha256:' || repeat('d',64)
-		AND released_at>=committed_at AND evidence_digest='sha256:' || repeat('a',64)
-		AND qualification_evidence_type='REAL' AND qualification_revision=1 AND qualification_evidence_digest='sha256:' || repeat('b',64)`, release.AllocationID, eventID).Scan(&releasedCount); err != nil || releasedCount != 2 {
+		AND released_at>=committed_at AND ((kind='POWER' AND evidence_digest='sha256:' || repeat('a',64)) OR (kind='COOLING' AND evidence_digest=$3))
+		AND qualification_evidence_type='REAL' AND qualification_revision=1 AND qualification_evidence_digest='sha256:' || repeat('b',64)`, release.AllocationID, eventID, telemetryDigest(releasePayload)).Scan(&releasedCount); err != nil || releasedCount != 2 {
 		t.Fatalf("release receipts %d: %v", releasedCount, err)
 	}
 	if changed, err := repo.releaseFacilityCandidate(ctx, release, eventID); changed || err != nil {
@@ -1124,6 +1284,10 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 	competitor.Demands[0].Revision = 3
 	assertDenied(competitor, errFacilityFence)
 	exec("UPDATE public.compute_facility_capacity_domains SET qualification_state='QUALIFIED',qualification_revision=2 WHERE domain_id=$1", rp.Domain.ID)
+	assertDenied(competitor, errFacilityFence) // signed source still revoked
+	exec("UPDATE public.compute_facility_capacity_domains SET telemetry_source_state='ACTIVE' WHERE domain_id=$1", rc.Domain.ID)
+	applyTelemetry(makeSample(rc, 3, 10_000), releaseKey, true, nil)
+	competitor.Demands[1].Revision = 3
 	// An unexpected physical load still blocks reuse even after the
 	// accounting release. Only a new proven budget can authorize a claim.
 	exec("UPDATE public.compute_facility_capacity_domains SET actual_managed_watts=1 WHERE domain_id=$1", rp.Domain.ID)
@@ -1182,6 +1346,7 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 	}
 	for _, query := range []string{
 		"SELECT count(*) FROM public.compute_facility_placement_envelopes",
+		"SELECT count(*) FROM public.compute_facility_telemetry_samples",
 		"SELECT count(*) FROM public.compute_facility_capacity_accounting",
 		"SELECT count(*) FROM public.compute_facility_capacity_observations",
 	} {
