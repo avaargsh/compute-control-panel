@@ -1520,7 +1520,14 @@ bash scripts/pd_jobset_dra_kind_smoke.sh
 bash scripts/pd_jobset_activation_gate_kind_smoke.sh
 # Actual GET/CREATE-only ServiceAccount HTTPS, in-memory pin fixture only.
 bash scripts/pd_jobset_provider_kind_smoke.sh
-# Real PG16 + canonical staging child, SIGKILL and inspect-first, no hardware.
+# Expose only this disposable PG container on the private Kind Docker
+# network, not a host-published remote listener. The Pod uses restricted
+# credentials with the same DB, reaching it through its private address.
+docker network connect kind "$pg_name"
+pd_pod_pg_host="$(docker inspect --format '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$pg_name")"
+[[ "$pd_pod_pg_host" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+# Real PG16 + canonical staging child, installed Deployment cleanup and recovery, no hardware.
+CCP_PD_KIND_POD_PG_HOST="$pd_pod_pg_host" \
 CCP_PD_KIND_ADMIN_DSN="$binding_dsn" \
 CCP_PD_KIND_BINDING_DSN="$binding_role_dsn" \
 CCP_PD_KIND_API_URL="https://${api_host}:${api_port}" \

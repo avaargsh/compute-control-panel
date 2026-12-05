@@ -3,6 +3,7 @@ package pdstaging
 import (
 	"context"
 	"crypto/rand"
+	"fmt"
 	"strings"
 	"time"
 
@@ -51,7 +52,7 @@ func (w *CleanupWorker) ReconcileEvent(ctx context.Context, eventID string) (ope
 	defer cancel()
 	s, err := w.repo.GetAcceptedPDCleanupEvent(ctx, w.owner, eventID)
 	if err != nil {
-		return operation.Operation{}, err
+		return operation.Operation{}, fmt.Errorf("resolve accepted cleanup: %w", err)
 	}
 	plan, req, err := cleanupPlanAndRequest(s, w.owner, w.cfg)
 	if err != nil {
@@ -65,14 +66,17 @@ func (w *CleanupWorker) ReconcileEvent(ctx context.Context, eventID string) (ope
 	case operation.Pending:
 		claimed, err := w.repo.ClaimPDCleanupOperation(ctx, w.owner, s.Promotion.IntentID, o.Version, w.worker, w.ttl)
 		if err != nil {
-			return operation.Operation{}, err
+			return operation.Operation{}, fmt.Errorf("claim cleanup: %w", err)
 		}
 		started, err := w.repo.StartPDCleanupOperation(ctx, w.owner, s.Promotion.IntentID, claimed.Operation.Version, w.worker, claimed.Operation.FenceToken)
 		if err != nil {
-			return operation.Operation{}, err
+			return operation.Operation{}, fmt.Errorf("start cleanup: %w", err)
 		}
 		result, err := CleanupInertPDJobSet(ctx, w.repo, w.owner, s.Promotion.IntentID, started.Operation.Version, w.worker, started.Operation.FenceToken, w.cfg)
-		return result.Operation, err
+		if err != nil {
+			return result.Operation, fmt.Errorf("apply fenced cleanup: %w", err)
+		}
+		return result.Operation, nil
 	case operation.Leased, operation.InFlight, operation.Reconciling:
 		o, err = w.repo.ExpireOperationLease(ctx, o.TenantID, o.ID, o.Version)
 		if err != nil {

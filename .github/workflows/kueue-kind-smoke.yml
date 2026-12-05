@@ -14,6 +14,7 @@ on:
       - 'scripts/kueue_relist_quota_snapshot.jq'
       - '.github/scripts/test_kueue_relist_quota.py'
       - 'migrations/candidates/delete_worker_role.sql'
+      - 'migrations/candidates/pd_cleanup_worker_role.sql'
       - 'scripts/dra_example_kind_smoke.sh'
       - 'scripts/kueue_dra_quota_kind_smoke.sh'
       - 'scripts/pd_jobset_dra_kind_smoke.sh'
@@ -39,6 +40,13 @@ on:
       - 'scripts/podresources_identity_kind_smoke.sh'
       - 'internal/store/postgres/pd_*.go'
       - 'cmd/pd-jobset-provider-smoke/**'
+      - 'cmd/ccp-pd-cleanup/**'
+      - 'Dockerfile.pd-cleanup'
+      - 'charts/ccp-pd-cleanup/**'
+      - '.dockerignore'
+      - 'scripts/build-date.sh'
+      - 'go.mod'
+      - 'go.sum'
   workflow_dispatch:
 
 concurrency:

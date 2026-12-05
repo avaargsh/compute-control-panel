@@ -83,11 +83,11 @@ make demo
 
 `git rev-parse HEAD` in the checkout used for these commands printed `57a4f77f1cd6f0f93f2259a208b3823563659e30`. The Make targets were run there with Go 1.27.4.
 
-`make help` prints:
+The integrated candidate adds the source-built cleanup command. `make help` prints:
 
 ```text
 Targets:
-  make build  - compile ccp-demo, ccp-console, compute-control-panel, migrate, and kueue-observe into bin/
+  make build  - compile ccp-demo, ccp-console, compute-control-panel, migrate, kueue-observe, and ccp-pd-cleanup into bin/
                VERSION defaults to git describe --tags --always --dirty, or dev when git is unavailable.
                Override with: make build VERSION=<version>
   make package - build an unsigned native Linux candidate bundle in dist/ (clean source, no bin/)
@@ -99,7 +99,7 @@ Targets:
 
 Observed results on this checkout:
 
-- `make build` wrote `bin/ccp-demo`, `bin/ccp-console`, `bin/compute-control-panel`, `bin/migrate`, and `bin/kueue-observe`. [`.gitignore`](.gitignore) ignores `/bin/` and `/dist/`.
+- `make build` wrote `bin/ccp-demo`, `bin/ccp-console`, `bin/compute-control-panel`, `bin/migrate`, and `bin/kueue-observe`. [`.gitignore`](.gitignore) ignores `/bin/` and `/dist/`. The integrated candidate also builds `bin/ccp-pd-cleanup` from source; see [PD cleanup worker operation](docs/operations/PD-CLEANUP-WORKER.md). The five-binary candidate bundle is unchanged.
 - `make lint` ran `gofmt -l .`, `go vet ./...`, and `go mod verify`, and ended with `all modules verified`.
 - `make test` exited 0. Every package with tests reported `ok`. `cmd/migrate` reported `ok`. `cmd/pd-jobset-provider-smoke`, `internal/identity`, and `internal/pdtest` reported `[no test files]`. This non-verbose run does not print skip text. Packages that need PostgreSQL or kind were not exercised. This is the race command from Go validation, not the full workflow: the workflow also migrates PostgreSQL 16 and repeats the SIGKILL recovery test.
 - `make demo` stays in the foreground. Make prints `Starting synthetic Demo Console. Open http://127.0.0.1:8081 in a browser on this machine.` and `This process is not production, is not authenticated, and rejects non-loopback binds.` The process then prints `CCP Demo — synthetic observations only: http://127.0.0.1:8081` and `No production credentials, devices or Kubernetes resources are accessed.` The command is `go run ./cmd/ccp-demo -addr 127.0.0.1:8081`. It accepts only a `127.0.0.1` bind. Open `http://127.0.0.1:8081` on the same machine. A headless load of that URL showed Dashboard, Clusters, and GPUs navigation and the banner `模拟数据 · 非真实 GPU 监控`, with source `synthetic/demo`. It is not an authenticated console.
