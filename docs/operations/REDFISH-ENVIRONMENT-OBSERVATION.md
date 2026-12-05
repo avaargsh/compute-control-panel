@@ -725,3 +725,90 @@ non-DRA workloads. Actual placement may differ from the signed proposal:
 neither the proposal nor its conserved charge sum proves the entire Allocation
 was released. Whole-Allocation terminal authority, physical deallocation,
 reconciliation and refunds are still held.
+
+## Phase 4A-power: joint declared electrical and cooling budget
+
+The same immutable FacilityTopology now supports an independent electrical
+budget projection before any production capacity ledger or admission effect.
+The tests use synthetic operator declarations, not a power meter, BMC rating,
+PDU/UPS register map, or physical GPU workload.
+
+- `AssessPowerBudget` accepts explicitly declared, current, facility-local
+  electrical envelopes and same-snapshot managed commitments in integer watts.
+  Each host's incremental upper bound is independently supplied and charged
+  once to the facility, its rack, and every provisioned power domain (including
+  upstream shared constraints and redundant feeds). Rack and domain IDs are
+  distinct scope kinds; another facility cannot supply a matching domain by
+  name. Physical load sharing, line/phase limits and N+1 derating are not
+  inferred; provisioning must enumerate all required domains and declare
+  conservative envelopes.
+- Headroom is `max(0, envelope - committed)`, where commitments must include
+  accepted-but-not-yet-started and active managed demand exactly once. Invalid,
+  missing, foreign, duplicate, expired, future or overflowing declarations
+  return UNPROVEN with no partial constraints. Explicit zero headroom is a
+  valid closed envelope, not missing data. Scope charges are explanatory and
+  must not be summed across different levels as total power.
+- Example: two 7.5 kW demands each fit a shared 12 kW feed in isolation, but
+  together require 15 kW and exceed the declared headroom by 3 kW. The same
+  two hosts can independently declare 16 kW of incremental heat. A joint
+  assessment checks both dimensions, never adds electrical watts and thermal
+  watts, and retains separate constraint results and provenance.
+- `AssessFacilityBudget` requires the exact same declared host set, topology,
+  facility and demand/placement revision for both assessments. It returns
+  WITHIN_DECLARED_BUDGET only when both dimensions fit, EXCEEDS_DECLARED_BUDGET
+  if either exceeds, or UNPROVEN on a missing/unproven/mismatched dimension;
+  expiry is the earlier of both assessment expiries. Every result has
+  `Admitted=false`. Shared revision strings correlate caller declarations;
+  they are not authenticated allocation identity. Electrical evidence is not
+  signed or independently verified by this arithmetic. The existing signed
+  thermal reservation and release contracts are unchanged.
+
+This is an unmounted, read-only candidate. It is not a reservation, a verified
+facility capacity signal, Kueue AdmissionCheck, phase/current or hydraulic
+safety proof, or authorization to write power/cooling equipment. A later
+candidate must independently authenticate power budgets and workload bounds,
+pin topology content and existing Allocation identity, integrate both
+constraint sets in one facility-serialized durable reservation transaction
+before dispatch, and retain holds until independently proven release.
+
+### Joint signed evidence (candidate, not admission)
+
+`AssessSignedFacilityBudget` verifies four domain-separated v1 Ed25519
+declarations in one evaluation using independently provided current policies.
+The existing thermal v1 signature format is unchanged.
+
+- The electrical budget signs a facility-local topology content digest
+  (`BudgetTopologyDigest`) covering the revision, exact HostIdentity scopes,
+  racks, canonical electrical/cooling domain membership, and configured
+  BMC/CDU source, resource and canonical origin identities. Shared CDUs are
+  represented once. Ordering is deterministic. Credentials, TLS clients and
+  sensor data are excluded. Reusing a revision with different route content
+  no longer passes against an unchanged independently provisioned digest.
+  This is a pin of operator declarations, not hardware or wiring attestation.
+- The electrical demand signs the exact electrical budget payload SHA-256,
+  both exact cooling payload SHA-256 values and the existing independently
+  read `ThermalAllocationBinding` (Workload/Allocation/CREATE request digests,
+  generation and current pristine pending CREATE versions). A different but
+  validly signed thermal snapshot cannot be composed with a stale electrical
+  claim. Both demand declarations must still name the exact same host set,
+  facility, topology revision and placement revision.
+- Facility budget authorities are separated from demand authorities across
+  both dimensions (authority ID, key ID and public key). Independent policy
+  pins, authority/key validity and bounded evidence age are checked at one
+  assessment time; the joint expiry is the earliest electrical or cooling
+  expiry. Inputs, returned constraints and retained exact electrical
+  payload/signature accessors cannot mutate the verified receipt.
+- No result is returned on missing/expired or contradictory claims. Fitting
+  budgets remain advisory with `Admitted=false`; exceeded budgets retain
+  both independent signed constraint assessments. Passing signatures do not
+  prove source calibration or physical capacity, and the in-process receipt
+  is not a key revocation service or durable current allocation fence.
+
+Acceptance uses synthetic facility/workload declarations and real Ed25519
+keys/signature verification. No real PDU/CDU/GPU measurement is implied.
+The next required step is to bind this receipt and topology/budget digests
+into the existing facility-serialized shadow transaction, atomically persist
+both charge sets on the current CREATE fence, retain on expiry/ambiguous
+release, and prove competing reservations on PostgreSQL before an
+AdmissionCheck candidate. No database schema, production grants, endpoint,
+scheduler integration or equipment control is added by this increment.

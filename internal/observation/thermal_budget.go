@@ -93,7 +93,7 @@ type ThermalBudgetAssessment struct {
 	Admitted                                            bool // Always false: this assessment conveys no grant.
 }
 
-func validThermalDeclaration(now, observed, expires time.Time, revision, authority, evidence string) bool {
+func validBudgetDeclaration(now, observed, expires time.Time, revision, authority, evidence string) bool {
 	return !now.IsZero() && !observed.IsZero() && !observed.After(now) && now.Before(expires) &&
 		redfishID.MatchString(revision) && redfishID.MatchString(authority) && redfishID.MatchString(evidence)
 }
@@ -114,8 +114,8 @@ func (t *FacilityTopology) AssessThermalBudget(now time.Time, budget ThermalBudg
 	unproven := ThermalBudgetAssessment{Outcome: ThermalBudgetUnproven}
 	if t == nil || budget.TopologyRevision != t.revision || demand.TopologyRevision != t.revision ||
 		!redfishID.MatchString(budget.FacilityID) || demand.FacilityID != budget.FacilityID ||
-		!validThermalDeclaration(now, budget.ObservedAt, budget.ExpiresAt, budget.BudgetRevision, budget.AuthorityID, budget.EvidenceID) ||
-		!validThermalDeclaration(now, demand.ObservedAt, demand.ExpiresAt, demand.DemandRevision, demand.AuthorityID, demand.EvidenceID) ||
+		!validBudgetDeclaration(now, budget.ObservedAt, budget.ExpiresAt, budget.BudgetRevision, budget.AuthorityID, budget.EvidenceID) ||
+		!validBudgetDeclaration(now, demand.ObservedAt, demand.ExpiresAt, demand.DemandRevision, demand.AuthorityID, demand.EvidenceID) ||
 		len(demand.Hosts) == 0 || len(demand.Hosts) > len(t.routes) {
 		return unproven, ErrThermalBudgetUnproven
 	}
