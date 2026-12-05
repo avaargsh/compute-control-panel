@@ -1049,12 +1049,49 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 		JobSuspended:               true,
 		PodAbsenceObserved:         true,
 	}
-	assess := func(p facilityReserveRequest, evidence provider.KueueJobEvidence, want error) {
+	// Source credentials are independently enrolled for this Provider's
+	// registry cluster, namespace, queue and specific AdmissionCheck.
+	var clusterScope string
+	if err := db.QueryRowContext(ctx, "SELECT cluster_scope FROM public.compute_providers WHERE provider_id=$1", admission.ProviderID).Scan(&clusterScope); err != nil {
+		t.Fatal(err)
+	}
+	publicKey, privateKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(`INSERT INTO public.compute_facility_admission_sources
+		(tenant_id,provider_id,cluster_scope,namespace,source_id,key_id,check_name,cluster_queue,public_key,
+		 valid_from,valid_until,maximum_age_seconds,state)
+		VALUES($1,$2,$3,$4,'fixture-collector','key-1','ccp-facility','cq-facility',$5,
+		 clock_timestamp()-interval '5 minutes',clock_timestamp()+interval '10 minutes',2,'ACTIVE')`,
+		admission.TenantID, admission.ProviderID, clusterScope, ns, []byte(publicKey))
+	sign := func(o provider.FacilityAdmissionObservation) provider.SignedFacilityAdmissionObservation {
 		t.Helper()
-		ok, err := repo.assessFacilityAdmissionCandidate(ctx, p, evidence, "ccp-facility", "cq-facility")
+		return provider.SignedFacilityAdmissionObservation{Observation: o, Signature: ed25519.Sign(privateKey, provider.FacilityAdmissionSigningBytes(o))}
+	}
+	sourceObservation := func(evidence provider.KueueJobEvidence) provider.FacilityAdmissionObservation {
+		t.Helper()
+		var now time.Time
+		if err := db.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
+			t.Fatal(err)
+		}
+		return provider.FacilityAdmissionObservation{
+			Version: "ccp.kueue.facility-admission.v1", TenantID: admission.TenantID, ProviderID: admission.ProviderID,
+			ClusterScope: clusterScope, SourceID: "fixture-collector", KeyID: "key-1",
+			AllocationID: admission.AllocationID, CreateOperationID: admissionCreate.ID, RequestDigest: admissionCreate.RequestDigest,
+			CheckName: "ccp-facility", ClusterQueue: "cq-facility", ObservedAt: now, Evidence: evidence,
+		}
+	}
+	assessSigned := func(p facilityReserveRequest, signed provider.SignedFacilityAdmissionObservation, want error) {
+		t.Helper()
+		ok, err := repo.assessFacilityAdmissionCandidate(ctx, p, signed)
 		if ok != (want == nil) || !errors.Is(err, want) {
 			t.Fatalf("admission assessment: eligible=%t err=%v want=%v", ok, err, want)
 		}
+	}
+	assess := func(p facilityReserveRequest, evidence provider.KueueJobEvidence, want error) {
+		t.Helper()
+		assessSigned(p, sign(sourceObservation(evidence)), want)
 	}
 	assess(admission, e, errFacilityFence) // missing durable Job UID pin
 	binding, err := provider.NewPostgresKueueJobBindingStore(db)
@@ -1080,6 +1117,86 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 	exec("UPDATE public.compute_facility_capacity_domains SET telemetry_source_state='REVOKED' WHERE domain_id=$1", ac.Domain.ID)
 	assess(admission, e, errFacilityFence)
 	exec("UPDATE public.compute_facility_capacity_domains SET telemetry_source_state='ACTIVE' WHERE domain_id=$1", ac.Domain.ID)
+	// Exact snapshots are not reusable after expiration, even if the
+	// original assessment succeeded. A fresh source signature is needed.
+	receipt := sign(sourceObservation(e))
+	assessSigned(admission, receipt, nil)
+	tampered := sign(sourceObservation(e))
+	tampered.Observation.Evidence.KueueWorkload.ResourceVersion = "altered-rv"
+	assessSigned(admission, tampered, provider.ErrInvalidFacilityAdmissionEvidence)
+	forged := sign(sourceObservation(e))
+	forged.Signature[0] ^= 1
+	assessSigned(admission, forged, provider.ErrInvalidFacilityAdmissionEvidence)
+	badSource := sourceObservation(e)
+	badSource.SourceID = "unregistered"
+	assessSigned(admission, sign(badSource), provider.ErrInvalidFacilityAdmissionEvidence)
+	badSource = sourceObservation(e)
+	badSource.ClusterScope = "foreign-cluster"
+	assessSigned(admission, sign(badSource), provider.ErrInvalidFacilityAdmissionEvidence)
+	badSource = sourceObservation(e)
+	badSource.CheckName = "other-check"
+	badSource.Evidence.KueueAdmissionChecksJSON = `[{"name":"other-check","state":"Pending"}]`
+	assessSigned(admission, sign(badSource), provider.ErrInvalidFacilityAdmissionEvidence)
+	badSource = sourceObservation(e)
+	badSource.ObservedAt = badSource.ObservedAt.Add(time.Second)
+	assessSigned(admission, sign(badSource), provider.ErrInvalidFacilityAdmissionEvidence)
+	badSource = sourceObservation(e)
+	badSource.ObservedAt = badSource.ObservedAt.Add(-3 * time.Second)
+	assessSigned(admission, sign(badSource), provider.ErrInvalidFacilityAdmissionEvidence)
+	badSource = sourceObservation(e)
+	badSource.CreateOperationID = "different-create"
+	assessSigned(admission, sign(badSource), errFacilityFence)
+
+	// Hold a live domain lock after initial credential verification.
+	// Observe the real PostgreSQL wait, then wait for the assertion to
+	// age out. A pre-lock check alone would incorrectly return eligible.
+	domainBlocker, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer domainBlocker.Rollback()
+	if _, err := domainBlocker.ExecContext(ctx, `SELECT revision FROM public.compute_facility_capacity_domains
+		WHERE domain_id=$1 AND kind=$2 FOR UPDATE`, ac.Domain.ID, ac.Domain.Kind); err != nil {
+		t.Fatal(err)
+	}
+	pendingObservation := sign(sourceObservation(e))
+	admissionResults := make(chan result, 1)
+	go func() {
+		ok, err := repo.assessFacilityAdmissionCandidate(ctx, admission, pendingObservation)
+		admissionResults <- result{admission, ok, err}
+	}()
+	waitForAdmissionLock := func(pattern string) {
+		t.Helper()
+		for {
+			var waiting int
+			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM pg_catalog.pg_stat_activity
+				WHERE datname=current_database() AND pid<>pg_backend_pid() AND wait_event_type='Lock'
+				AND query LIKE $1`, pattern).Scan(&waiting); err != nil {
+				t.Fatal(err)
+			}
+			if waiting > 0 {
+				return
+			}
+			select {
+			case out := <-admissionResults:
+				t.Fatalf("assessment returned before expected lock: %t %v", out.created, out.err)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}
+	waitForAdmissionLock("%FROM public.compute_facility_capacity_domains%")
+	if _, err := db.ExecContext(ctx, "SELECT pg_sleep(2.1)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := domainBlocker.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if out := <-admissionResults; out.created || !errors.Is(out.err, provider.ErrInvalidFacilityAdmissionEvidence) {
+		t.Fatalf("expired locked assertion accepted: %t %v", out.created, out.err)
+	}
+	assessSigned(admission, receipt, provider.ErrInvalidFacilityAdmissionEvidence)
 	assess(admission, e, nil)
 	// Even the pinned suspended Job cannot turn a stale topology receipt into
 	// a fresh quota-pending decision. The commitment remains fully charged.
@@ -1116,6 +1233,44 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 	exec(`UPDATE public.compute_facility_capacity_domains SET evidence_digest='sha256:' || repeat('a',64) WHERE domain_id=$1`, ap.Domain.ID)
 	exec(`UPDATE public.compute_facility_capacity_domains SET qualification_state='REVOKED' WHERE domain_id=$1`, ac.Domain.ID)
 	assess(admission, e, errFacilityFence)
+	// Revocation wins the registry row lock. A newly signed, structurally
+	// valid observation must see the committed revocation, not an earlier
+	// policy snapshot. This changes no Allocation or capacity lifecycle.
+	exec(`UPDATE public.compute_facility_capacity_domains SET qualification_state='QUALIFIED' WHERE domain_id=$1`, ac.Domain.ID)
+	assess(admission, e, nil)
+	sourceBlocker, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sourceBlocker.Rollback()
+	if _, err := sourceBlocker.ExecContext(ctx, `UPDATE public.compute_facility_admission_sources SET state='REVOKED'
+		WHERE tenant_id=$1 AND provider_id=$2`, admission.TenantID, admission.ProviderID); err != nil {
+		t.Fatal(err)
+	}
+	revokedObservation := sign(sourceObservation(e))
+	go func() {
+		ok, err := repo.assessFacilityAdmissionCandidate(ctx, admission, revokedObservation)
+		admissionResults <- result{admission, ok, err}
+	}()
+	waitForAdmissionLock("%FROM public.compute_facility_admission_sources%")
+	if err := sourceBlocker.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if out := <-admissionResults; out.created || !errors.Is(out.err, provider.ErrInvalidFacilityAdmissionEvidence) {
+		t.Fatalf("revoked source accepted: %t %v", out.created, out.err)
+	}
+	assess(admission, e, provider.ErrInvalidFacilityAdmissionEvidence)
+	for _, forbidden := range []string{
+		"UPDATE public.compute_facility_admission_sources SET state='ACTIVE'",
+		"UPDATE public.compute_facility_admission_sources SET public_key=decode(repeat('ab',32),'hex')",
+		"DELETE FROM public.compute_facility_admission_sources",
+		"TRUNCATE public.compute_facility_admission_sources",
+	} {
+		var refusal *pgconn.PgError
+		if _, err := db.ExecContext(ctx, forbidden); !errors.As(err, &refusal) || refusal.Code != "55000" {
+			t.Fatalf("source identity/revocation was mutable: %s: %v", forbidden, err)
+		}
+	}
 	assertCount(admission.AllocationID, 2)
 	var committed int
 	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM public.compute_facility_capacity_reservations
@@ -1126,6 +1281,7 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 		admission.AllocationID).Scan(&phase, &version); err != nil || phase != "PENDING" || version != 1 {
 		t.Fatalf("assessment changed Allocation: %s %d %v", phase, version, err)
 	}
+	t.Log("facility_admission_source=PASS postgres=real signed_scope=verified tampering=denied lock_expiry=denied concurrent_revocation=denied held_retained=true production=false")
 	t.Log("facility_admission_candidate=PASS postgres=real committed_reused=true uid_pin=required denied_retained=true no_status_write=true production=false")
 
 	releaseCreate := finishCreate(release)
@@ -1346,6 +1502,7 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 	}
 	for _, query := range []string{
 		"SELECT count(*) FROM public.compute_facility_placement_envelopes",
+		"SELECT count(*) FROM public.compute_facility_admission_sources",
 		"SELECT count(*) FROM public.compute_facility_telemetry_samples",
 		"SELECT count(*) FROM public.compute_facility_capacity_accounting",
 		"SELECT count(*) FROM public.compute_facility_capacity_observations",

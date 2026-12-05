@@ -75,6 +75,51 @@ CREATE TABLE public.compute_facility_placement_envelopes (
         REFERENCES public.compute_operations (compute_operation_id, workload_id, tenant_id, provider_id, desired_generation)
 );
 
+-- Administrative source registry for signed Kueue snapshots. An asserted
+-- source label or a TLS connection alone cannot authorize this assessment.
+-- No application login, issuer, production key or Kubernetes mutation path
+-- is provisioned by this rehearsal.
+CREATE TABLE public.compute_facility_admission_sources (
+    tenant_id TEXT NOT NULL,
+    provider_id TEXT NOT NULL REFERENCES public.compute_providers(provider_id),
+    cluster_scope TEXT NOT NULL,
+    namespace TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    key_id TEXT NOT NULL,
+    check_name TEXT NOT NULL,
+    cluster_queue TEXT NOT NULL,
+    public_key BYTEA NOT NULL CHECK (octet_length(public_key)=32),
+    valid_from TIMESTAMPTZ NOT NULL CHECK (isfinite(valid_from)),
+    valid_until TIMESTAMPTZ NOT NULL CHECK (isfinite(valid_until) AND valid_until > valid_from),
+    maximum_age_seconds INTEGER NOT NULL CHECK (maximum_age_seconds BETWEEN 1 AND 60),
+    state TEXT NOT NULL CHECK (state IN ('ACTIVE','REVOKED')),
+    PRIMARY KEY (tenant_id,provider_id,cluster_scope,namespace,source_id,key_id)
+);
+
+-- A source identity cannot be replaced or revived through candidate DML.
+-- Rotation provisions a distinct key ID, while a revoked key stays recorded.
+CREATE FUNCTION public.compute_facility_admission_source_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+    IF TG_OP <> 'UPDATE' THEN
+        RAISE EXCEPTION 'facility admission source history cannot be deleted'
+            USING ERRCODE = '55000';
+    END IF;
+    IF (to_jsonb(NEW) - 'state') IS DISTINCT FROM (to_jsonb(OLD) - 'state')
+       OR (OLD.state = 'REVOKED' AND NEW.state <> 'REVOKED') THEN
+        RAISE EXCEPTION 'facility admission source identity or revocation cannot be rewritten'
+            USING ERRCODE = '55000';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER compute_facility_admission_source_row_guard
+    BEFORE UPDATE OR DELETE ON public.compute_facility_admission_sources
+    FOR EACH ROW EXECUTE FUNCTION public.compute_facility_admission_source_guard();
+CREATE TRIGGER compute_facility_admission_source_truncate_guard
+    BEFORE TRUNCATE ON public.compute_facility_admission_sources
+    FOR EACH STATEMENT EXECUTE FUNCTION public.compute_facility_admission_source_guard();
+
 -- Each entry preserves one immutable budget receipt on an existing Allocation.
 -- RESERVED and COMMITTED remain charged until a persisted terminal release
 -- result is consumed. RELEASED retains the receipt, but no longer charges.
@@ -173,4 +218,6 @@ REVOKE ALL ON public.compute_facility_capacity_domains,
     public.compute_facility_placement_envelopes,
     public.compute_facility_capacity_reservations,
     public.compute_facility_capacity_accounting,
-    public.compute_facility_capacity_observations FROM PUBLIC;
+    public.compute_facility_capacity_observations,
+    public.compute_facility_admission_sources FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.compute_facility_admission_source_guard() FROM PUBLIC;
