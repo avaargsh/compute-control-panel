@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
+
+	"github.com/avaargsh/compute-control-panel/internal/operation"
 )
 
 // releaseFacilityCandidate consumes the persisted result of the existing DRA
@@ -79,9 +81,13 @@ func (r *Repository) releaseFacilityCandidate(ctx context.Context, p facilityRes
 	}
 
 	// Validate the durable event against the exact locked terminal projections,
-	// NOT the Outbox dispatch state or any external receipt. DRA's writer owns
-	// evidence correlation; we do not duplicate its verification authority.
-	err = tx.QueryRowContext(ctx, `SELECT payload->>'evidence_digest' FROM public.compute_outbox_events
+	// NOT Outbox delivery state. DRA's writer owns evidence correlation;
+	// we additionally require its exact deterministic ID and durable causal
+	// references, not merely a terminal-shaped event with nonempty strings.
+	var deleteID, driverEventID, driverDigest, snapshotDigest, causationID, correlationID string
+	err = tx.QueryRowContext(ctx, `SELECT payload->>'evidence_digest',payload->>'delete_operation_id',
+		payload->>'driver_event_id',payload->>'driver_payload_digest',payload->>'predelete_snapshot_digest',
+		causation_id,correlation_id FROM public.compute_outbox_events
 		WHERE event_id=$1 AND tenant_id=$2 AND aggregate_id=$3
 		AND producer='compute-control-panel' AND aggregate_type='compute_allocation'
 		AND event_type='compute.allocation.released.v1' AND schema_version=1
@@ -95,12 +101,69 @@ func (r *Repository) releaseFacilityCandidate(ctx context.Context, p facilityRes
 		AND jsonb_typeof(payload->'delete_operation_id')='string' AND payload->>'delete_operation_id'<>''
 		AND jsonb_typeof(payload->'driver_event_id')='string' AND payload->>'driver_event_id'<>'' FOR SHARE`,
 		eventID, p.TenantID, p.AllocationID, p.WorkloadID, p.ProviderID, p.Generation,
-		scope.generation, scope.allocationVersion, scope.workloadVersion, boundCreate).Scan(&releaseDigest)
+		scope.generation, scope.allocationVersion, scope.workloadVersion, boundCreate).Scan(&releaseDigest, &deleteID, &driverEventID, &driverDigest, &snapshotDigest, &causationID, &correlationID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, errFacilityFence
 	}
 	if err != nil {
 		return false, err
+	}
+
+	expectedID, err := DRAReleaseCommitEventID(p.TenantID, p.AllocationID, deleteID)
+	if err != nil || eventID != expectedID {
+		return false, errFacilityFence
+	}
+	create, err := lockFacilityAcceptedCreate(ctx, tx, p)
+	if err != nil {
+		return false, err
+	}
+	if create.ID != boundCreate || create.Status != operation.Succeeded {
+		return false, errFacilityFence
+	}
+	// Keep the exact DELETE row locked without inverting Operation writer
+	// lock ordering. Its newer generation cannot reference the old Allocation.
+	var deleteVersion int64
+	err = tx.QueryRowContext(ctx, `SELECT version FROM public.compute_operations
+		WHERE tenant_id=$1 AND workload_id=$2 AND provider_id=$3 AND compute_operation_id=$4
+		AND operation_kind='DELETE' AND desired_generation=$5 AND allocation_id IS NULL FOR UPDATE NOWAIT`,
+		p.TenantID, p.WorkloadID, p.ProviderID, deleteID, scope.generation).Scan(&deleteVersion)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, errFacilityFence
+	}
+	if err != nil {
+		return false, err
+	}
+	remove, absence, err := readDurableDeleteAbsenceTx(ctx, tx, p.TenantID, deleteID)
+	if err != nil {
+		return false, err
+	}
+	if int64(remove.Version) != deleteVersion || remove.TargetResourceID != create.ProviderResourceID ||
+		remove.TargetResourceUID != create.ProviderResourceUID || absence.EventID != causationID ||
+		absence.CorrelationID != correlationID {
+		return false, errFacilityFence
+	}
+	if err := verifyDeleteAcceptanceReplay(ctx, tx, remove, boundCreate); err != nil {
+		return false, err
+	}
+	// The historical DRA commit already authenticated its sources. Do not
+	// reauthorize a completed release against today's key validity; require
+	// the immutable journal's EXACT recorded driver and snapshot references.
+	// Absence, forged digest or multiple matching records cannot free watts.
+	var matchingReceipts int
+	err = tx.QueryRowContext(ctx, `SELECT count(*) FROM public.dra_unprepare_receipt_journal
+		WHERE tenant_id=$1 AND provider_id=$2 AND allocation_id=$3 AND event_id=$4
+		AND record_payload->>'payload_sha256'=$5 AND record_payload->>'pre_delete_snapshot_digest'=$6
+		AND record_payload#>>'{release,DeleteOperationID}'=$7
+		AND record_payload#>>'{release,WorkloadID}'=$8
+		AND record_payload#>>'{release,Job,UID}'=$9
+		AND (record_payload#>>'{release,Job,Namespace}') || '/' || (record_payload#>>'{release,Job,Name}')=$10`,
+		p.TenantID, p.ProviderID, p.AllocationID, driverEventID, driverDigest, snapshotDigest, deleteID,
+		p.WorkloadID, create.ProviderResourceUID, create.ProviderResourceID).Scan(&matchingReceipts)
+	if err != nil {
+		return false, err
+	}
+	if matchingReceipts != 1 {
+		return false, errFacilityFence
 	}
 
 	// Source expiry or changed domain revision cannot manufacture a release,

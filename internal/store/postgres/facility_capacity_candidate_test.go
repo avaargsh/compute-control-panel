@@ -605,6 +605,7 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 		obs := trustedObservation(reconciling, operation.ResourcePresent)
+		obs.ResourceID = "facility-release/job-" + randomSuffix(t)
 		if err := db.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&obs.ObservedAt); err != nil {
 			t.Fatal(err)
 		}
@@ -624,23 +625,24 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 		}
 	}
 	assertReleaseDenied(release, eventID, errFacilityFence)
-	exec("UPDATE public.compute_workloads SET desired_state='DELETE_REQUESTED',desired_generation=2,observed_phase='RELEASING',version=2 WHERE workload_id=$1", release.WorkloadID)
-	exec("UPDATE public.compute_allocations SET phase='RELEASING',version=2 WHERE allocation_id=$1", release.AllocationID)
+	source := prepareFacilityReleaseFixture(t, ctx, db, repo, dsn, release, releaseCreate)
+	eventID = source.eventID
 	assertReleaseDenied(release, eventID, errFacilityFence)
 	exec("UPDATE public.compute_workloads SET observed_phase='RELEASED',observed_generation=2,version=3 WHERE workload_id=$1", release.WorkloadID)
 	exec("UPDATE public.compute_allocations SET phase='RELEASED',version=3 WHERE allocation_id=$1", release.AllocationID)
 	assertReleaseDenied(release, eventID, errFacilityFence)
-	insertReleaseEvent := func(p facilityReserveRequest, id, provider string) {
+	insertReleaseEvent := func(p facilityReserveRequest, source facilityReleaseFixture, providerID string) {
 		t.Helper()
 		exec(`INSERT INTO public.compute_outbox_events(event_id,producer,event_type,schema_version,tenant_id,aggregate_type,aggregate_id,aggregate_version,occurred_at,correlation_id,causation_id,payload)
-		VALUES($1,'compute-control-panel','compute.allocation.released.v1',1,$2,'compute_allocation',$3,99,clock_timestamp(),'fixture-correlation','fixture-absence',
+		VALUES($1,'compute-control-panel','compute.allocation.released.v1',1,$2,'compute_allocation',$3,1,clock_timestamp(),$6,$7,
 		jsonb_build_object('workload_id',$4::text,'allocation_id',$3::text,'provider_id',$5::text,'allocation_generation',1,'desired_generation',2,
 		'allocation_version',3,'workload_version',3,'phase','RELEASED','evidence_digest','sha256:' || repeat('d',64),
-		'create_operation_id',(SELECT create_operation_id FROM public.compute_facility_capacity_reservations WHERE allocation_id=$3 LIMIT 1),'delete_operation_id','fixture-delete','driver_event_id','fixture-driver',
-		'driver_payload_digest','sha256:' || repeat('e',64),'predelete_snapshot_digest','sha256:' || repeat('f',64)))`,
-			id, p.TenantID, p.AllocationID, p.WorkloadID, provider)
+		'create_operation_id',(SELECT create_operation_id FROM public.compute_facility_capacity_reservations WHERE allocation_id=$3 LIMIT 1),
+		'delete_operation_id',$8::text,'driver_event_id',$9::text,'driver_payload_digest',$10::text,'predelete_snapshot_digest',$11::text))`,
+			source.eventID, p.TenantID, p.AllocationID, p.WorkloadID, providerID, source.correlationID, source.causationID,
+			source.deleteID, source.driverEventID, source.driverDigest, source.snapshotDigest)
 	}
-	insertReleaseEvent(release, eventID, "wrong-provider")
+	insertReleaseEvent(release, source, "wrong-provider")
 	assertReleaseDenied(release, eventID, errFacilityFence)
 	exec("UPDATE public.compute_outbox_events SET payload=jsonb_set(payload,'{provider_id}',to_jsonb($2::text)) WHERE event_id=$1", eventID, release.ProviderID)
 	exec("UPDATE public.compute_outbox_events SET payload=jsonb_set(payload,'{allocation_version}','2') WHERE event_id=$1", eventID)
@@ -652,6 +654,33 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 	exec("UPDATE public.compute_outbox_events SET payload=jsonb_set(payload,'{create_operation_id}',to_jsonb('another-create'::text)) WHERE event_id=$1", eventID)
 	assertReleaseDenied(release, eventID, errFacilityFence)
 	exec("UPDATE public.compute_outbox_events SET payload=jsonb_set(payload,'{create_operation_id}',to_jsonb((SELECT create_operation_id FROM public.compute_facility_capacity_reservations WHERE allocation_id=$2 LIMIT 1))) WHERE event_id=$1", eventID, release.AllocationID)
+	// Even a terminal-shaped event must have the producer's stable event
+	// identity, the reconciled DELETE causation, and exact receipt digests.
+	forgedID := "sha256:" + strings.Repeat("f", 64)
+	exec("UPDATE public.compute_outbox_events SET event_id=$2 WHERE event_id=$1", eventID, forgedID)
+	assertReleaseDenied(release, forgedID, errFacilityFence)
+	exec("UPDATE public.compute_outbox_events SET event_id=$2 WHERE event_id=$1", forgedID, eventID)
+	exec("UPDATE public.compute_outbox_events SET causation_id='forged-delete-absence' WHERE event_id=$1", eventID)
+	assertReleaseDenied(release, eventID, errFacilityFence)
+	exec("UPDATE public.compute_outbox_events SET causation_id=$2 WHERE event_id=$1", eventID, source.causationID)
+	exec("UPDATE public.compute_outbox_events SET correlation_id='forged-correlation' WHERE event_id=$1", eventID)
+	assertReleaseDenied(release, eventID, errFacilityFence)
+	exec("UPDATE public.compute_outbox_events SET correlation_id=$2 WHERE event_id=$1", eventID, source.correlationID)
+	exec("UPDATE public.compute_outbox_events SET payload=jsonb_set(payload,'{driver_event_id}',to_jsonb('missing-receipt'::text)) WHERE event_id=$1", eventID)
+	assertReleaseDenied(release, eventID, errFacilityFence)
+	exec("UPDATE public.compute_outbox_events SET payload=jsonb_set(payload,'{driver_event_id}',to_jsonb($2::text)) WHERE event_id=$1", eventID, source.driverEventID)
+	exec("UPDATE public.compute_outbox_events SET payload=jsonb_set(payload,'{driver_payload_digest}',to_jsonb('sha256:' || repeat('0',64))) WHERE event_id=$1", eventID)
+	assertReleaseDenied(release, eventID, errFacilityFence)
+	exec("UPDATE public.compute_outbox_events SET payload=jsonb_set(payload,'{driver_payload_digest}',to_jsonb($2::text)) WHERE event_id=$1", eventID, source.driverDigest)
+	exec("UPDATE public.compute_outbox_events SET payload=jsonb_set(payload,'{predelete_snapshot_digest}',to_jsonb('sha256:' || repeat('0',64))) WHERE event_id=$1", eventID)
+	assertReleaseDenied(release, eventID, errFacilityFence)
+	exec("UPDATE public.compute_outbox_events SET payload=jsonb_set(payload,'{predelete_snapshot_digest}',to_jsonb($2::text)) WHERE event_id=$1", eventID, source.snapshotDigest)
+	// A newer DELETE version without a matching durable reconciliation
+	// cannot authorize accounting release, even with a recorded receipt.
+	exec("UPDATE public.compute_operations SET version=version+1 WHERE compute_operation_id=$1", source.deleteID)
+	assertReleaseDenied(release, eventID, operation.ErrObservation)
+	exec("UPDATE public.compute_operations SET version=version-1 WHERE compute_operation_id=$1", source.deleteID)
+
 	// The valid event alone cannot authorize a release with nonterminal rows.
 	exec("UPDATE public.compute_workloads SET observed_phase='RELEASING' WHERE workload_id=$1", release.WorkloadID)
 	assertReleaseDenied(release, eventID, errFacilityFence)
@@ -665,6 +694,28 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 	assertReleaseDenied(foreignRelease, eventID, errFacilityFence)
 	assertDenied(competitor, errFacilityCapacity)
 	assertState(release, "COMMITTED", 2)
+	deleteBlocker, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer deleteBlocker.Rollback()
+	if err := deleteBlocker.QueryRowContext(ctx, "SELECT version FROM public.compute_operations WHERE compute_operation_id=$1 FOR UPDATE", source.deleteID).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	pgErr = nil
+	if changed, err := repo.releaseFacilityCandidate(ctx, release, eventID); changed || !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+		t.Fatalf("release consumer must not wait on busy DELETE: %t %v", changed, err)
+	}
+	if err := deleteBlocker.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	assertState(release, "COMMITTED", 2)
+
+	// The original authority's terminal publication is historical; later key
+	// revocation does not undo an already committed release event.
+	exec(`INSERT INTO public.dra_unprepare_source_revocations(cluster_id,source_id,key_id,reason)
+		VALUES($1,$2,$3,'fixture historical source retired')`, source.receipt.ClusterID, source.receipt.SourceID, source.receipt.KeyID)
+
 	// Evidence expiry does not waive the terminal fence, nor does it prevent
 	// consuming a durable terminal result. New admission still fails closed.
 	exec("UPDATE public.compute_facility_capacity_domains SET revision=2,valid_until=clock_timestamp()-interval '1 second' WHERE domain_id=$1", rp.Domain.ID)
@@ -729,15 +780,16 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 	}
 	// A reservation that never reached COMMITTED is still charged until a
 	// terminal result, then released with no invented commitment timestamp.
-	reservedEvent := "sha256:" + strings.Repeat("b", 64)
-	finishCreate(competitor)
+	reservedCreate := finishCreate(competitor)
 	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM public.compute_facility_capacity_accounting WHERE allocation_id=$1 AND accounting_state='UNKNOWN'`, competitor.AllocationID).Scan(&releasedCount); err != nil || releasedCount != 2 {
 		t.Fatalf("pre-terminal reserved UNKNOWN must remain charged: %d %v", releasedCount, err)
 	}
-	exec("UPDATE public.compute_workloads SET desired_state='DELETE_REQUESTED',desired_generation=2,observed_phase='RELEASED',observed_generation=2,version=3 WHERE workload_id=$1", competitor.WorkloadID)
+	reservedSource := prepareFacilityReleaseFixture(t, ctx, db, repo, dsn, competitor, reservedCreate)
+	reservedEvent := reservedSource.eventID
+	exec("UPDATE public.compute_workloads SET observed_phase='RELEASED',observed_generation=2,version=3 WHERE workload_id=$1", competitor.WorkloadID)
 	exec("UPDATE public.compute_allocations SET phase='RELEASED',version=3 WHERE allocation_id=$1", competitor.AllocationID)
 	assertReleaseDenied(competitor, reservedEvent, errFacilityFence)
-	insertReleaseEvent(competitor, reservedEvent, competitor.ProviderID)
+	insertReleaseEvent(competitor, reservedSource, competitor.ProviderID)
 	if changed, err := repo.releaseFacilityCandidate(ctx, competitor, reservedEvent); !changed || err != nil {
 		t.Fatalf("terminal reserved release: %t %v", changed, err)
 	}
@@ -752,6 +804,7 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 	if changed, err := repo.reserveFacilityCandidate(ctx, newRequest(competitor.Demands...)); !changed || err != nil {
 		t.Fatalf("released UNKNOWN capacity reusable only with fresh budget: %t %v", changed, err)
 	}
+	t.Log("facility_release_lineage=PASS deterministic_id=true durable_delete=true exact_receipt=true forged_denied=true historical_revocation=non_actuating production=false")
 	t.Log("facility_release_candidate=PASS postgres=real terminal_outbox=verified rollback=verified exact_replay=verified fresh_reuse=verified production=false")
 	// Existing restricted runtime logins must receive no raw facility grants.
 	tx, err := db.BeginTx(ctx, nil)
