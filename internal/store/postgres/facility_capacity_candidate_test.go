@@ -1388,10 +1388,113 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 	}
 	assess(admission, e, nil)
 	assess(admission, e, nil) // no new deduction on repeated assessment
+	// The enrolled source can now issue an actual HTTPS-derived observation
+	// from the durable pin; the independent capacity transaction consumes it.
+	issued := exerciseFacilityAdmissionIssuer(t, ctx, binding, admissionCreate, e, clusterScope, privateKey)
+	assessSigned(admission, issued, nil)
+	t.Log("facility_admission_issuer=PASS postgres=real api=https_fixture durable_pin=required native_relist=verified credential_rotation=verified no_status_write=true production=false")
+	// Record the actual issuer observation from two connections. The
+	// Allocation lock serializes the historical decision without a new hold.
+	type decisionResult struct {
+		id      string
+		created bool
+		err     error
+	}
+	decisions := make(chan decisionResult, 2)
+	for _, writer := range []*Repository{repo, reconnected} {
+		go func(writer *Repository) {
+			id, created, err := writer.recordFacilityAdmissionDecisionCandidate(ctx, admission, issued)
+			decisions <- decisionResult{id, created, err}
+		}(writer)
+	}
+	first, second := <-decisions, <-decisions
+	if first.err != nil || second.err != nil || !validSHA256Digest(first.id) || first.id != second.id || first.created == second.created {
+		t.Fatalf("decision replay: %+v %+v", first, second)
+	}
+	decisionID := first.id
+	if err := reconnected.recheckFacilityAdmissionDecisionCandidate(ctx, admission, issued, decisionID); err != nil {
+		t.Fatal(err)
+	}
+	// Canonical demand order must not change the immutable basis.
+	reordered := admission
+	reordered.Demands = slices.Clone(admission.Demands)
+	slices.Reverse(reordered.Demands)
+	if id, created, err := repo.recordFacilityAdmissionDecisionCandidate(ctx, reordered, issued); err != nil || created || id != decisionID {
+		t.Fatalf("reordered decision: %s %t %v", id, created, err)
+	}
+	var journalCount int
+	var storedPayload, storedSig, storedBasis []byte
+	var storedDigest string
+	if err := db.QueryRowContext(ctx, `SELECT observation_payload,signature,basis_payload,basis_digest
+		FROM public.compute_facility_admission_decisions WHERE decision_id=$1
+		AND allocation_id=$2 AND create_operation_id=$3 AND job_uid=$4 AND job_resource_version=$5
+		AND kueue_workload_uid=$6 AND kueue_workload_resource_version=$7`,
+		decisionID, admission.AllocationID, admissionCreate.ID, issued.Observation.Evidence.Job.UID,
+		issued.Observation.Evidence.Job.ResourceVersion, issued.Observation.Evidence.KueueWorkload.UID,
+		issued.Observation.Evidence.KueueWorkload.ResourceVersion).Scan(&storedPayload, &storedSig, &storedBasis, &storedDigest); err != nil {
+		t.Fatal(err)
+	}
+	if string(storedPayload) != string(provider.FacilityAdmissionSigningBytes(issued.Observation)) ||
+		string(storedSig) != string(issued.Signature) || storedDigest != telemetryDigest(storedBasis) {
+		t.Fatal("journal does not bind exact signed snapshot and capacity basis")
+	}
+	for _, forbidden := range []string{
+		"UPDATE public.compute_facility_admission_decisions SET valid_until=valid_until",
+		"DELETE FROM public.compute_facility_admission_decisions",
+		"TRUNCATE public.compute_facility_admission_decisions",
+	} {
+		var refusal *pgconn.PgError
+		if _, err := db.ExecContext(ctx, forbidden); !errors.As(err, &refusal) || refusal.Code != "55000" {
+			t.Fatalf("decision history was mutable: %s: %v", forbidden, err)
+		}
+	}
+	assertDecisionCount := func(want int) {
+		t.Helper()
+		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM public.compute_facility_admission_decisions WHERE allocation_id=$1", admission.AllocationID).Scan(&journalCount); err != nil || journalCount != want {
+			t.Fatalf("decision count: %d want %d err %v", journalCount, want, err)
+		}
+	}
+	assertDecisionCount(1)
+	unrecorded := sign(sourceObservation(e))
+	if err := repo.recheckFacilityAdmissionDecisionCandidate(ctx, admission, unrecorded, decisionID); !errors.Is(err, errFacilityFence) {
+		t.Fatalf("foreign decision accepted: %v", err)
+	}
+	unrecordedID := telemetryDigest(append(provider.FacilityAdmissionSigningBytes(unrecorded.Observation), unrecorded.Signature...))
+	if err := repo.recheckFacilityAdmissionDecisionCandidate(ctx, admission, unrecorded, unrecordedID); !errors.Is(err, errFacilityFence) {
+		t.Fatalf("missing journal accepted: %v", err)
+	}
+	// Force an INSERT failure in the disposable candidate schema; a
+	// successful capacity assessment alone must not count as a decision.
+	exec("ALTER TABLE public.compute_facility_admission_decisions ADD CONSTRAINT fixture_reject_new_decision CHECK (decision_id <> '" + unrecordedID + "') NOT VALID")
+	var writeRefusal *pgconn.PgError
+	if id, created, err := repo.recordFacilityAdmissionDecisionCandidate(ctx, admission, unrecorded); id != "" || created || !errors.As(err, &writeRefusal) || writeRefusal.Code != "23514" {
+		t.Fatalf("failed decision write returned success: %s %t %v", id, created, err)
+	}
+	exec("ALTER TABLE public.compute_facility_admission_decisions DROP CONSTRAINT fixture_reject_new_decision")
+	assertDecisionCount(1)
+
 	// Fresh signed telemetry can re-evaluate a previously committed exact
 	// hold. A derate or outage must deny without modifying original evidence.
 	applyTelemetry(makeSample(ac, 3, 10_000), admissionKey, true, nil)
 	assess(admission, e, nil)
+	// The renewed physical sample is still safe, but it is not the basis
+	// of the historical decision. The old signature cannot mint a new row.
+	if err := reconnected.recheckFacilityAdmissionDecisionCandidate(ctx, admission, issued, decisionID); !errors.Is(err, errFacilityFence) {
+		t.Fatalf("changed decision basis accepted: %v", err)
+	}
+	if id, created, err := repo.recordFacilityAdmissionDecisionCandidate(ctx, admission, issued); !errors.Is(err, errFacilityFence) || created || id != "" {
+		t.Fatalf("historical decision rewritten: %s %t %v", id, created, err)
+	}
+	assertDecisionCount(1)
+	renewed := sign(sourceObservation(e))
+	renewedID, created, err := reconnected.recordFacilityAdmissionDecisionCandidate(ctx, admission, renewed)
+	if err != nil || !created || renewedID == decisionID {
+		t.Fatalf("fresh decision after telemetry change: %s %t %v", renewedID, created, err)
+	}
+	assertDecisionCount(2)
+	if err := repo.recheckFacilityAdmissionDecisionCandidate(ctx, admission, renewed, renewedID); err != nil {
+		t.Fatal(err)
+	}
 	wrongRevision := admission
 	wrongRevision.Demands = slices.Clone(admission.Demands)
 	wrongRevision.Demands[1].Revision = 3
@@ -1416,6 +1519,11 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 	// original assessment succeeded. A fresh source signature is needed.
 	receipt := sign(sourceObservation(e))
 	assessSigned(admission, receipt, nil)
+	expiringID, created, err := repo.recordFacilityAdmissionDecisionCandidate(ctx, admission, receipt)
+	if err != nil || !created {
+		t.Fatalf("record before expiration: %s %t %v", expiringID, created, err)
+	}
+	assertDecisionCount(3)
 	tampered := sign(sourceObservation(e))
 	tampered.Observation.Evidence.KueueWorkload.ResourceVersion = "altered-rv"
 	assessSigned(admission, tampered, provider.ErrInvalidFacilityAdmissionEvidence)
@@ -1492,6 +1600,13 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 		t.Fatalf("expired locked assertion accepted: %t %v", out.created, out.err)
 	}
 	assessSigned(admission, receipt, provider.ErrInvalidFacilityAdmissionEvidence)
+	if err := reconnected.recheckFacilityAdmissionDecisionCandidate(ctx, admission, receipt, expiringID); !errors.Is(err, provider.ErrInvalidFacilityAdmissionEvidence) {
+		t.Fatalf("expired journal reused: %v", err)
+	}
+	if id, created, err := repo.recordFacilityAdmissionDecisionCandidate(ctx, admission, receipt); id != "" || created || !errors.Is(err, provider.ErrInvalidFacilityAdmissionEvidence) {
+		t.Fatalf("expired journal replay: %s %t %v", id, created, err)
+	}
+	assertDecisionCount(3)
 	assess(admission, e, nil)
 	// Even the pinned suspended Job cannot turn a stale topology receipt into
 	// a fresh quota-pending decision. The commitment remains fully charged.
@@ -1533,8 +1648,16 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 	// policy snapshot. This changes no Allocation or capacity lifecycle.
 	exec(`UPDATE public.compute_facility_capacity_domains SET qualification_state='QUALIFIED' WHERE domain_id=$1`, ac.Domain.ID)
 	assess(admission, e, nil)
+	revokingDecision := sign(sourceObservation(e))
+	revokingID, created, err := repo.recordFacilityAdmissionDecisionCandidate(ctx, admission, revokingDecision)
+	if err != nil || !created {
+		t.Fatalf("record before revocation: %s %t %v", revokingID, created, err)
+	}
 	revokeTelemetry(ac)
 	assess(admission, e, errFacilityFence)
+	if err := repo.recheckFacilityAdmissionDecisionCandidate(ctx, admission, revokingDecision, revokingID); !errors.Is(err, errFacilityFence) {
+		t.Fatalf("revoked telemetry decision reused: %v", err)
+	}
 	sourceBlocker, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1561,7 +1684,9 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 		"UPDATE public.compute_facility_admission_sources SET state='ACTIVE'",
 		"UPDATE public.compute_facility_admission_sources SET public_key=decode(repeat('ab',32),'hex')",
 		"DELETE FROM public.compute_facility_admission_sources",
-		"TRUNCATE public.compute_facility_admission_sources",
+		// Include the referencing table so the immutability trigger, rather
+		// than the ordinary FK restriction, is exercised.
+		"TRUNCATE public.compute_facility_admission_sources, public.compute_facility_admission_decisions",
 	} {
 		var refusal *pgconn.PgError
 		if _, err := db.ExecContext(ctx, forbidden); !errors.As(err, &refusal) || refusal.Code != "55000" {
@@ -1578,6 +1703,11 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 		admission.AllocationID).Scan(&phase, &version); err != nil || phase != "PENDING" || version != 1 {
 		t.Fatalf("assessment changed Allocation: %s %d %v", phase, version, err)
 	}
+	assertDecisionCount(4)
+	if err := repo.recheckFacilityAdmissionDecisionCandidate(ctx, admission, revokingDecision, revokingID); !errors.Is(err, provider.ErrInvalidFacilityAdmissionEvidence) {
+		t.Fatalf("revoked source decision reused: %v", err)
+	}
+	t.Log("facility_admission_decision=PASS postgres=real exact_snapshot=bound replay=non_actuating basis_change=denied immutable=verified reconnect=verified rollback=verified revocation=denied production=false")
 	t.Log("facility_admission_source=PASS postgres=real signed_scope=verified tampering=denied lock_expiry=denied concurrent_revocation=denied held_retained=true production=false")
 	t.Log("facility_admission_candidate=PASS postgres=real committed_reused=true uid_pin=required denied_retained=true no_status_write=true production=false")
 
@@ -1802,6 +1932,7 @@ func TestFacilityCapacityReservationCandidatePostgres(t *testing.T) {
 	for _, query := range []string{
 		"SELECT count(*) FROM public.compute_facility_placement_envelopes",
 		"SELECT count(*) FROM public.compute_facility_admission_sources",
+		"SELECT count(*) FROM public.compute_facility_admission_decisions",
 		"SELECT count(*) FROM public.compute_facility_telemetry_samples",
 		"SELECT count(*) FROM public.compute_facility_telemetry_sources",
 		"UPDATE public.compute_facility_telemetry_sources SET state='REVOKED'",
