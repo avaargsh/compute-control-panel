@@ -12,7 +12,7 @@ import {
   deriveDisplayStatus,
   deriveFreshness,
   deriveQuantityState,
-  formatQuantity,
+  logicalKey,
   type ObservationItem,
   type ObservationSnapshot,
   type ObservationStatus,
@@ -282,14 +282,14 @@ function GPUs({ items }: { items: ObservationItem[] }) {
                 const freshness = deriveFreshness(item, new Date());
                 const capacity = quantity.kind === "UNVERIFIED"
                   ? "未验证"
-                  : formatQuantity(item.reported_quantity?.capacity);
+                  : quantity.capacity;
                 const allocatable = quantity.kind === "UNVERIFIED"
                   ? "未验证"
-                  : formatQuantity(item.reported_quantity?.allocatable);
+                  : quantity.allocatable;
                 return (
                   <tr key={logicalKey(item)}>
                     <td><strong>{item.resource.name}</strong><span className="cell-subtitle">{item.resource.cluster_id}</span></td>
-                    <td className="mono">{item.reported_quantity?.resource_name || "未上报"}</td>
+                    <td className="mono">{quantity.resourceName || "未上报"}</td>
                     <td className="numeric">{capacity}</td>
                     <td className="numeric">{allocatable}</td>
                     <td>
@@ -319,16 +319,6 @@ function GPUs({ items }: { items: ObservationItem[] }) {
       </section>
     </>
   );
-}
-
-function logicalKey(item: ObservationItem): string {
-  return [
-    item.project_id,
-    item.resource.cluster_id,
-    item.resource.namespace ?? "",
-    item.resource.kind,
-    item.resource.name,
-  ].join("/");
 }
 
 export function App() {

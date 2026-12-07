@@ -12,16 +12,11 @@ export interface ResourceRef {
   resource_version?: string;
 }
 
-export interface ReportedQuantity {
-  resource_name: string;
-  capacity: string;
-  allocatable: string;
-}
-
 export interface ObservationItem {
   project_id: string;
   resource: ResourceRef;
-  reported_quantity?: ReportedQuantity;
+  // Optional external evidence requires independent verification before rendering.
+  reported_quantity?: unknown;
   status: ObservationStatus;
   reason_code?: string;
   message?: string;
@@ -58,12 +53,23 @@ const statuses = new Set<ObservationStatus>([
   "STALE",
 ]);
 
+// The same collision-free identity is used for wire uniqueness and React rows.
+export function logicalKey(item: ObservationItem): string {
+  return JSON.stringify([
+    item.project_id,
+    item.resource.cluster_id,
+    item.resource.namespace ?? "",
+    item.resource.kind,
+    item.resource.name,
+  ]);
+}
+
 // Validate the wire shape and reject duplicate logical resources. UID and
 // resourceVersion are evidence fields, not part of the logical identity.
 export function validateSnapshot(value: unknown): ObservationSnapshot {
   if (!isRecord(value) ||
       (value.data_mode !== "demo" && value.data_mode !== "live") ||
-      typeof value.generated_at !== "string" ||
+      typeof value.generated_at !== "string" || !Number.isFinite(Date.parse(value.generated_at)) ||
       !Array.isArray(value.items)) {
     throw new Error("invalid observation snapshot");
   }
@@ -74,23 +80,19 @@ export function validateSnapshot(value: unknown): ObservationSnapshot {
       throw new Error("invalid observation item");
     }
     const resource = raw.resource;
-    if (typeof raw.project_id !== "string" || !raw.project_id ||
-        typeof resource.cluster_id !== "string" || !resource.cluster_id ||
+    if (typeof raw.project_id !== "string" || !raw.project_id.trim() ||
+        typeof resource.cluster_id !== "string" || !resource.cluster_id.trim() ||
         (resource.kind !== "Node" && resource.kind !== "NodeGPUResource") ||
-        typeof resource.name !== "string" || !resource.name ||
+        typeof resource.name !== "string" || !resource.name.trim() ||
+        ["namespace", "uid", "node_uid", "resource_version"].some((key) =>
+          resource[key] !== undefined && typeof resource[key] !== "string") ||
         typeof raw.status !== "string" || !statuses.has(raw.status as ObservationStatus) ||
         typeof raw.source !== "string" ||
         typeof raw.observed_at !== "string" ||
         typeof raw.expires_at !== "string") {
       throw new Error("invalid observation item");
     }
-    const identity = JSON.stringify([
-      raw.project_id,
-      resource.cluster_id,
-      typeof resource.namespace === "string" ? resource.namespace : "",
-      resource.kind,
-      resource.name,
-    ]);
+    const identity = logicalKey(raw as unknown as ObservationItem);
     if (seen.has(identity)) throw new ObservationConflictError();
     seen.add(identity);
   }
@@ -120,29 +122,30 @@ export function deriveDisplayStatus(item: ObservationItem, now: Date): Observati
   return statuses.has(item.status) ? item.status : "UNKNOWN";
 }
 
+type VerifiedCounters = { resourceName: string; capacity: string; allocatable: string };
+
 export type QuantityState =
-  | { kind: "VALID"; capacity: string; allocatable: string }
-  | { kind: "UNVERIFIED"; reason: "MISSING_OR_INVALID_QUANTITY" }
-  | { kind: "CONFLICT"; reason: "ALLOCATABLE_EXCEEDS_CAPACITY" };
+  | ({ kind: "VALID" } & VerifiedCounters)
+  | { kind: "UNVERIFIED"; resourceName?: string; reason: "MISSING_OR_INVALID_QUANTITY" }
+  | ({ kind: "CONFLICT"; reason: "ALLOCATABLE_EXCEEDS_CAPACITY" } & VerifiedCounters);
 
-export function formatQuantity(value: string | undefined): string {
-  return typeof value === "string" && /^[0-9]+$/.test(value) ? value : "未上报或无效";
-}
-
-export function deriveQuantityState(quantity: ReportedQuantity | undefined): QuantityState {
-  if (!quantity ||
-      !/^[A-Za-z0-9.-]+\/[A-Za-z0-9._-]+$/.test(quantity.resource_name) ||
-      !/^[0-9]+$/.test(quantity.capacity) ||
-      !/^[0-9]+$/.test(quantity.allocatable)) {
-    return { kind: "UNVERIFIED", reason: "MISSING_OR_INVALID_QUANTITY" };
+export function deriveQuantityState(quantity: unknown): QuantityState {
+  const resourceName = isRecord(quantity) && typeof quantity.resource_name === "string"
+    ? quantity.resource_name
+    : undefined;
+  if (!isRecord(quantity) ||
+      resourceName === undefined || !/^[A-Za-z0-9.-]+\/[A-Za-z0-9._-]+$/.test(resourceName) ||
+      typeof quantity.capacity !== "string" || !/^[0-9]+$/.test(quantity.capacity) ||
+      typeof quantity.allocatable !== "string" || !/^[0-9]+$/.test(quantity.allocatable)) {
+    return { kind: "UNVERIFIED", resourceName, reason: "MISSING_OR_INVALID_QUANTITY" };
   }
 
-  if (BigInt(quantity.allocatable) > BigInt(quantity.capacity)) {
-    return { kind: "CONFLICT", reason: "ALLOCATABLE_EXCEEDS_CAPACITY" };
+  const { capacity, allocatable } = quantity;
+  // Preserve raw validated counters, including contradictory reports, without
+  // ever coercing non-string wire values or rounding large integers.
+  const counters = { resourceName, capacity, allocatable };
+  if (BigInt(allocatable) > BigInt(capacity)) {
+    return { kind: "CONFLICT", reason: "ALLOCATABLE_EXCEEDS_CAPACITY", ...counters };
   }
-  return {
-    kind: "VALID",
-    capacity: quantity.capacity,
-    allocatable: quantity.allocatable,
-  };
+  return { kind: "VALID", ...counters };
 }

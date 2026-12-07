@@ -67,6 +67,32 @@ describe("Console API boundary", () => {
     }
   });
 
+  it.each([null, [], "authenticated", 1, { authenticated: true }].map((body) => [body]))(
+    "rejects malformed session bodies without reading observations or logging out: %j",
+    async (body) => {
+      const fetcher = vi.fn<FetchLike>().mockResolvedValue(response(body));
+      await expect(fetchLiveSnapshot(fetcher)).rejects.toMatchObject({ code: "SESSION_UNVERIFIED" });
+      await expect(logoutConsole(fetcher)).rejects.toMatchObject({ code: "SESSION_UNVERIFIED" });
+      expect(fetcher.mock.calls.map(([path]) => path)).toEqual([
+        "/api/v1/console/session",
+        "/api/v1/console/session",
+      ]);
+    },
+  );
+
+  it("rejects a malformed second session fence without returning Live data", async () => {
+    const fetcher = vi.fn<FetchLike>()
+      .mockResolvedValueOnce(response(session))
+      .mockResolvedValueOnce(response(liveSnapshot))
+      .mockResolvedValueOnce(response(null));
+    await expect(fetchLiveSnapshot(fetcher)).rejects.toMatchObject({ code: "SESSION_UNVERIFIED" });
+  });
+
+  it.each([null, [], "authenticated", 1, {}].map((body) => [body]))("rejects unverified login bodies: %j", async (body) => {
+    const fetcher = vi.fn<FetchLike>().mockResolvedValueOnce(response(body));
+    await expect(loginConsole("admin", "fixture", fetcher)).rejects.toMatchObject({ code: "LOGIN_UNVERIFIED" });
+  });
+
   it("withdraws the read if the session or project changes during the request", async () => {
     const changed = { ...session, csrf_token: "csrf-token-b" };
     const fetcher = vi.fn<FetchLike>()

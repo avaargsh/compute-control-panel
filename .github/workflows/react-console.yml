@@ -1,6 +1,12 @@
 name: React Console
 
 on:
+  push:
+    # Exercise React changes on the existing isolated candidate without publishing.
+    branches: ["staging/facility-trusted-writer-20261207"]
+    paths:
+      - 'web/**'
+      - '.github/workflows/react-console.yml'
   pull_request:
     paths:
       - 'web/**'

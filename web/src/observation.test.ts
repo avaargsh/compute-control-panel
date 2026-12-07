@@ -3,7 +3,7 @@ import {
   deriveDisplayStatus,
   deriveFreshness,
   deriveQuantityState,
-  formatQuantity,
+  logicalKey,
   ObservationConflictError,
   validateSnapshot,
   type ObservationItem,
@@ -70,13 +70,11 @@ describe("observation freshness and display semantics", () => {
   });
 
   it("preserves an explicitly reported zero quantity", () => {
-    expect(formatQuantity("0")).toBe("0");
-    expect(formatQuantity("000")).toBe("000");
     expect(deriveQuantityState({
       resource_name: "nvidia.com/gpu",
-      capacity: "0",
+      capacity: "000",
       allocatable: "0",
-    }).kind).toBe("VALID");
+    })).toMatchObject({ kind: "VALID", capacity: "000", allocatable: "0" });
   });
 
   it("marks allocatable greater than capacity as a conflict, not free capacity", () => {
@@ -84,7 +82,65 @@ describe("observation freshness and display semantics", () => {
       resource_name: "nvidia.com/gpu",
       capacity: "2",
       allocatable: "3",
-    })).toMatchObject({ kind: "CONFLICT", reason: "ALLOCATABLE_EXCEEDS_CAPACITY" });
+    })).toMatchObject({
+      kind: "CONFLICT", reason: "ALLOCATABLE_EXCEEDS_CAPACITY", capacity: "2", allocatable: "3",
+    });
+  });
+
+  it.each([
+    { capacity: 8 },
+    { allocatable: ["8"] },
+    { resource_name: ["nvidia.com/gpu"] },
+    { resource_name: { unexpected: true } },
+    { capacity: null },
+    { allocatable: 0 },
+    { capacity: "1.0" },
+  ])("does not coerce malformed quantity evidence into valid counters: %j", (overrides) => {
+    const result = deriveQuantityState({
+      resource_name: "nvidia.com/gpu",
+      capacity: "8",
+      allocatable: "8",
+      ...overrides,
+    });
+    expect(result.kind).toBe("UNVERIFIED");
+  });
+
+  it.each(["", "not-a-time", null, 0])("rejects invalid snapshot generation metadata: %j", (generated_at) => {
+    expect(() => validateSnapshot({ ...snapshot([]), generated_at })).toThrow("invalid observation snapshot");
+  });
+
+  it.each([
+    { name: " " },
+    { cluster_id: " " },
+    { namespace: 1 },
+    { uid: { unexpected: true } },
+    { node_uid: [] },
+    { resource_version: 42 },
+  ])("rejects invalid resource identity or evidence fields: %j", (overrides) => {
+    const record = item();
+    expect(() => validateSnapshot({
+      ...snapshot([]),
+      items: [{ ...record, resource: { ...record.resource, ...overrides } }],
+    })).toThrow("invalid observation item");
+  });
+
+  it("preserves exact large integer counters", () => {
+    expect(deriveQuantityState({
+      resource_name: "nvidia.com/gpu",
+      capacity: "9007199254740992",
+      allocatable: "9007199254740993",
+    })).toMatchObject({
+      kind: "CONFLICT",
+      capacity: "9007199254740992",
+      allocatable: "9007199254740993",
+    });
+  });
+
+  it("uses distinct row keys even when scope identifiers contain separators", () => {
+    const first = item({ project_id: "a/b", resource: { ...item().resource, cluster_id: "c" } });
+    const second = item({ project_id: "a", resource: { ...item().resource, cluster_id: "b/c" } });
+    expect(logicalKey(first)).not.toBe(logicalKey(second));
+    expect(validateSnapshot(snapshot([first, second])).items).toHaveLength(2);
   });
 
   it("rejects duplicate logical resources instead of silently choosing one", () => {

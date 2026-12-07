@@ -87,6 +87,38 @@ describe("React Console experience", () => {
     expect(screen.queryByText(/空闲 GPU 数量/)).not.toBeInTheDocument();
   });
 
+  it.each([{ resource_name: { unexpected: true } }, { capacity: 0, allocatable: ["0"] }])(
+    "renders malformed GPU evidence as unverified instead of crashing or blessing it: %j",
+    async (overrides) => {
+      const gpu = demoSnapshot.items[1];
+      const malformed = {
+        ...demoSnapshot,
+        items: [demoSnapshot.items[0], {
+          ...gpu,
+          reported_quantity: { ...gpu.reported_quantity, ...overrides },
+        }],
+      };
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response(malformed)));
+      renderConsole("demo");
+      await screen.findByText("Demo 数据已加载");
+      fireEvent.click(screen.getByRole("button", { name: /GPUs/ }));
+      expect(await screen.findByRole("heading", { name: "GPU 资源上报" })).toBeInTheDocument();
+      expect(screen.queryByText("数量格式有效")).not.toBeInTheDocument();
+      expect(screen.getAllByText("未验证").length).toBeGreaterThanOrEqual(3);
+    },
+  );
+
+  it("withdraws an invalid snapshot and recovers after a verified reload", async () => {
+    const fetcher = vi.fn().mockResolvedValue(response({ ...demoSnapshot, generated_at: "invalid" }));
+    vi.stubGlobal("fetch", fetcher);
+    renderConsole("demo");
+    await screen.findByText("诊断代码：OBSERVATION_INVALID");
+    expect(screen.queryByText("Demo 数据已加载")).not.toBeInTheDocument();
+    fetcher.mockResolvedValue(response(demoSnapshot));
+    fireEvent.click(screen.getByRole("button", { name: "重新验证" }));
+    expect(await screen.findByText("Demo 数据已加载")).toBeInTheDocument();
+  });
+
   it("requires a Live administrator session before showing resource pages", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ error: "authentication required" }, 401)));
     renderConsole("live");
