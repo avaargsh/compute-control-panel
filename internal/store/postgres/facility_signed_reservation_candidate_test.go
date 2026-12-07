@@ -333,6 +333,7 @@ func checkSignedFacilityReservation(t *testing.T, ctx context.Context, db *sql.D
 	t.Log("facility_signed_signer_attribution=PASS postgres=real roles=4 exact_fingerprints=persisted mutation=denied production=false")
 	t.Log("facility_signer_registry=PASS postgres=real missing=denied fingerprint=exact revocation_lock=observed revoked_new=denied historical_replay=no_write mutation=denied production=false")
 	if os.Getenv("CCP_FACILITY_SINGLE_WRITER_TEST") == "1" {
+		checkFacilityCapacityAuditorCandidate(t, ctx, db, facilityID)
 		t.Log("facility_cutover_empty=PASS postgres=real shadow_write=denied unsigned_global=denied signed_global=one_winner shadow_rows=0 preview=readable production=false")
 	}
 }
