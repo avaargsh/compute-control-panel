@@ -51,7 +51,7 @@ const (
 	kueueAnnotationDesiredGeneration = "compute-control-panel.io/desired-generation"
 )
 
-var kubeDNSLabel = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?)
+var kubeDNSLabel = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 
 func validKubeName(s string) bool {
 	return len(s) > 0 && len(s) <= 63 && kubeDNSLabel.MatchString(s)
