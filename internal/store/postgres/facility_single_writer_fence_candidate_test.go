@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -33,16 +34,23 @@ func facilityCutoverError(err error, code, message string) bool {
 
 func checkFacilityCutoverFrozenTables(t *testing.T, ctx context.Context, db *sql.DB) {
 	t.Helper()
+	var relations []string
 	for _, table := range []string{"facility_budgets", "reservations", "charges", "joint_evidence", "power_charges", "release_preflights"} {
 		rel := "ccp_thermal_shadow_candidate." + table
+		relations = append(relations, rel)
 		for _, query := range []string{
 			"INSERT INTO " + rel + " SELECT * FROM " + rel + " WHERE false",
+			"UPDATE " + rel + " SET facility_id=facility_id WHERE false",
 			"DELETE FROM " + rel + " WHERE false",
-			"TRUNCATE " + rel,
 		} {
 			if _, err := db.ExecContext(ctx, query); !facilityCutoverError(err, "55000", "facility shadow candidate is frozen") {
 				t.Fatalf("shadow mutation not fenced: %s: %v", query, err)
 			}
 		}
+	}
+	// Include the complete FK-connected group so a foreign-key error
+	// cannot mask the cutover trigger's intended denial.
+	if _, err := db.ExecContext(ctx, "TRUNCATE "+strings.Join(relations, ",")); !facilityCutoverError(err, "55000", "facility shadow candidate is frozen") {
+		t.Fatalf("shadow group truncate not fenced: %v", err)
 	}
 }
