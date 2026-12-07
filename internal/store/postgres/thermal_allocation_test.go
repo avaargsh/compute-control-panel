@@ -109,7 +109,7 @@ func TestReadThermalAllocationCandidatePostgres(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	p := acceptanceFixture(t, "tenant-thermal-"+randomSuffix(t), "workload-"+randomSuffix(t), "op-"+randomSuffix(t), "event-"+randomSuffix(t))
+	p := registeredAcceptanceFixture(t, r, ctx, "tenant-thermal-"+randomSuffix(t), "workload-"+randomSuffix(t), "op-"+randomSuffix(t), "event-"+randomSuffix(t))
 	a, created, err := r.AcceptWorkload(ctx, p)
 	if err != nil || !created {
 		t.Fatalf("acceptance %t %v", created, err)
