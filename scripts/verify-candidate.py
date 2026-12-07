@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify a trusted CCP candidate archive before optionally extracting it."""
 import argparse
+from contextlib import contextmanager
 import datetime
 import gzip
 import hashlib
@@ -22,7 +23,7 @@ MAX_METADATA = 64 * 1024
 ARCHIVE = re.compile(r"ccp-candidate-([0-9a-f]{40})-linux-([a-z0-9]+)\.tar\.gz")
 SEMVER = r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
 RELEASE_ARCHIVE = re.compile(r"ccp-release-(" + SEMVER + r")-([0-9a-f]{40})-linux-([a-z0-9]+)\.tar\.gz")
-MIGRATION = re.compile(r"migrations/[0-9]{4}_[a-zA-Z0-9_-]+\.sql")
+MIGRATION = re.compile(r"migrations/([0-9]{4})_[a-z0-9_]+\.sql")
 BINARIES = {
     "bin/ccp-demo", "bin/ccp-console", "bin/compute-control-panel",
     "bin/migrate", "bin/kueue-observe",
@@ -100,7 +101,6 @@ def verify_manifest(staged, hashes):
         reject("manifest_mismatch")
 
 
-
 def verify_metadata(staged, hashes, revision, arch, version):
     verify_manifest(staged, hashes)
     info = {}
@@ -109,10 +109,15 @@ def verify_metadata(staged, hashes, revision, arch, version):
         if not sep or key in info:
             reject("invalid_build_info")
         info[key] = value
+    # Match internal/migrate.Load: valid filenames and a contiguous sequence
+    # starting at 0001. A checksummed but un-installable bundle is not valid.
+    versions = sorted(int(match[1]) for name in hashes if (match := MIGRATION.fullmatch(name)))
+    if versions != list(range(1, len(versions) + 1)):
+        reject("invalid_migration_sequence")
     expected = {
         "source_sha": revision, "version": version,
         "os": "linux", "arch": arch, "cgo_enabled": "0", "production": "false",
-        "numbered_migrations": str(sum(bool(MIGRATION.fullmatch(name)) for name in hashes)),
+        "numbered_migrations": str(len(versions)),
     }
     if set(info) != set(expected) | {"build_date", "go_version"} or any(
         info.get(key) != value for key, value in expected.items()
@@ -165,6 +170,44 @@ def inspect_tar(raw, staged, root, required=REQUIRED, *, directories=DIRECTORIES
     if not required <= hashes.keys() or (allow_migrations and not any(MIGRATION.fullmatch(name) for name in hashes)):
         reject("missing_required_files")
     return hashes
+
+
+@contextmanager
+def staged_archive(archive, root, digest, required=REQUIRED, *, directories=DIRECTORIES,
+                   executables=EXECUTABLES, allow_migrations=True):
+    """Yield a private payload only after checking the exact compressed bytes."""
+    with tempfile.TemporaryDirectory(prefix="ccp-verify-") as work:
+        staged = Path(work) / "payload"
+        staged.mkdir(mode=0o700)
+        # Pin the private bytes that will be parsed; never re-open the archive
+        # after hashing it, even if the original input path changes.
+        with tempfile.TemporaryFile() as compressed, regular_input(archive, MAX_ARCHIVE) as source:
+            _, actual = copy_bounded(source, compressed, MAX_ARCHIVE)
+            if actual != digest:
+                reject("archive_checksum_mismatch")
+            compressed.seek(0)
+            with gzip.GzipFile(fileobj=compressed) as zipped, tempfile.TemporaryFile() as raw:
+                copy_bounded(zipped, raw, MAX_TAR)
+                raw.seek(0)
+                hashes = inspect_tar(raw, staged, root, required, directories=directories,
+                                     executables=executables, allow_migrations=allow_migrations)
+        yield staged, hashes
+
+
+def publish_payload(staged, parent, root):
+    parent = Path(parent)
+    if parent.is_symlink() or not parent.is_dir():
+        reject("extraction_parent_not_directory")
+    destination = parent / root
+    # Exclusive mkdir, not overwrite-capable rename. The parent must be
+    # trusted; never extract into a shared writable directory.
+    destination.mkdir(mode=0o700)
+    try:
+        shutil.copytree(staged, destination, dirs_exist_ok=True)
+        destination.chmod(0o700)
+    except BaseException:
+        shutil.rmtree(destination)
+        raise
 
 
 def verify_release_signature(sidecar, public_key, signature, fingerprint):
@@ -241,36 +284,10 @@ def verify_candidate(archive, expected_source, extract_to=None, *, expected_vers
         reject("archive_trusted_digest_mismatch")
     if public_key is not None:
         verify_release_signature(sidecar, public_key, signature, key_fingerprint)
-    with tempfile.TemporaryDirectory(prefix="ccp-verify-") as work:
-        staged = Path(work) / "payload"
-        staged.mkdir(mode=0o700)
-        # Verify the same private bytes that are parsed, even if the input
-        # path is replaced between checksum and extraction.
-        with tempfile.TemporaryFile() as compressed, regular_input(archive, MAX_ARCHIVE) as source:
-            _, digest = copy_bounded(source, compressed, MAX_ARCHIVE)
-            if digest != expected[1]:
-                reject("archive_checksum_mismatch")
-            compressed.seek(0)
-            with gzip.GzipFile(fileobj=compressed) as zipped, tempfile.TemporaryFile() as raw:
-                copy_bounded(zipped, raw, MAX_TAR)
-                raw.seek(0)
-                hashes = inspect_tar(raw, staged, root, required)
+    with staged_archive(archive, root, expected[1], required) as (staged, hashes):
         migrations = verify_metadata(staged, hashes, revision, arch, version)
-
         if extract_to is not None:
-            parent = Path(extract_to)
-            if parent.is_symlink() or not parent.is_dir():
-                reject("extraction_parent_not_directory")
-            destination = parent / root
-            # Exclusive mkdir, not overwrite-capable rename. The parent
-            # must be trusted; never extract into a shared writable directory.
-            destination.mkdir(mode=0o700)
-            try:
-                shutil.copytree(staged, destination, dirs_exist_ok=True)
-                destination.chmod(0o700)
-            except BaseException:
-                shutil.rmtree(destination)
-                raise
+            publish_payload(staged, extract_to, root)
     return revision, arch, migrations
 
 
@@ -278,6 +295,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path, help="candidate .tar.gz with adjacent .sha256")
     parser.add_argument("--expect-source", required=True, help="40-character SHA from the trusted CI run")
+    parser.add_argument("--expect-digest", help="independently trusted lowercase SHA-256 of the inner archive")
     parser.add_argument("--extract-to", type=Path, help="existing trusted directory; creates a new candidate subdirectory")
     parser.add_argument("--expect-version", help="explicit trusted stable release version; default verifies candidates only")
     parser.add_argument("--release-public-key", type=Path, help="independently trusted Ed25519 public key PEM")
@@ -288,7 +306,8 @@ def main():
     try:
         revision, arch, migrations = verify_candidate(args.archive, args.expect_source, args.extract_to,
             expected_version=args.expect_version, public_key=args.release_public_key,
-            signature=args.release_signature, key_fingerprint=args.release_key_fingerprint)
+            signature=args.release_signature, key_fingerprint=args.release_key_fingerprint,
+            expected_archive_sha256=args.expect_digest)
     except InvalidCandidate as error:
         parser.exit(1, f"{marker}=FAIL reason={error}\n")
     except FileExistsError:

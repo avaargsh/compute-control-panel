@@ -3,6 +3,8 @@
 import hashlib
 import importlib.util
 import io
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import tarfile
@@ -154,6 +156,71 @@ class CandidateTest(unittest.TestCase):
         self.assertEqual(list(self.out.iterdir()), [])
         self.assertEqual(verify.verify_candidate(self.archive, REVISION,
                          expected_archive_sha256=digest), (REVISION, "amd64", 1))
+
+    def test_cli_pins_trusted_archive_bytes(self):
+        self.prepare()
+        trusted_digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        def command(digest):
+            return [sys.executable, verify.__file__, "--expect-source", REVISION,
+                    "--expect-digest", digest, "--extract-to", str(self.out), str(self.archive)]
+        # Replace both archive and sidecar with a different, internally valid
+        # archive for the same source SHA. The independent CI digest must win.
+        self.prepare(self.files(build_date="2026-12-03T00:00:00Z"))
+        denied = subprocess.run(command(trusted_digest), capture_output=True, text=True)
+        self.assertEqual(denied.returncode, 1, denied.stderr)
+        self.assertIn("archive_trusted_digest_mismatch", denied.stderr)
+        self.assertEqual(list(self.out.iterdir()), [])
+        self.prepare()
+        # gzip headers may change: pin the exact new archive for this success.
+        digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        accepted = subprocess.run(command(digest), capture_output=True, text=True)
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        self.assertIn("candidate_verify=PASS", accepted.stdout)
+        self.assertTrue((self.out / ROOT / MIGRATION).is_file())
+
+    def test_migration_names_and_versions_must_match_installer(self):
+        cases = [
+            (["migrations/0000_core.sql"], "invalid_migration_sequence"),
+            (["migrations/0002_core.sql"], "invalid_migration_sequence"),
+            ([MIGRATION, "migrations/0001_other.sql"], "invalid_migration_sequence"),
+            ([MIGRATION, "migrations/0003_next.sql"], "invalid_migration_sequence"),
+            (["migrations/0001_Core.sql"], "unexpected_file"),
+            (["migrations/0001_core-test.sql"], "unexpected_file"),
+        ]
+        for migrations, reason in cases:
+            with self.subTest(migrations=migrations):
+                files = self.files(numbered_migrations=str(len(migrations)))
+                del files[MIGRATION]
+                files.update({name: b"SELECT 1;\n" for name in migrations})
+                files["SHA256SUMS"] = "".join(
+                    f"{hashlib.sha256(data).hexdigest()}  ./{name}\n"
+                    for name, data in sorted(files.items()) if name != "SHA256SUMS"
+                ).encode()
+                self.prepare(files)
+                self.denied(reason, extract=False)
+
+    def test_contiguous_migrations_in_any_archive_order(self):
+        files = self.files(numbered_migrations="2")
+        first = files.pop(MIGRATION)
+        files["migrations/0002_next.sql"] = b"SELECT 2;\n"
+        files[MIGRATION] = first
+        files["SHA256SUMS"] = "".join(
+            f"{hashlib.sha256(data).hexdigest()}  ./{name}\n"
+            for name, data in sorted(files.items()) if name != "SHA256SUMS"
+        ).encode()
+        self.prepare(files)
+        self.assertEqual(verify.verify_candidate(self.archive, REVISION, self.out),
+                         (REVISION, "amd64", 2))
+        self.assertEqual((self.out / ROOT / "migrations/0002_next.sql").read_bytes(), b"SELECT 2;\n")
+
+    def test_failed_copy_does_not_publish_partial_payload(self):
+        self.prepare()
+        with mock.patch.object(verify.shutil, "copytree", side_effect=OSError("fixture copy failure")):
+            with self.assertRaisesRegex(OSError, "fixture copy failure"):
+                verify.verify_candidate(self.archive, REVISION, self.out)
+        self.assertEqual(list(self.out.iterdir()), [])
+        self.assertEqual(verify.verify_candidate(self.archive, REVISION, self.out),
+                         (REVISION, "amd64", 1))
 
     def test_extra_payload(self):
         self.prepare(extra=[(ROOT + "/secret.txt", b"fake", tarfile.REGTYPE, "")])

@@ -2,7 +2,8 @@ name: CLI Product Smoke
 
 on:
   push:
-    branches: [main]
+    # Run the same product smoke on the isolated candidate; do not publish.
+    branches: [main, "staging/facility-trusted-writer-20261207"]
     paths:
       - '**/*.go'
       - 'Makefile'
@@ -32,6 +33,8 @@ on:
       - 'NOTICE'
       - 'scripts/verify-candidate.py'
       - 'scripts/test_verify_candidate.py'
+      - 'scripts/verify-react-preview.py'
+      - 'scripts/test-react-preview.py'
       - 'scripts/save-gpu-observation.sh'
       - 'scripts/pool_migration_rehearsal_ci.sh'
       - 'docs/operations/CANDIDATE-BUNDLE.md'
@@ -71,6 +74,8 @@ on:
       - 'NOTICE'
       - 'scripts/verify-candidate.py'
       - 'scripts/test_verify_candidate.py'
+      - 'scripts/verify-react-preview.py'
+      - 'scripts/test-react-preview.py'
       - 'scripts/save-gpu-observation.sh'
       - 'scripts/pool_migration_rehearsal_ci.sh'
       - 'docs/operations/CANDIDATE-BUNDLE.md'
@@ -250,6 +255,7 @@ jobs:
           done
           bash scripts/test-release-identity.sh
           python3 scripts/test_verify_candidate.py
+          python3 scripts/test-react-preview.py PreviewArchive
           python3 scripts/test-release-license.py
           python3 scripts/test-release-bundle.py
           python3 scripts/test-collect-candidate-sbom.py

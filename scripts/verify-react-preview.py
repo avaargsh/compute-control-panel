@@ -2,13 +2,10 @@
 """Verify and optionally extract the unsigned, opt-in React preview without execution."""
 import argparse
 import datetime
-import gzip
 import json
 from pathlib import Path
 import re
-import shutil
 import tarfile
-import tempfile
 import zlib
 from importlib.util import spec_from_file_location, module_from_spec
 
@@ -66,31 +63,11 @@ def verify(archive, expected_source, expected_digest, extract_to=None):
     if sidecar != expected_digest + "  " + archive.name + "\n":
         base.reject("archive_trusted_digest_mismatch")
     root = archive.name.removesuffix(".tar.gz")
-    with tempfile.TemporaryDirectory(prefix="ccp-react-verify-") as work:
-        staged = Path(work) / "payload"
-        staged.mkdir(mode=0o700)
-        with tempfile.TemporaryFile() as compressed, base.regular_input(archive, base.MAX_ARCHIVE) as source:
-            _, digest = base.copy_bounded(source, compressed, base.MAX_ARCHIVE)
-            if digest != expected_digest:
-                base.reject("archive_checksum_mismatch")
-            compressed.seek(0)
-            with gzip.GzipFile(fileobj=compressed) as zipped, tempfile.TemporaryFile() as raw:
-                base.copy_bounded(zipped, raw, base.MAX_TAR)
-                raw.seek(0)
-                hashes = base.inspect_tar(raw, staged, root, REQUIRED,
-                    directories={"", "bin"}, executables=EXECUTABLES, allow_migrations=False)
+    with base.staged_archive(archive, root, expected_digest, REQUIRED,
+            directories={"", "bin"}, executables=EXECUTABLES, allow_migrations=False) as (staged, hashes):
         check_info(staged, hashes, revision, arch)
         if extract_to is not None:
-            if extract_to.is_symlink() or not extract_to.is_dir():
-                base.reject("extraction_parent_not_directory")
-            target = extract_to / root
-            target.mkdir(mode=0o700)
-            try:
-                shutil.copytree(staged, target, dirs_exist_ok=True)
-                target.chmod(0o700)
-            except BaseException:
-                shutil.rmtree(target)
-                raise
+            base.publish_payload(staged, extract_to, root)
     return revision, arch
 
 if __name__ == "__main__":
