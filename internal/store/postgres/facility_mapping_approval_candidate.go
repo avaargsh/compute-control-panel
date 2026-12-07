@@ -56,3 +56,19 @@ func lockFacilityMappingApprovalCandidate(ctx context.Context, tx *sql.Tx, pin f
 	}
 	return domains, receipt, nil
 }
+
+// recheckFacilityMappingApprovalCandidate must run in the SAME transaction
+// after later capacity/topology locks and immediately before new writes.
+// Re-read the locked approval using database time and require the identical
+// receipt. This is a rehearsal helper, not yet a mounted reservation gate.
+func recheckFacilityMappingApprovalCandidate(ctx context.Context, tx *sql.Tx, pin facility.MappingPin, mapping *facility.CanonicalMapping, scopes []facility.ConstraintScope, expected facilityMappingApprovalReceipt) error {
+	_, current, err := lockFacilityMappingApprovalCandidate(ctx, tx, pin, mapping, scopes)
+	if err != nil {
+		return err
+	}
+	if current.digest != expected.digest || current.authority != expected.authority || current.evidence != expected.evidence ||
+		!current.approvedAt.Equal(expected.approvedAt) || !current.validUntil.Equal(expected.validUntil) {
+		return errFacilityFence
+	}
+	return nil
+}

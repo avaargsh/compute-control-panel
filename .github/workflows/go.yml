@@ -394,6 +394,7 @@ jobs:
           psql --host=127.0.0.1 --username=postgres --dbname=ccp_facility_cross_ledger_ci --set=ON_ERROR_STOP=1 --single-transaction --file=migrations/candidates/facility_mapping_approval.sql
           go test -race -count=1 -v -run '^TestFacilityMappingApprovalCandidatePostgres$' ./internal/store/postgres | tee "$log"
           grep -F 'facility_mapping_approval_candidate=PASS postgres=real substitution=denied revocation_lock=observed resurrection=denied production=false' "$log"
+          grep -F 'facility_mapping_approval_recheck=PASS postgres=real expiry_after_lock=denied exact_receipt=required restricted_role=denied production=false' "$log"
           grep -Eq '^--- PASS: TestFacilityMappingApprovalCandidatePostgres ' "$log"
           if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
       - name: Require native NVML CPU stub fixture (no skip)
