@@ -19,9 +19,15 @@ import (
 // endpoint with read-only Job, Pod and Kueue Workload permissions. Passing an
 // HTTP client alone does not attest the source or make evidence production ready.
 type KubernetesObservationReader struct {
-	apiURL string
-	client http.Client
+	apiURL          string
+	client          http.Client
+	kueueAPIVersion string
 }
+
+const (
+	KueueAPIV1Beta1 = "v1beta1"
+	KueueAPIV1Beta2 = "v1beta2"
+)
 
 // errKubernetesObjectNotFound is emitted only for an explicit API HTTP 404.
 // Invalid identities, HTTP 403 and transport failures must never be treated
@@ -65,6 +71,32 @@ func (q KubernetesJobQuery) validate() error {
 }
 
 func NewKubernetesObservationReader(rawURL string, client *http.Client) (*KubernetesObservationReader, error) {
+	return newKubernetesObservationReaderForVersion(rawURL, client, KueueAPIV1Beta1)
+}
+
+// NewKueueObservationCollectorForVersion exposes only structural single-Job
+// collection, not the complete reader's release, DRA and queue methods.
+// v1beta2 is opt-in and remains a read-only candidate.
+func NewKueueObservationCollectorForVersion(rawURL string, client *http.Client, version string) (Collector, error) {
+	reader, err := newKubernetesObservationReaderForVersion(rawURL, client, version)
+	if err != nil {
+		return nil, err
+	}
+	return &kueuePinnedObservationCollector{reader: reader}, nil
+}
+
+type kueuePinnedObservationCollector struct {
+	reader *KubernetesObservationReader
+}
+
+func (c *kueuePinnedObservationCollector) Collect(ctx context.Context, q KubernetesJobQuery) (KueueJobCollection, error) {
+	return c.reader.Collect(ctx, q)
+}
+
+func newKubernetesObservationReaderForVersion(rawURL string, client *http.Client, version string) (*KubernetesObservationReader, error) {
+	if version != KueueAPIV1Beta1 && version != KueueAPIV1Beta2 {
+		return nil, ErrInvalidKueueObservation
+	}
 	parsed, err := url.Parse(rawURL)
 	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" ||
 		parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" ||
@@ -77,7 +109,9 @@ func NewKubernetesObservationReader(rawURL string, client *http.Client) (*Kubern
 	copyClient.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
-	return &KubernetesObservationReader{apiURL: strings.TrimSuffix(parsed.String(), "/"), client: copyClient}, nil
+	return &KubernetesObservationReader{
+		apiURL: strings.TrimSuffix(parsed.String(), "/"), client: copyClient, kueueAPIVersion: version,
+	}, nil
 }
 
 type kubeOwner struct {
@@ -258,6 +292,55 @@ func (r *KubernetesObservationReader) read(ctx context.Context, path string, int
 	return nil
 }
 
+// For the new candidate, validate the typed list envelope before projecting
+// the existing structural evidence. The API server may omit per-item TypeMeta.
+type kueueV1Beta2WorkloadList struct {
+	APIVersion string   `json:"apiVersion"`
+	Kind       string   `json:"kind"`
+	Metadata   kubeMeta `json:"metadata"`
+	Items      []struct {
+		APIVersion string `json:"apiVersion"`
+		Kind       string `json:"kind"`
+		kubeObject
+	} `json:"items"`
+}
+
+func (r *KubernetesObservationReader) readKueueWorkloads(ctx context.Context, namespace string, out *kubeObjectList) error {
+	if r == nil {
+		return ErrInvalidKueueObservation
+	}
+	switch r.kueueAPIVersion {
+	case KueueAPIV1Beta1:
+		return r.read(ctx, fmt.Sprintf("/apis/kueue.x-k8s.io/v1beta1/namespaces/%s/workloads", namespace), out)
+	case KueueAPIV1Beta2:
+		var list kueueV1Beta2WorkloadList
+		if err := r.read(ctx, fmt.Sprintf("/apis/kueue.x-k8s.io/v1beta2/namespaces/%s/workloads", namespace), &list); err != nil {
+			// A missing list endpoint is not an individual Workload deletion.
+			if errors.Is(err, errKubernetesObjectNotFound) {
+				return fmt.Errorf("%w: pinned Kueue v1beta2 Workload list unavailable", ErrInvalidKueueObservation)
+			}
+			return err
+		}
+		if list.APIVersion != "kueue.x-k8s.io/v1beta2" || list.Kind != "WorkloadList" ||
+			list.Items == nil || list.Metadata.Continue != "" || !validPinnedQueueUID(list.Metadata.ResourceVersion) {
+			return ErrInvalidKueueObservation
+		}
+		result := kubeObjectList{Metadata: list.Metadata, Items: make([]kubeObject, 0, len(list.Items))}
+		for _, item := range list.Items {
+			if (item.APIVersion != "" && item.APIVersion != list.APIVersion) ||
+				(item.Kind != "" && item.Kind != "Workload") ||
+				!validKubernetesRef(refFromKube(item.Metadata)) || item.Metadata.Namespace != namespace {
+				return ErrInvalidKueueObservation
+			}
+			result.Items = append(result.Items, item.kubeObject)
+		}
+		*out = result
+		return nil
+	default:
+		return ErrInvalidKueueObservation
+	}
+}
+
 // ObserveJob reads one known, UID-pinned Job and its Kueue/Pod dependents.
 // It is a structural, read-only observation, not an authenticated readiness,
 // release, capacity, placement-policy or device allocation attestation.
@@ -294,7 +377,7 @@ func (r *KubernetesObservationReader) ObserveJob(
 	}
 
 	var kueueList kubeObjectList
-	if err := r.read(ctx, fmt.Sprintf("/apis/kueue.x-k8s.io/v1beta1/namespaces/%s/workloads", q.Namespace), &kueueList); err != nil {
+	if err := r.readKueueWorkloads(ctx, q.Namespace, &kueueList); err != nil {
 		return reject(err)
 	}
 	if kueueList.Metadata.Continue != "" {
@@ -413,7 +496,7 @@ func (r *KubernetesObservationReader) Collect(
 	}
 	return bindKueueJobCollection(q, observed, KueueEvidenceProvenance{
 		Source:         "kubernetes-https-readonly-unattested",
-		AdapterVersion: "kueue-v1beta1-single-pod-v1",
+		AdapterVersion: "kueue-" + r.kueueAPIVersion + "-single-pod-v1",
 		ObservedAt:     time.Now().UTC(),
 	})
 }

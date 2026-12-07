@@ -172,7 +172,7 @@ input). No CLEAR means upgrade approval.
 | --- | --- |
 | `storage-metadata` | All eleven pinned migration CRDs exist and are established, with v1beta2 as the served storage version and v1beta2 as the sole storedVersions entry; no additional Kueue CRD references v1beta1. |
 | `current-reader-crd-served` | Workload, LocalQueue and ClusterQueue CRDs are established and declare v1beta1 as served. Not a live API request or RBAC test. |
-| `target-ccp-api` | Intentionally HOLD in this candidate: CCP's current readers still request v1beta1. A clean CRD metadata report is not client compatibility. |
+| `target-ccp-api` | Intentionally HOLD in this candidate: CCP's default observer and queue binding, quota clearance, JobSet readers still require v1beta1. A clean CRD metadata report is not client compatibility. |
 
 The snapshot records CRD UIDs and resourceVersions but is not authenticated,
 freshness-attested, or proof of API discovery, conversion-webhook health,
@@ -182,9 +182,9 @@ Malformed, duplicate or paginated snapshots produce no verdict. Neither a
 clean storedVersions field nor a successful synthetic fixture establishes
 that migration is safe.
 
-Current code audit for the pinned v0.1 delivery candidate:
+Remaining v1beta1 dependency audit for the pinned v0.1 delivery candidate:
 
-- `internal/provider/kueue_reader.go`: Workload observation and provenance.
+- `internal/provider/kueue_reader.go`: default Workload observation still uses v1beta1; explicit v1beta2 candidate is read-only.
 - `internal/provider/kueue_queue_binding.go` and
   `internal/provider/kueue_quota_cleared.go`: three v1beta1 object endpoints.
 - `internal/provider/pd_jobset.go`: Workload identity query.
@@ -204,3 +204,27 @@ The existing disposable Kind smoke checks metadata against the installed
 legacy release using its isolated admin context. It requires the legacy
 reader declaration to be CLEAR and v0.21.0 compatibility to remain HOLD.
 Fixture tests check legacy, migrated, v1beta2-only and invalid snapshots.
+
+### Explicit v1beta2 single-Job observation candidate
+
+`kueue-observe --kueue-api-version v1beta2` selects the opt-in pinned API
+for the same UID-pinned Job observation. The default remains v1beta1.
+Only the two exact version strings are accepted; the reader never retries the
+other API on 404, denial or malformed response. The v1beta2 WorkloadList must
+carry the expected group/version/kind, a nonempty resourceVersion and a complete
+items array. Optional item type metadata must agree. A missing list endpoint
+does not prove any Workload deletion.
+
+The public versioned constructor exposes only a dedicated Collector wrapper,
+not the complete reader with DRA, release and queue methods. The candidate records its own `kueue-v1beta2-single-pod-v1` provenance, still
+unattested. It cannot perform queue binding, quota clearance or paired JobSet
+admission through this version pin; those methods reject it before any read.
+Existing CREATE/DELETE and recovery constructors still select v1beta1.
+No production provider wiring or Allocation authority is changed.
+
+The same legacy Kueue v0.19.6 disposable Kind smoke now requires both served API
+versions to observe the same UID-pinned admitted and placed CPU Job, comparing
+stable quota, identity and PodSet assignment fields (not assuming resourceVersion
+stability across successive observations). This checks conversion/read parity
+on v0.19.6 only, not a v0.21.0 controller or storage migration. The preflight
+target remains HOLD pending full adapter and release/recovery acceptance.

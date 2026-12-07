@@ -131,7 +131,7 @@ def evaluate(snapshot):
         "checks": {
             "storage_metadata": verdict(storage_blockers),
             "current_reader_crd_served": verdict(reader_blockers),
-            "target_ccp_api": verdict(["current CCP reader still requests v1beta1; v0.21.0 removes it"]),
+            "target_ccp_api": verdict(["CCP default and queue binding, quota clearance, JobSet still request v1beta1; v0.21.0 removes it"]),
         },
         "crds": [rows[k] for k in sorted(rows)],
     }
