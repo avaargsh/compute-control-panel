@@ -389,13 +389,14 @@ jobs:
           psql --host=127.0.0.1 --username=postgres --dbname=ccp_facility_cross_ledger_ci --set=ON_ERROR_STOP=1 --single-transaction --file=migrations/candidates/facility_capacity_ledger.sql
           psql --host=127.0.0.1 --username=postgres --dbname=ccp_facility_cross_ledger_ci --set=ON_ERROR_STOP=1 --single-transaction --file=migrations/candidates/thermal_shadow_reservation.sql
           psql --host=127.0.0.1 --username=postgres --dbname=ccp_facility_cross_ledger_ci --set=ON_ERROR_STOP=1 --single-transaction --file=migrations/candidates/facility_ledger_reconciliation.sql
+          psql --host=127.0.0.1 --username=postgres --dbname=ccp_facility_cross_ledger_ci --set=ON_ERROR_STOP=1 --single-transaction --file=migrations/candidates/facility_mapping_approval.sql
           go test -race -count=1 -v -run '^TestFacilityCrossLedgerNegativeControlPostgres$' ./internal/store/postgres | tee "$log"
           grep -F 'facility_cross_ledger_negative_control=REPRODUCED postgres=real effective_budget=12000 independent_global=8000 independent_shadow=8000 combined=16000 unified_capacity=false production=false' "$log"
           grep -F 'facility_cutover_populated=PASS postgres=real cutover=denied accounting=preserved production=false' "$log"
           grep -F 'facility_ledger_reconciliation_inventory=PASS postgres=real global_only=1 shadow_only=1 overlap=review unknown=held release_history=retained scope_identity=exact readonly=true rollback=verified migration=false production=false' "$log"
+          grep -F 'facility_ledger_mapped_reconciliation=PASS postgres=real mapping=approved historical_manifest=checked scopes=6 shared_domains=2 global_held=8000 shadow_held=8000 known_combined=16000 configured_limit=12000 excess=4000 missing_domain=denied substitution=denied revoked=denied no_ledger_write=true migration=false production=false' "$log"
           grep -Eq '^--- PASS: TestFacilityCrossLedgerNegativeControlPostgres ' "$log"
           if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
-          psql --host=127.0.0.1 --username=postgres --dbname=ccp_facility_cross_ledger_ci --set=ON_ERROR_STOP=1 --single-transaction --file=migrations/candidates/facility_mapping_approval.sql
           go test -race -count=1 -v -run '^TestFacilityMappingApprovalCandidatePostgres$' ./internal/store/postgres | tee "$log"
           grep -F 'facility_mapping_approval_candidate=PASS postgres=real substitution=denied revocation_lock=observed resurrection=denied production=false' "$log"
           grep -F 'facility_mapping_approval_recheck=PASS postgres=real expiry_after_lock=denied exact_receipt=required restricted_role=denied production=false' "$log"

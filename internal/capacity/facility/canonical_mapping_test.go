@@ -111,6 +111,13 @@ func TestCanonicalMappingApprovedDigest(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("approved mapping=%+v err=%v", got, err)
 	}
+	resolved, err := reordered.ResolveApprovedEntries(pin, digest, []ConstraintScope{feed, cdu})
+	if err != nil || !reflect.DeepEqual(resolved, rows) {
+		t.Fatalf("scope-to-domain association changed: %+v %v", resolved, err)
+	}
+	if resolved, err := reordered.ResolveApprovedEntries(pin, digest, []ConstraintScope{feed, {Kind: Cooling, Scope: ScopeCDU, ID: "cdu", SourceID: "foreign"}}); resolved != nil || !errors.Is(err, ErrInvalidCanonicalMapping) {
+		t.Fatalf("foreign CDU association accepted: %+v %v", resolved, err)
+	}
 	// Changing the destination alone must invalidate the approved mapping,
 	// even when the facility, revision and signed topology digest match.
 	rows[0].Domain.ID = "different-feed"

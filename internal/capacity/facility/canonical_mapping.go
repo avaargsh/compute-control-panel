@@ -195,3 +195,17 @@ func (m *CanonicalMapping) Resolve(pin MappingPin, scopes []ConstraintScope) ([]
 	})
 	return out, nil
 }
+
+// ResolveApprovedEntries preserves each exact scope-to-domain association
+// after validating the approved digest and the complete supplied roster.
+// The returned order matches the supplied scopes, not the sorted domain set.
+func (m *CanonicalMapping) ResolveApprovedEntries(pin MappingPin, approvedDigest string, scopes []ConstraintScope) ([]MappingEntry, error) {
+	if _, err := m.ResolveApproved(pin, approvedDigest, scopes); err != nil {
+		return nil, err
+	}
+	entries := make([]MappingEntry, len(scopes))
+	for i, scope := range scopes {
+		entries[i] = MappingEntry{Scope: scope, Domain: m.domains[scope]}
+	}
+	return entries, nil
+}
