@@ -67,12 +67,12 @@ class WorkflowTriggerTest(unittest.TestCase):
         self.assertNotIn("head.sha", group)
         self.assertIn("cancel-in-progress: true", source)
 
-    def test_stacked_targets_include_v01_v02_react_without_widening_push(self):
+    def test_stacked_targets_include_v01_v02_react_facility_without_widening_push(self):
         source = WORKFLOW.read_text(encoding="utf-8")
         pr = source.split("  pull_request:\n", 1)[1].split("  push:\n", 1)[0]
         push = source.split("  push:\n", 1)[1].split("  workflow_dispatch:", 1)[0]
         self.assertIn(
-            '    branches: [main, "feat/native-gpu-observation-20261201", "integration/product-stack-20261201", "integration/gpu-reference-session-20261201", "staging/pool-kind-acceptance-20261202", "integration/v0.1-delivery-20261203", "integration/v0.2-host-runtime-consolidated-20261203", "feat/react-console-vite-20261204"]\n', pr
+            '    branches: [main, "feat/native-gpu-observation-20261201", "integration/product-stack-20261201", "integration/gpu-reference-session-20261201", "staging/pool-kind-acceptance-20261202", "integration/v0.1-delivery-20261203", "integration/v0.2-host-runtime-consolidated-20261203", "feat/react-console-vite-20261204", "staging/v02-full-stack-convergence-20261207", "test/facility-cross-ledger-negative-control-20261207"]\n', pr
         )
         self.assertIn("    branches: [main]\n", push)
 
