@@ -410,4 +410,7 @@ observe stale "$uid" v1beta2 Failed
 grep -Fq 'kueue-observe: read-only observation failed:' "$dir/stale.log"
 echo "PASS: stale Job UID rejected after recreation"
 queue_candidate stale
+# The independent DRA fixture uses the same private cluster, not the CPU
+# observer's ServiceAccount or predecessor snapshot.
+bash scripts/kueue_v021_dra_release_kind_smoke.sh "$name" "$dir"
 echo "HOLD: no storage migration, CCP release authority, or physical DRA/GPU proof"

@@ -115,6 +115,8 @@ class TargetAcceptanceWiringTest(unittest.TestCase):
                         job.index("run: bash scripts/kueue_v021_kind_smoke.sh"))
         self.assertIn("bash -n scripts/kueue_v021_kind_smoke.sh", job)
         self.assertIn("'scripts/kueue_v021_kind_smoke.sh'", workflow)
+        self.assertIn("bash -n scripts/kueue_v021_dra_release_kind_smoke.sh", job)
+        self.assertIn("'scripts/kueue_v021_dra_release_kind_smoke.sh'", workflow)
 
     def test_target_queue_candidate_runs_before_and_after_fixture_deletion(self):
         script = (WORKFLOW.parents[2] / "scripts" / "kueue_v021_kind_smoke.sh").read_text(
@@ -138,6 +140,36 @@ class TargetAcceptanceWiringTest(unittest.TestCase):
         self.assertIn("resourceNames: [$workload_name]", script)
         self.assertIn("create token queue-candidate --duration=20m", script)
         self.assertIn("-test.run '^TestKueueV1Beta2QueueCandidateKind$'", script)
+
+    def test_dra_composite_acceptance_is_required_and_uses_fresh_processes(self):
+        root = WORKFLOW.parents[2]
+        parent = (root / "scripts/kueue_v021_kind_smoke.sh").read_text(encoding="utf-8")
+        script = (root / "scripts/kueue_v021_dra_release_kind_smoke.sh").read_text(encoding="utf-8")
+        self.assertLess(parent.index("queue_candidate stale"),
+                        parent.index('bash scripts/kueue_v021_dra_release_kind_smoke.sh "$name" "$dir"'))
+        self.assertIn('bash scripts/dra_example_kind_smoke.sh setup-kueue-v21 "$name" "$dir"', script)
+        self.assertLess(script.index("dra_candidate capture"), script.index('delete job "$job"'))
+        self.assertLess(script.index('wait_for "simulated DRA Pod/Claim/Workload teardown and idle queue"'),
+                        script.index("dra_candidate released"))
+        self.assertIn("-test.run '^TestKueueV1Beta2DRAReleaseKind$'", script)
+        self.assertIn("create token dra-release-reader --duration=20m", script)
+        self.assertIn("resourceNames: [$claim_name]", script)
+        self.assertIn("resourceNames: [$pod_name]", script)
+        self.assertIn("resourceNames: [$workload_name]", script)
+
+    def test_dra_fixture_refuses_without_opt_in_or_private_context(self):
+        script = WORKFLOW.parents[2] / "scripts" / "kueue_v021_dra_release_kind_smoke.sh"
+        env = dict(os.environ)
+        env.pop("CCP_DISPOSABLE_KIND_SMOKE", None)
+        result = subprocess.run(["bash", str(script)], env=env, capture_output=True,
+                                text=True, check=False)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("explicit disposable v0.21 fixture required", result.stderr)
+        env["CCP_DISPOSABLE_KIND_SMOKE"] = "1"
+        result = subprocess.run(["bash", str(script), "production", "/tmp/not-a-ccp-fixture"],
+                                env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("refusing non-disposable v0.21 context", result.stderr)
 
     def test_target_script_refuses_without_explicit_opt_in(self):
         script = WORKFLOW.parents[2] / "scripts" / "kueue_v021_kind_smoke.sh"

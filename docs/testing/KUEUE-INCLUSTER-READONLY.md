@@ -304,3 +304,28 @@ candidate must still reject quota clearance before the Job is deleted.
 The target preflight and production release/recovery authority remain HOLD;
 this does not prove a v1beta2 composite release on physical GPU hardware or
 historical stored-version migration.
+
+### Composite v1beta2 release observation: simulated DRA acceptance
+
+The target Kind smoke additionally configures one DeviceClass-to-resource
+mapping and creates a separate namespace, idle-only queue and Job using the
+same digest-pinned simulated DRA example driver as the legacy gate. It requires:
+
+- Real Kueue v1beta2 admission with logical device-count quota of one, a Ready
+  Pod, its actual generated Claim reserved for that Pod UID, a matching
+  simulated ResourceSlice and mock CDI injection.
+- Read-only, exact-name GET plus namespace LIST permissions for the necessary
+  Pod/Workload/Claim evidence; no cross-namespace lists, unrelated queue GET,
+  or write access. The candidate captures the placed Job and associated Claim,
+  and rejects composite clearance while they remain live.
+- After fixture Job deletion, independent admin checks confirm disappearance
+  of the predecessor objects and idle queue. A fresh candidate process reads
+  the pinned fixture history and checks the stable three-source snapshot,
+  including old Pod, Workload and Claim identities and nonempty list RVs.
+
+The disposable history is not an authenticated durable receipt. This checks a
+single logical device count, not consumable capacity, sharing, physical
+isolation, NodeUnprepare attestation, generation CAS or a production hardware
+release. Production upgrade, storage migration and Allocation authority
+remain HOLD. A passing exact-head Kind run is required before claiming the
+simulated-controller acceptance has executed successfully.
