@@ -82,6 +82,7 @@ func checkFacilityCapacityAuditorCandidate(t *testing.T, ctx context.Context, ad
 	// a freeze trigger, or the CI administrator's session with SET ROLE.
 	for _, query := range []string{
 		"SELECT count(*) FROM public.compute_facility_capacity_reservations",
+		"SELECT count(*) FROM public.compute_facility_ledger_reconciliation_candidate",
 		"SELECT count(*) FROM public.compute_facility_capacity_accounting",
 		"SELECT count(*) FROM public.compute_facility_mapping_approvals",
 		"SELECT count(*) FROM public.compute_facility_signer_keys",

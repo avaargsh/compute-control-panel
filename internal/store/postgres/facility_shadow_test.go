@@ -784,6 +784,7 @@ func checkCrossLedgerNegativeControl(t *testing.T, ctx context.Context, db *sql.
 		t.Fatalf("cutover refusal changed accounting: %d/%d %v", globalRows, shadowRows, err)
 	}
 	t.Log("facility_cutover_populated=PASS postgres=real cutover=denied accounting=preserved production=false")
+	checkFacilityLedgerReconciliationInventoryCandidate(t, ctx, db, facilityID, a.Allocation().Scope.AllocationID, b.Allocation().Scope.AllocationID)
 	t.Log("facility_cross_ledger_negative_control=REPRODUCED postgres=real effective_budget=12000 independent_global=8000 independent_shadow=8000 combined=16000 unified_capacity=false production=false")
 }
 
