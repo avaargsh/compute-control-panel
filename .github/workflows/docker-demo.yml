@@ -77,4 +77,7 @@ jobs:
             printf 'observations body:\n%s\n' "$body" >&2
             exit 1
           fi
-          curl -fsS http://127.0.0.1:8081/ | grep -q '模拟数据 · 非真实 GPU 监控'
+          # Read the full response before matching. grep -q can close a pipe
+          # early and make curl fail with write error 23 under pipefail.
+          page="$(curl -fsS http://127.0.0.1:8081/)"
+          grep -Fq '模拟数据 · 非真实 GPU 监控' <<<"$page"
