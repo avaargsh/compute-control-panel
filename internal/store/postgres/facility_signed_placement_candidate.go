@@ -14,38 +14,57 @@ import (
 // mapping to the same locked administrator envelope. It does not establish
 // actual scheduler eligibility, ongoing signer authorization, or write holds.
 func lockSignedFacilityPlacementCandidate(ctx context.Context, tx *sql.Tx, p facilityReserveRequest, v observation.VerifiedFacilityAssessment, mapping *facility.CanonicalMapping) (facilityTopologyReceipt, error) {
+	proof, err := lockSignedFacilityPlacementReceiptCandidate(ctx, tx, p, v, mapping)
+	return proof.topology, err
+}
+
+// Retain the independently read approval alongside the locked envelope.
+type facilitySignedPlacementReceipt struct {
+	topology facilityTopologyReceipt
+	approval facilityMappingApprovalReceipt
+	pin      facility.MappingPin
+}
+
+func (p facilitySignedPlacementReceipt) same(other facilitySignedPlacementReceipt) bool {
+	return p.topology.same(other.topology) && p.pin == other.pin &&
+		p.approval.digest == other.approval.digest && p.approval.authority == other.approval.authority &&
+		p.approval.evidence == other.approval.evidence && p.approval.approvedAt.Equal(other.approval.approvedAt) &&
+		p.approval.validUntil.Equal(other.approval.validUntil)
+}
+
+func lockSignedFacilityPlacementReceiptCandidate(ctx context.Context, tx *sql.Tx, p facilityReserveRequest, v observation.VerifiedFacilityAssessment, mapping *facility.CanonicalMapping) (facilitySignedPlacementReceipt, error) {
 	approval, err := lockSignedFacilityMappingCandidate(ctx, tx, p, v, mapping)
 	if err != nil {
-		return facilityTopologyReceipt{}, err
+		return facilitySignedPlacementReceipt{}, err
 	}
 	demands, err := canonicalFacilityDemands(p)
 	if err != nil {
-		return facilityTopologyReceipt{}, err
+		return facilitySignedPlacementReceipt{}, err
 	}
 	var now time.Time
 	if err := tx.QueryRowContext(ctx, "SELECT pg_catalog.clock_timestamp()").Scan(&now); err != nil {
-		return facilityTopologyReceipt{}, err
+		return facilitySignedPlacementReceipt{}, err
 	}
 	pin, scopes, err := observation.SignedFacilityConstraintRoster(now, v)
 	if err != nil {
-		return facilityTopologyReceipt{}, errFacilityFence
+		return facilitySignedPlacementReceipt{}, errFacilityFence
 	}
 	proof, err := lockFacilityTopologyWithCoverage(ctx, tx, p, v.Allocation().CreateOperationID, demands, func(manifest facilityTopologyManifest) error {
 		return checkSignedPlacementCoverage(ctx, tx, v, pin, mapping, manifest)
 	})
 	if err != nil {
-		return facilityTopologyReceipt{}, err
+		return facilitySignedPlacementReceipt{}, err
 	}
 	if err := recheckFacilityMappingApprovalCandidate(ctx, tx, pin, mapping, scopes, approval); err != nil {
-		return facilityTopologyReceipt{}, err
+		return facilitySignedPlacementReceipt{}, err
 	}
 	if err := tx.QueryRowContext(ctx, "SELECT pg_catalog.clock_timestamp()").Scan(&now); err != nil {
-		return facilityTopologyReceipt{}, err
+		return facilitySignedPlacementReceipt{}, err
 	}
 	if !v.FreshAt(now) || !now.Before(proof.validUntil) || !now.Before(approval.validUntil) {
-		return facilityTopologyReceipt{}, errFacilityFence
+		return facilitySignedPlacementReceipt{}, errFacilityFence
 	}
-	return proof, nil
+	return facilitySignedPlacementReceipt{topology: proof, approval: approval, pin: pin}, nil
 }
 
 type signedPlacementHost struct {

@@ -186,6 +186,33 @@ func checkSignedFacilityReservation(t *testing.T, ctx context.Context, db *sql.D
 	if _, err := db.ExecContext(ctx, `UPDATE public.compute_facility_capacity_reservations SET signed_request_digest=NULL WHERE allocation_id=$1`, requests[winner].AllocationID); err == nil {
 		t.Fatal("signed request provenance erased")
 	}
+	var approvalRows, exactRows int
+	if err := db.QueryRowContext(ctx, `SELECT count(*),count(*) FILTER (WHERE
+		r.signed_approval_receipt->>'facility_id'=a.facility_id
+		AND r.signed_approval_receipt->>'topology_revision'=a.topology_revision
+		AND r.signed_approval_receipt->>'topology_digest'=a.topology_digest
+		AND r.signed_approval_receipt->>'mapping_digest'=a.mapping_digest
+		AND r.signed_approval_receipt->>'authority_id'=a.authority_id
+		AND r.signed_approval_receipt->>'evidence_digest'=a.approval_evidence_digest
+		AND (r.signed_approval_receipt->>'approved_at')::timestamptz=a.approved_at
+		AND (r.signed_approval_receipt->>'valid_until')::timestamptz=a.valid_until)
+		FROM public.compute_facility_capacity_reservations r CROSS JOIN public.compute_facility_mapping_approvals a
+		WHERE r.allocation_id=$1 AND a.facility_id=$2`, requests[winner].AllocationID, facilityID).Scan(&approvalRows, &exactRows); err != nil ||
+		approvalRows != len(requests[winner].Demands) || exactRows != approvalRows {
+		t.Fatalf("approval attribution rows=%d exact=%d err=%v", approvalRows, exactRows, err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE public.compute_facility_capacity_reservations
+		SET signed_approval_receipt=jsonb_set(signed_approval_receipt,'{authority_id}','"substituted"'::jsonb)
+		WHERE allocation_id=$1`, requests[winner].AllocationID); err == nil {
+		t.Fatal("approval attribution overwritten")
+	}
+	exec(`UPDATE public.compute_facility_mapping_approvals SET revoked_at=clock_timestamp() WHERE facility_id=$1`, facilityID)
+	if created, err := r.reserveSignedFacilityCandidate(ctx, requests[winner], vs[winner], m); created || err != nil {
+		t.Fatalf("historical replay after approval revocation: %t %v", created, err)
+	}
+	if created, err := r.reserveSignedFacilityCandidate(ctx, requests[loser], vs[loser], m); created || !errors.Is(err, errFacilityFence) {
+		t.Fatalf("new reservation after revocation: %t %v", created, err)
+	}
 	for i, p := range requests {
 		want := 0
 		if i == winner {
@@ -211,4 +238,5 @@ func checkSignedFacilityReservation(t *testing.T, ctx context.Context, db *sql.D
 	}
 	t.Log("facility_signed_global_reservation=PASS postgres=real tenants=2 winners=1 power_held=8000 cooling_held=8000 headroom=4000 replay=no_write shadow_rows=0 production=false")
 	t.Log("facility_signed_reservation_replay=PASS postgres=real provenance=persisted mapping_substitution=denied legacy_replay=denied legacy_commit=denied provenance_mutation=denied production=false")
+	t.Log("facility_signed_approval_lineage=PASS postgres=real exact_receipt=persisted mutation=denied revoked_replay=no_write revoked_new=denied production=false")
 }

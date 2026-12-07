@@ -271,6 +271,20 @@ CREATE TABLE public.compute_facility_capacity_reservations (
     topology_valid_until TIMESTAMPTZ NOT NULL CHECK (isfinite(topology_valid_until)),
     topology_manifest_digest TEXT NOT NULL CHECK (topology_manifest_digest ~ '^sha256:[a-f0-9]{64}$'),
     signed_request_digest TEXT CHECK (signed_request_digest ~ '^sha256:[a-f0-9]{64}$'),
+    signed_approval_receipt JSONB,
+    CHECK ((signed_request_digest IS NULL) = (signed_approval_receipt IS NULL)),
+    CHECK (signed_approval_receipt IS NULL OR ((jsonb_typeof(signed_approval_receipt)='object'
+        AND signed_approval_receipt->>'version'='ccp-facility-approval-receipt-v1'
+        AND length(signed_approval_receipt->>'facility_id')>0
+        AND length(signed_approval_receipt->>'topology_revision')>0
+        AND signed_approval_receipt->>'topology_digest' ~ '^sha256:[a-f0-9]{64}$'
+        AND signed_approval_receipt->>'mapping_digest' ~ '^sha256:[a-f0-9]{64}$'
+        AND length(signed_approval_receipt->>'authority_id')>0
+        AND signed_approval_receipt->>'evidence_digest' ~ '^sha256:[a-f0-9]{64}$'
+        AND (signed_approval_receipt->>'approved_at')::timestamptz <= reserved_at
+        AND reserved_at < (signed_approval_receipt->>'valid_until')::timestamptz
+        AND isfinite((signed_approval_receipt->>'approved_at')::timestamptz)
+        AND isfinite((signed_approval_receipt->>'valid_until')::timestamptz)) IS TRUE)),
     reserved_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     state TEXT NOT NULL DEFAULT 'RESERVED' CHECK (state IN ('RESERVED','COMMITTED','RELEASED')),
     committed_at TIMESTAMPTZ,
@@ -312,14 +326,15 @@ CREATE TABLE public.compute_facility_capacity_reservations (
 CREATE FUNCTION public.compute_facility_signed_request_guard() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog AS $$
 BEGIN
-    IF OLD.signed_request_digest IS DISTINCT FROM NEW.signed_request_digest THEN
+    IF OLD.signed_request_digest IS DISTINCT FROM NEW.signed_request_digest
+       OR OLD.signed_approval_receipt IS DISTINCT FROM NEW.signed_approval_receipt THEN
         RAISE EXCEPTION 'signed facility request provenance is immutable' USING ERRCODE = '23514';
     END IF;
     RETURN NEW;
 END;
 $$;
 CREATE TRIGGER compute_facility_signed_request_guard
-    BEFORE UPDATE OF signed_request_digest ON public.compute_facility_capacity_reservations
+    BEFORE UPDATE OF signed_request_digest,signed_approval_receipt ON public.compute_facility_capacity_reservations
     FOR EACH ROW EXECUTE FUNCTION public.compute_facility_signed_request_guard();
 REVOKE ALL ON FUNCTION public.compute_facility_signed_request_guard() FROM PUBLIC;
 
