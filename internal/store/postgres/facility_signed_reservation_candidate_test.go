@@ -196,6 +196,9 @@ func checkSignedFacilityReservation(t *testing.T, ctx context.Context, db *sql.D
 	if created, err := r.reserveSignedFacilityCandidate(ctx, requests[winner], vs[winner], m); created || err != nil {
 		t.Fatalf("exact replay: %t %v", created, err)
 	}
+	if os.Getenv("CCP_FACILITY_SINGLE_WRITER_TEST") == "1" {
+		checkFacilityWriterRawInsertNegativeControl(t, ctx, db, r.db, facilityID, requests[winner], requests[loser], vs[loser].Allocation().CreateOperationID)
+	}
 	// Equal watts/domain identities do not prove the same signed request.
 	changedRows := slices.Clone(rows)
 	changedRows[0].Domain.ID += "-substituted"

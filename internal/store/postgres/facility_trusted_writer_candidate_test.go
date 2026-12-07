@@ -98,3 +98,76 @@ func testFacilityTrustedWriter(t *testing.T, ctx context.Context, admin *sql.DB)
 	}
 	return r
 }
+
+// This rollback-only negative control deliberately proves the remaining trust
+// boundary, not safe admission. The independently logged-in candidate writer
+// can bypass the Go transaction with structurally valid, fabricated provenance.
+func checkFacilityWriterRawInsertNegativeControl(t *testing.T, ctx context.Context, admin, writer *sql.DB, facilityID string, winner, loser facilityReserveRequest, loserCreate string) {
+	t.Helper()
+	if winner.TenantID == loser.TenantID || winner.AllocationID == loser.AllocationID {
+		t.Fatal("negative control requires a different allocation and tenant")
+	}
+	tx, err := writer.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+
+	var restricted bool
+	if err := tx.QueryRowContext(ctx, `SELECT session_user=current_user
+		AND session_user<>'ccp_facility_writer_candidate'
+		AND pg_has_role(current_user,'ccp_facility_writer_candidate','USAGE')
+		AND NOT (SELECT rolsuper OR rolcreaterole OR rolbypassrls FROM pg_catalog.pg_roles WHERE rolname=current_user)`).Scan(&restricted); err != nil || !restricted {
+		t.Fatalf("negative control restricted login=%t err=%v", restricted, err)
+	}
+
+	// Copy real evidence shape but fabricate the request and approval authority.
+	// Both foreign key bindings are valid for the losing tenant. The SQL
+	// deliberately omits Go signature, placement and capacity verification.
+	result, err := tx.ExecContext(ctx, `INSERT INTO public.compute_facility_capacity_reservations
+		(allocation_id,workload_id,tenant_id,provider_id,desired_generation,create_operation_id,
+		 domain_id,kind,domain_revision,watts,evidence_digest,evidence_valid_until,
+		 qualification_evidence_type,qualification_revision,qualification_evidence_digest,qualification_valid_until,qualification_watts,
+		 topology_revision,topology_evidence_digest,topology_valid_until,topology_manifest_digest,
+		 telemetry_mode,telemetry_source_id,telemetry_key_digest,signed_request_digest,signed_approval_receipt,reserved_at)
+		SELECT $1,$2,$3,$4,$5,$6,domain_id,kind,domain_revision,watts,evidence_digest,evidence_valid_until,
+		 qualification_evidence_type,qualification_revision,qualification_evidence_digest,qualification_valid_until,qualification_watts,
+		 topology_revision,topology_evidence_digest,topology_valid_until,topology_manifest_digest,
+		 telemetry_mode,telemetry_source_id,telemetry_key_digest,$10,
+		 jsonb_set(signed_approval_receipt,'{authority_id}','"forged-authority"'::jsonb),clock_timestamp()
+		FROM public.compute_facility_capacity_reservations
+		WHERE allocation_id=$7 AND domain_id IN ($8,$9)`,
+		loser.AllocationID, loser.WorkloadID, loser.TenantID, loser.ProviderID, loser.Generation, loserCreate,
+		winner.AllocationID, facilityID+"-feed", facilityID+"-cdu", testDigest([]byte("unverified-negative-control-"+loser.AllocationID)))
+	if err != nil {
+		t.Fatalf("raw writer negative control insert: %v", err)
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 2 {
+		t.Fatalf("forged rows=%d want=2 err=%v", n, err)
+	}
+	for _, domain := range []string{facilityID + "-feed", facilityID + "-cdu"} {
+		var held, limit int64
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(sum(a.watts),0)::bigint,d.operational_watts
+			FROM public.compute_facility_capacity_domains d JOIN public.compute_facility_capacity_accounting a
+			ON a.domain_id=d.domain_id AND a.kind=d.kind
+			WHERE d.domain_id=$1 AND a.accounting_state<>'RELEASED' GROUP BY d.operational_watts`, domain).Scan(&held, &limit); err != nil || held != 16000 || limit != 12000 {
+			t.Fatalf("raw insert negative control domain=%s held=%d limit=%d err=%v", domain, held, limit, err)
+		}
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	var rows int
+	if err := admin.QueryRowContext(ctx, `SELECT count(*) FROM public.compute_facility_capacity_reservations
+		WHERE allocation_id=$1`, loser.AllocationID).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("negative control rollback rows=%d err=%v", rows, err)
+	}
+	for _, domain := range []string{facilityID + "-feed", facilityID + "-cdu"} {
+		var held int64
+		if err := admin.QueryRowContext(ctx, `SELECT COALESCE(sum(watts),0)::bigint
+			FROM public.compute_facility_capacity_accounting WHERE domain_id=$1 AND accounting_state<>'RELEASED'`, domain).Scan(&held); err != nil || held != 8000 {
+			t.Fatalf("negative control rollback domain=%s held=%d err=%v", domain, held, err)
+		}
+	}
+	t.Log("facility_writer_raw_insert_negative_control=REPRODUCED postgres=real login=restricted forged_rows=2 power_held=16000 cooling_held=16000 limit=12000 rollback=verified safe=false production=false")
+}
