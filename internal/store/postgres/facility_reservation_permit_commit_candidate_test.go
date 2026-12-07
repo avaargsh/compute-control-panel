@@ -58,7 +58,7 @@ func checkFacilityReservationPermitCommitFence(t *testing.T, ctx context.Context
 			t.Fatalf("permit transaction leaked claims=%d holds=%d err=%v", claims, holds, err)
 		}
 	}
-	for _, tc := range []struct {
+	cases := []struct {
 		name       string
 		claim      bool
 		rows       int
@@ -68,6 +68,7 @@ func checkFacilityReservationPermitCommitFence(t *testing.T, ctx context.Context
 		message    string
 		driftQuery string
 		driftArg   any
+		earlyFence bool
 	}{
 		{name: "orphan", claim: true, message: "exact complete reservation set"},
 		{name: "raw", rows: 1, message: "same-transaction permit claim"},
@@ -77,30 +78,50 @@ func checkFacilityReservationPermitCommitFence(t *testing.T, ctx context.Context
 		{name: "over capacity", claim: true, rows: len(demands), message: "exceeds current domain capacity"},
 		{name: "post claim workload version", claim: true, rows: len(demands), fits: true,
 			driftQuery: "UPDATE public.compute_workloads SET version=version+1 WHERE workload_id=$1",
-			driftArg:   loser.WorkloadID, message: "facility permit workload not current"},
+			driftArg:   loser.WorkloadID},
 		{name: "post claim allocation version", claim: true, rows: len(demands), fits: true,
 			driftQuery: "UPDATE public.compute_allocations SET version=version+1 WHERE allocation_id=$1",
-			driftArg:   loser.AllocationID, message: "facility permit allocation not current"},
+			driftArg:   loser.AllocationID},
 		{name: "post claim workload request", claim: true, rows: len(demands), fits: true,
 			driftQuery: "UPDATE public.compute_workloads SET request_digest='sha256:' || repeat('f',64) WHERE workload_id=$1",
-			driftArg:   loser.WorkloadID, message: "facility permit workload not current"},
+			driftArg:   loser.WorkloadID},
 		{name: "post claim CREATE request", claim: true, rows: len(demands), fits: true,
 			driftQuery: "UPDATE public.compute_operations SET provider_request_digest='sha256:' || repeat('f',64) WHERE compute_operation_id=$1",
-			driftArg:   args[7], message: "facility permit CREATE not current"},
+			driftArg:   args[7]},
 		{name: "post claim project scope", claim: true, rows: len(demands), fits: true,
 			driftQuery: "UPDATE public.compute_workloads SET project_id=project_id || '-substituted' WHERE workload_id=$1",
-			driftArg:   loser.WorkloadID, message: "facility permit workload not current"},
+			driftArg:   loser.WorkloadID},
 		{name: "post claim pool scope", claim: true, rows: len(demands), fits: true,
 			driftQuery: "UPDATE public.compute_allocations SET pool_id=pool_id || '-substituted' WHERE allocation_id=$1",
-			driftArg:   loser.AllocationID, message: "facility permit allocation not current"},
+			driftArg:   loser.AllocationID},
 		{name: "post claim accepted event", claim: true, rows: len(demands), fits: true,
 			driftQuery: `UPDATE public.compute_outbox_events
 				SET payload=jsonb_set(payload,'{operation_id}','"substituted"'::jsonb)
 				WHERE producer='compute-control-panel' AND aggregate_type='compute_workload'
 				AND aggregate_id=$1 AND aggregate_version=1 AND event_type='compute.workload.accepted.v1'`,
-			driftArg: loser.WorkloadID, message: "facility permit accepted event not current"},
+			driftArg: loser.WorkloadID},
+		{name: "post claim approval", claim: true, rows: len(demands), fits: true,
+			driftQuery: "UPDATE public.compute_facility_mapping_approvals SET revoked_at=clock_timestamp() WHERE facility_id=$1",
+			driftArg:   args[1]},
+		{name: "post claim domain budget", claim: true, rows: len(demands), fits: true,
+			driftQuery: "UPDATE public.compute_facility_capacity_domains SET operational_watts=operational_watts-1 WHERE domain_id=$1",
+			driftArg:   demands[0].Domain.ID},
+		{name: "post claim existing hold", claim: true, rows: len(demands), fits: true,
+			driftQuery: "UPDATE public.compute_facility_capacity_reservations SET watts=watts+1 WHERE allocation_id=$1",
+			driftArg:   winner.AllocationID},
 		{name: "complete fixture", claim: true, rows: len(demands), fits: true},
-	} {
+	}
+	// Exercise the exact same mutations before and after forcing the deferred
+	// fence early. Include the original seven identity drifts and three
+	// accounting/approval mutations that would invalidate an early check.
+	for _, tc := range cases {
+		if tc.driftQuery != "" {
+			tc.name += " after immediate fence"
+			tc.earlyFence = true
+			cases = append(cases, tc)
+		}
+	}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			tx, err := admin.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 			if err != nil {
@@ -147,30 +168,18 @@ func checkFacilityReservationPermitCommitFence(t *testing.T, ctx context.Context
 				}
 			}
 			if tc.driftQuery != "" {
-				// The approved binding can drift inside the same transaction
-				// despite row locks. Exercise the deferred fence after this
-				// mutation, with sufficient capacity and a complete receipt.
-				result, err := tx.ExecContext(ctx, tc.driftQuery, tc.driftArg)
-				if err != nil {
-					t.Fatal(err)
+				if tc.earlyFence {
+					if _, err := tx.ExecContext(ctx, "SET CONSTRAINTS ALL IMMEDIATE"); err != nil {
+						t.Fatalf("complete fixture failed before early mutation probe: %v", err)
+					}
 				}
-				if count, err := result.RowsAffected(); err != nil || count != 1 {
-					t.Fatalf("authority change rows=%d err=%v", count, err)
+				_, err := tx.ExecContext(ctx, tc.driftQuery, tc.driftArg)
+				if !state(err, "55000", "facility permit transaction is sealed") {
+					// Never persist deliberately invalid baseline fixtures.
+					t.Fatalf("authority mutation not sealed: %v", err)
 				}
-				if _, err := tx.ExecContext(ctx, "SAVEPOINT probe_fence"); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := tx.ExecContext(ctx, "SET CONSTRAINTS ALL IMMEDIATE"); !state(err, "55000", tc.message) {
-					// On the vulnerable baseline, never commit the
-					// deliberately invalid fixture or its candidate DDL.
-					t.Errorf("post-claim authority drift accepted: %v", err)
-					return
-				}
-				if _, err := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT probe_fence"); err != nil {
-					t.Fatal(err)
-				}
-				if err := tx.Commit(); !state(err, "55000", tc.message) {
-					t.Fatalf("deferred commit accepted authority drift: %v", err)
+				if err := tx.Commit(); err == nil {
+					t.Fatal("transaction committed after rejected authority mutation")
 				}
 				return
 			}
@@ -190,7 +199,7 @@ func checkFacilityReservationPermitCommitFence(t *testing.T, ctx context.Context
 				t.Fatalf("complete fixture rows=%d err=%v", count, err)
 			}
 			if _, err := tx.ExecContext(ctx, `UPDATE public.compute_facility_capacity_reservations
-				SET watts=watts-1 WHERE allocation_id=$1`, loser.AllocationID); !state(err, "23514", "receipt is immutable") {
+				SET watts=watts-1 WHERE allocation_id=$1`, loser.AllocationID); !state(err, "55000", "facility permit transaction is sealed") {
 				t.Fatalf("receipt changed after immediate validation: %v", err)
 			}
 		})
@@ -201,8 +210,42 @@ func checkFacilityReservationPermitCommitFence(t *testing.T, ctx context.Context
 			t.Fatalf("fixture capacity leaked: watts=%d err=%v", cap, err)
 		}
 	}
+	// A normal authority writer must not need access to the private claim
+	// table or the trigger function. Verify this with a rollback-only role
+	// that has just enough rights for an ordinary no-claim UPDATE.
+	t.Run("private guard normal authority writer", func(t *testing.T) {
+		tx, err := admin.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err := tx.ExecContext(ctx, string(ddl)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.ExecContext(ctx, `CREATE ROLE ccp_facility_guard_probe NOLOGIN;
+			GRANT USAGE ON SCHEMA public TO ccp_facility_guard_probe;
+			GRANT SELECT (workload_id,version), UPDATE (version) ON public.compute_workloads TO ccp_facility_guard_probe;
+			SET LOCAL ROLE ccp_facility_guard_probe`); err != nil {
+			t.Fatal(err)
+		}
+		var canRead, canExecute bool
+		if err := tx.QueryRowContext(ctx, `SELECT
+			has_table_privilege(current_user,'public.compute_facility_reservation_permit_claims','SELECT'),
+			has_function_privilege(current_user,'public.compute_facility_permit_txn_guard()','EXECUTE')`).Scan(&canRead, &canExecute); err != nil || canRead || canExecute {
+			t.Fatalf("private guard privileges changed: read=%v execute=%v err=%v", canRead, canExecute, err)
+		}
+		result, err := tx.ExecContext(ctx, "UPDATE public.compute_workloads SET version=version+1 WHERE workload_id=$1", loser.WorkloadID)
+		if err != nil {
+			t.Fatalf("ordinary authority write without claim rejected: %v", err)
+		}
+		if count, err := result.RowsAffected(); err != nil || count != 1 {
+			t.Fatalf("ordinary authority write affected rows=%d err=%v", count, err)
+		}
+	})
+
 	if !t.Failed() {
-		t.Log("facility_reservation_permit_commit_authority=PASS postgres=real post_claim_drift=7 immediate_fence=denied deferred_commit=denied rollback=verified production=false")
+		t.Log("facility_reservation_permit_txn_guard_privilege=PASS postgres=real private_claims=denied direct_execute=denied no_claim_update=allowed production=false")
+		t.Log("facility_reservation_permit_commit_authority=PASS postgres=real post_claim_drift=10 before_fence=denied after_early_fence=denied commit=denied rollback=verified production=false")
 		t.Log("facility_reservation_permit_commit_fence=PASS postgres=real orphan=denied raw=denied partial=denied watts_tampering=denied digest_tampering=denied oversubscribed=denied complete_fixture=validated mutation=denied rollback=verified runtime_admission=false production=false")
 	}
 }

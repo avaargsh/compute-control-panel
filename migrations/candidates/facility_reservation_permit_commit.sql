@@ -1,7 +1,8 @@
 -- Private candidate commit fence. Apply only in a transaction on an empty
--- claim table. No runtime grants or SECURITY DEFINER; no public admission
--- entry point. The future writer must still verify all signed evidence and
--- lock the allocation and domains before constructing the reservation rows.
+-- claim table. No runtime grants or public admission entry point; the private
+-- transaction guard below has only a private claims read. The future writer
+-- must still verify all signed evidence and lock the allocation and domains
+-- before constructing the reservation rows.
 LOCK TABLE public.compute_facility_reservation_permit_claims IN ACCESS EXCLUSIVE MODE;
 DO $$
 BEGIN
@@ -12,6 +13,47 @@ END;
 $$;
 ALTER TABLE public.compute_facility_reservation_permit_claims
     ADD COLUMN claiming_xid XID8 NOT NULL DEFAULT pg_current_xact_id();
+
+CREATE INDEX facility_permit_claim_xid_idx
+    ON public.compute_facility_reservation_permit_claims (claiming_xid);
+
+-- Row locks do not prevent same-transaction authority mutations, and
+-- SET CONSTRAINTS can execute a deferred fence early. Once this transaction
+-- claims a permit, separate authority writes and modifications of existing
+-- holds must be performed in a different transaction. This is a conservative
+-- candidate transaction shape, not a defense against a table owner who can
+-- disable triggers or an arbitrary privileged SQL caller.
+--
+-- The trigger alone reads the private claims table. A narrowly scoped
+-- SECURITY DEFINER is necessary so an ordinary authority writer without
+-- receipt access can still update authority when it has no claim. No caller
+-- receives EXECUTE or additional table privileges; the function uses static,
+-- schema-qualified SQL and a fixed path.
+CREATE FUNCTION public.compute_facility_permit_txn_guard() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM public.compute_facility_reservation_permit_claims c
+               WHERE c.claiming_xid=pg_current_xact_id_if_assigned()) THEN
+        RAISE EXCEPTION 'facility permit transaction is sealed' USING ERRCODE='55000';
+    END IF;
+    RETURN NULL;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.compute_facility_permit_txn_guard() FROM PUBLIC;
+CREATE TRIGGER facility_permit_txn_guard BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE
+    ON public.compute_workloads FOR EACH STATEMENT EXECUTE FUNCTION public.compute_facility_permit_txn_guard();
+CREATE TRIGGER facility_permit_txn_guard BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE
+    ON public.compute_allocations FOR EACH STATEMENT EXECUTE FUNCTION public.compute_facility_permit_txn_guard();
+CREATE TRIGGER facility_permit_txn_guard BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE
+    ON public.compute_operations FOR EACH STATEMENT EXECUTE FUNCTION public.compute_facility_permit_txn_guard();
+CREATE TRIGGER facility_permit_txn_guard BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE
+    ON public.compute_outbox_events FOR EACH STATEMENT EXECUTE FUNCTION public.compute_facility_permit_txn_guard();
+CREATE TRIGGER facility_permit_txn_guard BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE
+    ON public.compute_facility_mapping_approvals FOR EACH STATEMENT EXECUTE FUNCTION public.compute_facility_permit_txn_guard();
+CREATE TRIGGER facility_permit_txn_guard BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE
+    ON public.compute_facility_capacity_domains FOR EACH STATEMENT EXECUTE FUNCTION public.compute_facility_permit_txn_guard();
+CREATE TRIGGER facility_permit_txn_guard BEFORE UPDATE OR DELETE OR TRUNCATE
+    ON public.compute_facility_capacity_reservations FOR EACH STATEMENT EXECUTE FUNCTION public.compute_facility_permit_txn_guard();
 
 -- Never allow a later transaction to append rows against a spent claim.
 -- The transaction ID is server-generated and the claims table is private.
@@ -73,8 +115,8 @@ BEGIN
     SELECT * INTO STRICT c FROM public.compute_facility_reservation_permit_claims
         WHERE allocation_id=NEW.allocation_id;
     SELECT * INTO STRICT p FROM public.compute_facility_reservation_permits WHERE permit_id=c.permit_id;
-    -- Locks exclude changes by other transactions, not mutations by this
-    -- transaction itself. Recheck the exact accepted authority at each
+    -- Defense in depth: the transaction guard rejects authority mutations
+    -- after claiming. Still recheck the exact accepted authority at each
     -- deferred fence execution, before taking approval/domain locks.
     PERFORM public.compute_facility_lock_permit_authority(p);
     SELECT * INTO STRICT a FROM public.compute_facility_mapping_approvals WHERE facility_id=p.facility_id FOR SHARE;
