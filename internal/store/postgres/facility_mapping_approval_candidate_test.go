@@ -194,4 +194,3 @@ func TestFacilityMappingApprovalCandidatePostgres(t *testing.T) {
 	t.Log("facility_mapping_approval_candidate=PASS postgres=real substitution=denied revocation_lock=observed resurrection=denied production=false")
 	t.Log("facility_mapping_approval_recheck=PASS postgres=real expiry_after_lock=denied exact_receipt=required restricted_role=denied production=false")
 }
-
