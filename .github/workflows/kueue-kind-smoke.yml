@@ -10,6 +10,7 @@ on:
     paths:
       - '.github/workflows/kueue-kind-smoke.yml'
       - 'scripts/kueue_kind_smoke.sh'
+      - 'scripts/kueue_v021_kind_smoke.sh'
       - 'scripts/kueue_relist_kind_smoke.sh'
       - 'scripts/kueue_relist_quota_snapshot.jq'
       - '.github/scripts/test_kueue_relist_quota.py'
@@ -144,6 +145,7 @@ jobs:
       - name: Check shell syntax before starting Docker
         run: |
           bash -n scripts/kueue_kind_smoke.sh
+          bash -n scripts/kueue_v021_kind_smoke.sh
           bash -n scripts/podresources_identity_kind_smoke.sh
           bash -n scripts/dra_example_kind_smoke.sh
           bash -n scripts/kueue_dra_quota_kind_smoke.sh
@@ -168,6 +170,15 @@ jobs:
           EXPECTED_CANDIDATE_CHECKSUMS: ${{ steps.kind-smoke.outputs.cleanup-checksums-sha256 }}
           CCP_PD_CANDIDATE_OUTPUT: ${{ runner.temp }}/ccp-pd-cleanup-candidate
         run: bash scripts/verify-pd-cleanup-candidate-ci.sh
+      # Separate fresh target cluster, after the existing legacy release gates.
+      - name: Install kind v0.33.0 for Kubernetes 1.36.4 (module-verified)
+        run: |
+          go install sigs.k8s.io/kind@v0.33.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Kubernetes 1.36.4 / Kueue v0.21.0 fresh-install read-only acceptance
+        env:
+          CCP_DISPOSABLE_KIND_SMOKE: '1'
+        run: bash scripts/kueue_v021_kind_smoke.sh
       - name: Store installation-validated PD cleanup candidate (not a release)
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 immutable commit
         with:
@@ -176,6 +187,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 6
+
 
 
   required-kind:
