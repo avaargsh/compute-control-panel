@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/avaargsh/compute-control-panel/internal/capacity/facility"
+	"github.com/avaargsh/compute-control-panel/internal/observation"
 	"github.com/avaargsh/compute-control-panel/internal/operation"
 )
 
@@ -251,6 +252,29 @@ func (r *Repository) commitFacilityCandidate(ctx context.Context, p facilityRese
 }
 
 func (r *Repository) reserveOrCommitFacilityCandidate(ctx context.Context, p facilityReserveRequest, commit bool) (bool, error) {
+	return r.reserveOrCommitFacilityWithSignedCandidate(ctx, p, commit, nil)
+}
+
+type facilitySignedReservation struct {
+	evidence observation.VerifiedFacilityAssessment
+	mapping  *facility.CanonicalMapping
+}
+
+// reserveSignedFacilityCandidate rehearses one signed reservation writer.
+// It uses the existing global ledger transaction, not shadow accounting.
+// Legacy fixture entrypoints remain for negative controls; no production
+// admission, signed commitment or release contract is established here.
+func (r *Repository) reserveSignedFacilityCandidate(ctx context.Context, p facilityReserveRequest, v observation.VerifiedFacilityAssessment, mapping *facility.CanonicalMapping) (bool, error) {
+	if !v.Allocation().Valid() || mapping.Digest() == "" {
+		return false, errFacilityFence
+	}
+	return r.reserveOrCommitFacilityWithSignedCandidate(ctx, p, false, &facilitySignedReservation{evidence: v, mapping: mapping})
+}
+
+func (r *Repository) reserveOrCommitFacilityWithSignedCandidate(ctx context.Context, p facilityReserveRequest, commit bool, signed *facilitySignedReservation) (bool, error) {
+	if commit && signed != nil {
+		return false, errFacilityFence
+	}
 	demands, err := canonicalFacilityDemands(p)
 	if err != nil {
 		return false, err
@@ -295,9 +319,29 @@ func (r *Repository) reserveOrCommitFacilityCandidate(ctx context.Context, p fac
 		return false, errFacilityFence
 	}
 
-	topology, err := lockFacilityTopology(ctx, tx, p, create.ID, demands)
+	var topology facilityTopologyReceipt
+	if signed == nil {
+		topology, err = lockFacilityTopology(ctx, tx, p, create.ID, demands)
+	} else {
+		topology, err = lockSignedFacilityPlacementCandidate(ctx, tx, p, signed.evidence, signed.mapping)
+	}
 	if err != nil {
 		return false, err
+	}
+	// Revalidate the same receipt under the already acquired row locks.
+	// This closure never grants authority outside this transaction.
+	recheckSigned := func() error {
+		if signed == nil {
+			return nil
+		}
+		current, err := lockSignedFacilityPlacementCandidate(ctx, tx, p, signed.evidence, signed.mapping)
+		if err != nil {
+			return err
+		}
+		if !topology.same(current) {
+			return errFacilityFence
+		}
+		return nil
 	}
 	locked := make([]facilityLockedDomain, len(demands))
 	for i, d := range demands {
@@ -338,6 +382,9 @@ func (r *Repository) reserveOrCommitFacilityCandidate(ctx context.Context, p fac
 			budget.DeficitWatts != 0 || (!commit && budget.AvailableWatts < d.Watts) {
 			return false, errFacilityCapacity
 		}
+	}
+	if err := recheckSigned(); err != nil {
+		return false, err
 	}
 	var now time.Time
 	if err := tx.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
@@ -390,6 +437,11 @@ func (r *Repository) reserveOrCommitFacilityCandidate(ctx context.Context, p fac
 			pin.mode, pin.id, pin.keyDigest); err != nil {
 			return false, err
 		}
+	}
+	// Even if writing the rows consumed time, a stale signed declaration
+	// or approval cannot leave a newly committed hold. Roll back all rows.
+	if err := recheckSigned(); err != nil {
+		return false, err
 	}
 	if err := tx.Commit(); err != nil {
 		return false, err

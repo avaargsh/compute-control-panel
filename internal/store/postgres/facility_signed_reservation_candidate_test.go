@@ -1,0 +1,189 @@
+package postgres
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"slices"
+	"testing"
+
+	"github.com/avaargsh/compute-control-panel/internal/capacity/facility"
+	"github.com/avaargsh/compute-control-panel/internal/observation"
+)
+
+func TestSignedFacilityGlobalReservationCandidatePostgres(t *testing.T) {
+	if os.Getenv("CCP_FACILITY_CROSS_LEDGER_DB_TEST") != "1" {
+		t.Skip("requires dedicated disposable cross-ledger database")
+	}
+	u, err := url.Parse(os.Getenv("DATABASE_URL"))
+	if err != nil || u.Hostname() != "127.0.0.1" || u.Path != "/ccp_facility_cross_ledger_ci" {
+		t.Fatal("expected dedicated disposable loopback database")
+	}
+	db := openIntegrationDB(t)
+	var name string
+	if err := db.QueryRowContext(t.Context(), "SELECT current_database()").Scan(&name); err != nil || name != "ccp_facility_cross_ledger_ci" {
+		t.Fatal("wrong cross-ledger database")
+	}
+	r, err := NewRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkFacilityShadowReservation(t, db, r, "signed-reservation")
+}
+
+func checkSignedFacilityReservation(t *testing.T, ctx context.Context, db *sql.DB, r *Repository, facilityID string, a, b observation.VerifiedFacilityAssessment) {
+	t.Helper()
+	pin := facility.MappingPin{FacilityID: facilityID, TopologyRevision: "topology-1", TopologyDigest: a.Digests().TopologySHA256}
+	rows := []facility.MappingEntry{
+		{Scope: facility.ConstraintScope{Kind: facility.Power, Scope: facility.ScopeFacility}, Domain: facility.Domain{ID: facilityID + "-power", Kind: facility.Power}},
+		{Scope: facility.ConstraintScope{Kind: facility.Power, Scope: facility.ScopePowerDomain, ID: "shared-feed"}, Domain: facility.Domain{ID: facilityID + "-feed", Kind: facility.Power}},
+		{Scope: facility.ConstraintScope{Kind: facility.Cooling, Scope: facility.ScopeFacility}, Domain: facility.Domain{ID: facilityID + "-cooling", Kind: facility.Cooling}},
+		{Scope: facility.ConstraintScope{Kind: facility.Cooling, Scope: facility.ScopeCDU, ID: "shared", SourceID: "shared-source"}, Domain: facility.Domain{ID: facilityID + "-cdu", Kind: facility.Cooling}},
+	}
+	for i := range 2 {
+		rows = append(rows,
+			facility.MappingEntry{Scope: facility.ConstraintScope{Kind: facility.Power, Scope: facility.ScopeRack, ID: fmt.Sprintf("rack-%d", i)}, Domain: facility.Domain{ID: fmt.Sprintf("%s-rack-%d", facilityID, i), Kind: facility.Power}},
+			facility.MappingEntry{Scope: facility.ConstraintScope{Kind: facility.Cooling, Scope: facility.ScopeCoolingDomain, ID: fmt.Sprintf("domain-%d", i)}, Domain: facility.Domain{ID: fmt.Sprintf("%s-loop-%d", facilityID, i), Kind: facility.Cooling}},
+		)
+	}
+	m, err := facility.NewCanonicalMapping(pin, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO public.compute_facility_mapping_approvals
+		(facility_id,topology_revision,topology_digest,mapping_digest,authority_id,approval_evidence_digest,valid_until)
+		VALUES($1,$2,$3,$4,'fixture-reviewer','sha256:' || repeat('b',64),clock_timestamp()+interval '10 minutes')`,
+		pin.FacilityID, pin.TopologyRevision, pin.TopologyDigest, m.Digest())
+	for _, row := range rows {
+		exec(`INSERT INTO public.compute_facility_capacity_domains
+			(domain_id,kind,revision,rated_watts,qualified_watts,operational_watts,safety_margin_watts,
+			 unmanaged_watts,actual_managed_watts,evidence_digest,valid_until,telemetry_mode,
+			 qualification_state,qualification_evidence_type,qualification_revision,qualification_evidence_digest,qualification_valid_until)
+			VALUES($1,$2,1,12000,12000,12000,0,0,0,'sha256:' || repeat('a',64),clock_timestamp()+interval '10 minutes','FIXTURE',
+			 'QUALIFIED','REAL',1,'sha256:' || repeat('b',64),clock_timestamp()+interval '10 minutes')`, row.Domain.ID, row.Domain.Kind)
+	}
+	vs := []observation.VerifiedFacilityAssessment{a, b}
+	requests := make([]facilityReserveRequest, len(vs))
+	for i, v := range vs {
+		binding := v.Allocation()
+		s := binding.Scope
+		p := facilityReserveRequest{TenantID: s.TenantID, ProjectID: s.ProjectID, WorkloadID: s.WorkloadID,
+			AllocationID: s.AllocationID, ProviderID: s.ProviderID, PoolID: s.PoolID, Generation: binding.Generation}
+		if err := db.QueryRowContext(ctx, `SELECT owner_service,owner_resource_type,owner_resource_id FROM public.compute_workloads
+			WHERE tenant_id=$1 AND workload_id=$2`, p.TenantID, p.WorkloadID).Scan(&p.Service, &p.ResourceType, &p.ResourceID); err != nil {
+			t.Fatal(err)
+		}
+		h := v.Assessment().Cooling.HostCharges[0].Host
+		exec(`INSERT INTO public.compute_host_identity_bindings (host_id,provider_id,cluster_scope,node_uid,subject)
+			VALUES($1,$2,$3,$4,$5)`, h.HostID, h.ProviderID, h.ClusterScope, h.NodeUID, "spiffe://ccp.example/host/"+h.HostID)
+		host := facilityTopologyHost{HostID: h.HostID, RackID: fmt.Sprintf("rack-%d", i)}
+		for _, row := range rows {
+			switch row.Scope.Scope {
+			case facility.ScopeRack:
+				if row.Scope.ID != host.RackID {
+					continue
+				}
+			case facility.ScopeCoolingDomain:
+				if row.Scope.ID != fmt.Sprintf("domain-%d", i) {
+					continue
+				}
+			}
+			p.Demands = append(p.Demands, facilityDemand{Domain: row.Domain, Revision: 1, Watts: 8000})
+			host.Domains = append(host.Domains, facilityTopologyDomain{ID: row.Domain.ID, Kind: row.Domain.Kind})
+		}
+		raw, err := json.Marshal([]facilityTopologyHost{host})
+		if err != nil {
+			t.Fatal(err)
+		}
+		exec(`INSERT INTO public.compute_facility_placement_envelopes
+			(allocation_id,workload_id,tenant_id,provider_id,pool_id,desired_generation,create_operation_id,request_digest,
+			 topology_revision,evidence_digest,valid_until,state,power_watts,cooling_watts,hosts)
+			SELECT $1,workload_id,tenant_id,$2,$3,desired_generation,$4,request_digest,
+			 1,'sha256:' || repeat('e',64),clock_timestamp()+interval '10 minutes','ACTIVE',8000,8000,$5::jsonb
+			FROM public.compute_workloads WHERE workload_id=$6 AND tenant_id=$7`,
+			p.AllocationID, p.ProviderID, p.PoolID, binding.CreateOperationID, string(raw), p.WorkloadID, p.TenantID)
+		requests[i] = p
+	}
+	if requests[0].TenantID == requests[1].TenantID {
+		t.Fatal("expected distinct tenants")
+	}
+	under := requests[0]
+	under.Demands = slices.Clone(under.Demands)
+	under.Demands[0].Watts--
+	if created, err := r.reserveSignedFacilityCandidate(ctx, under, a, m); created || !errors.Is(err, errFacilityFence) {
+		t.Fatalf("underreported signed reserve: %t %v", created, err)
+	}
+	if created, err := r.reserveSignedFacilityCandidate(ctx, requests[1], a, m); created || !errors.Is(err, errFacilityFence) {
+		t.Fatalf("foreign signed reserve: %t %v", created, err)
+	}
+	type result struct {
+		i       int
+		created bool
+		err     error
+	}
+	start := make(chan struct{})
+	results := make(chan result, 2)
+	for i := range requests {
+		go func(i int) {
+			<-start
+			created, err := r.reserveSignedFacilityCandidate(ctx, requests[i], vs[i], m)
+			results <- result{i: i, created: created, err: err}
+		}(i)
+	}
+	close(start)
+	winner, loser := -1, -1
+	for range requests {
+		got := <-results
+		switch {
+		case got.created && got.err == nil:
+			if winner >= 0 {
+				t.Fatal("two winners")
+			}
+			winner = got.i
+		case !got.created && errors.Is(got.err, errFacilityCapacity):
+			loser = got.i
+		default:
+			t.Fatalf("unexpected reservation result: %+v", got)
+		}
+	}
+	if winner < 0 || loser < 0 {
+		t.Fatalf("winner=%d loser=%d", winner, loser)
+	}
+	if created, err := r.reserveSignedFacilityCandidate(ctx, requests[winner], vs[winner], m); created || err != nil {
+		t.Fatalf("exact replay: %t %v", created, err)
+	}
+	for i, p := range requests {
+		want := 0
+		if i == winner {
+			want = len(p.Demands)
+		}
+		var count int
+		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM public.compute_facility_capacity_reservations
+			WHERE allocation_id=$1 AND state='RESERVED' AND watts=8000`, p.AllocationID).Scan(&count); err != nil || count != want {
+			t.Fatalf("allocation %d rows=%d want=%d err=%v", i, count, want, err)
+		}
+	}
+	for _, domain := range []string{facilityID + "-feed", facilityID + "-cdu"} {
+		var held, available int64
+		if err := db.QueryRowContext(ctx, `SELECT COALESCE(sum(r.watts),0)::bigint,d.operational_watts-COALESCE(sum(r.watts),0)::bigint
+			FROM public.compute_facility_capacity_domains d LEFT JOIN public.compute_facility_capacity_reservations r
+			ON r.domain_id=d.domain_id AND r.kind=d.kind WHERE d.domain_id=$1 GROUP BY d.operational_watts`, domain).Scan(&held, &available); err != nil || held != 8000 || available != 4000 {
+			t.Fatalf("domain %s held=%d available=%d err=%v", domain, held, available, err)
+		}
+	}
+	var shadowRows int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM ccp_thermal_shadow_candidate.reservations WHERE facility_id=$1`, facilityID).Scan(&shadowRows); err != nil || shadowRows != 0 {
+		t.Fatalf("shadow rows=%d err=%v", shadowRows, err)
+	}
+	t.Log("facility_signed_global_reservation=PASS postgres=real tenants=2 winners=1 power_held=8000 cooling_held=8000 headroom=4000 replay=no_write shadow_rows=0 production=false")
+}
