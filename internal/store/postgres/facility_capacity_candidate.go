@@ -2,7 +2,10 @@ package postgres
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -176,6 +179,7 @@ func lockFacilityAcceptedCreate(ctx context.Context, tx *sql.Tx, p facilityReser
 }
 
 type facilityReceipt struct {
+	signedRequestDigest string
 	digest           string
 	validUntil       time.Time
 	qualification    facilityQualificationReceipt
@@ -190,7 +194,7 @@ func readFacilityReceipts(ctx context.Context, tx *sql.Tx, p facilityReserveRequ
 	rows, err := tx.QueryContext(ctx, `SELECT domain_id,kind,domain_revision,watts,state,evidence_digest,evidence_valid_until,create_operation_id,
 		qualification_revision,qualification_evidence_digest,qualification_valid_until,qualification_watts,
 		topology_revision,topology_evidence_digest,topology_valid_until,topology_manifest_digest,
-		telemetry_mode,telemetry_source_id,telemetry_key_digest,
+		telemetry_mode,telemetry_source_id,telemetry_key_digest,COALESCE(signed_request_digest,''),
 		COALESCE(commit_domain_revision,0),COALESCE(commit_evidence_digest,''),commit_evidence_valid_until
 		FROM public.compute_facility_capacity_reservations WHERE allocation_id=$1 AND tenant_id=$2`, p.AllocationID, p.TenantID)
 	if err != nil {
@@ -207,7 +211,7 @@ func readFacilityReceipts(ctx context.Context, tx *sql.Tx, p facilityReserveRequ
 		if err := rows.Scan(&d.Domain.ID, &d.Domain.Kind, &d.Revision, &d.Watts, &state, &proof.digest, &proof.validUntil, &createID,
 			&proof.qualification.revision, &proof.qualification.digest, &proof.qualification.validUntil, &proof.qualification.watts,
 			&proof.topology.revision, &proof.topology.digest, &proof.topology.validUntil, &proof.topology.manifestDigest,
-			&proof.telemetry.mode, &proof.telemetry.id, &proof.telemetry.keyDigest,
+			&proof.telemetry.mode, &proof.telemetry.id, &proof.telemetry.keyDigest, &proof.signedRequestDigest,
 			&proof.commitRevision, &proof.commitDigest, &commitUntil); err != nil {
 			rows.Close()
 			return nil, nil, "", "", err
@@ -260,6 +264,41 @@ type facilitySignedReservation struct {
 	mapping  *facility.CanonicalMapping
 }
 
+// signedFacilityRequestDigest binds a non-actuating replay to the exact
+// verified declaration and approved mapping content, not only equal watts.
+// It is NOT a durable approval receipt or a new admission authorization.
+func signedFacilityRequestDigest(s *facilitySignedReservation) (string, error) {
+	if s == nil {
+		return "", nil
+	}
+	binding, digests := s.evidence.Allocation(), s.evidence.Digests()
+	if !binding.Valid() {
+		return "", errFacilityFence
+	}
+	for _, digest := range []string{s.mapping.Digest(), digests.TopologySHA256, digests.PowerBudgetSHA256,
+		digests.PowerDemandSHA256, digests.CoolingBudgetSHA256, digests.CoolingDemandSHA256} {
+		if !validSHA256Digest(digest) {
+			return "", errFacilityFence
+		}
+	}
+	payload, err := json.Marshal(struct {
+		Version string
+		Binding observation.ThermalAllocationBinding
+		Digests observation.FacilityEvidenceDigests
+		Mapping string
+	}{
+		Version: "ccp-facility-signed-request-v1",
+		Binding: binding,
+		Digests: digests,
+		Mapping: s.mapping.Digest(),
+	})
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(payload)
+	return "sha256:" + hex.EncodeToString(sum[:]), nil
+}
+
 // reserveSignedFacilityCandidate rehearses one signed reservation writer.
 // It uses the existing global ledger transaction, not shadow accounting.
 // Legacy fixture entrypoints remain for negative controls; no production
@@ -274,6 +313,10 @@ func (r *Repository) reserveSignedFacilityCandidate(ctx context.Context, p facil
 func (r *Repository) reserveOrCommitFacilityWithSignedCandidate(ctx context.Context, p facilityReserveRequest, commit bool, signed *facilitySignedReservation) (bool, error) {
 	if commit && signed != nil {
 		return false, errFacilityFence
+	}
+	requestDigest, err := signedFacilityRequestDigest(signed)
+	if err != nil {
+		return false, err
 	}
 	demands, err := canonicalFacilityDemands(p)
 	if err != nil {
@@ -298,6 +341,13 @@ func (r *Repository) reserveOrCommitFacilityWithSignedCandidate(ctx context.Cont
 	if len(existing) != 0 {
 		if !slices.Equal(existing, demands) {
 			return false, ErrIdempotencyConflict
+		}
+		// Never treat a legacy hold as a signed replay (or vice versa).
+		// The signed commitment protocol is deliberately not implemented.
+		for _, proof := range receipts {
+			if proof.signedRequestDigest != requestDigest {
+				return false, ErrIdempotencyConflict
+			}
 		}
 		if !commit || existingState == "COMMITTED" {
 			return false, tx.Commit()
@@ -428,13 +478,13 @@ func (r *Repository) reserveOrCommitFacilityWithSignedCandidate(ctx context.Cont
 		if _, err := tx.ExecContext(ctx, `INSERT INTO public.compute_facility_capacity_reservations
 			(allocation_id,workload_id,tenant_id,provider_id,desired_generation,create_operation_id,domain_id,kind,domain_revision,watts,evidence_digest,evidence_valid_until,
 			qualification_evidence_type,qualification_revision,qualification_evidence_digest,qualification_valid_until,qualification_watts,
-			topology_revision,topology_evidence_digest,topology_valid_until,topology_manifest_digest,telemetry_mode,telemetry_source_id,telemetry_key_digest,reserved_at)
-			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'REAL',$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,clock_timestamp())`,
+			topology_revision,topology_evidence_digest,topology_valid_until,topology_manifest_digest,telemetry_mode,telemetry_source_id,telemetry_key_digest,signed_request_digest,reserved_at)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'REAL',$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,NULLIF($24,''),clock_timestamp())`,
 			p.AllocationID, p.WorkloadID, p.TenantID, p.ProviderID, p.Generation, create.ID, d.Domain.ID, d.Domain.Kind,
 			d.Revision, d.Watts, l.digest, l.validUntil,
 			l.qualification.revision, l.qualification.digest, l.qualification.validUntil, l.qualification.watts,
 			topology.revision, topology.digest, topology.validUntil, topology.manifestDigest,
-			pin.mode, pin.id, pin.keyDigest); err != nil {
+			pin.mode, pin.id, pin.keyDigest, requestDigest); err != nil {
 			return false, err
 		}
 	}

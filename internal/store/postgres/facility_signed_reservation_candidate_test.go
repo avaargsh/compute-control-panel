@@ -162,6 +162,30 @@ func checkSignedFacilityReservation(t *testing.T, ctx context.Context, db *sql.D
 	if created, err := r.reserveSignedFacilityCandidate(ctx, requests[winner], vs[winner], m); created || err != nil {
 		t.Fatalf("exact replay: %t %v", created, err)
 	}
+	// Equal watts/domain identities do not prove the same signed request.
+	changedRows := slices.Clone(rows)
+	changedRows[0].Domain.ID += "-substituted"
+	changedMapping, err := facility.NewCanonicalMapping(pin, changedRows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created, err := r.reserveSignedFacilityCandidate(ctx, requests[winner], vs[winner], changedMapping); created || !errors.Is(err, ErrIdempotencyConflict) {
+		t.Fatalf("substituted mapping replay: %t %v", created, err)
+	}
+	if created, err := r.reserveFacilityCandidate(ctx, requests[winner]); created || !errors.Is(err, ErrIdempotencyConflict) {
+		t.Fatalf("legacy replay of signed hold: %t %v", created, err)
+	}
+	if changed, err := r.commitFacilityCandidate(ctx, requests[winner]); changed || !errors.Is(err, ErrIdempotencyConflict) {
+		t.Fatalf("legacy promotion of signed hold: %t %v", changed, err)
+	}
+	var distinct, present int
+	if err := db.QueryRowContext(ctx, `SELECT count(DISTINCT signed_request_digest),count(signed_request_digest)
+		FROM public.compute_facility_capacity_reservations WHERE allocation_id=$1`, requests[winner].AllocationID).Scan(&distinct, &present); err != nil || distinct != 1 || present != len(requests[winner].Demands) {
+		t.Fatalf("signed provenance distinct=%d rows=%d err=%v", distinct, present, err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE public.compute_facility_capacity_reservations SET signed_request_digest=NULL WHERE allocation_id=$1`, requests[winner].AllocationID); err == nil {
+		t.Fatal("signed request provenance erased")
+	}
 	for i, p := range requests {
 		want := 0
 		if i == winner {
@@ -186,4 +210,5 @@ func checkSignedFacilityReservation(t *testing.T, ctx context.Context, db *sql.D
 		t.Fatalf("shadow rows=%d err=%v", shadowRows, err)
 	}
 	t.Log("facility_signed_global_reservation=PASS postgres=real tenants=2 winners=1 power_held=8000 cooling_held=8000 headroom=4000 replay=no_write shadow_rows=0 production=false")
+	t.Log("facility_signed_reservation_replay=PASS postgres=real provenance=persisted mapping_substitution=denied legacy_replay=denied legacy_commit=denied provenance_mutation=denied production=false")
 }
