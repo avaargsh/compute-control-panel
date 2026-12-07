@@ -106,7 +106,7 @@ func (r *KubernetesObservationReader) ObserveKueueQuotaCleared(
 	reject := func() (KueueQuotaClearedObservation, error) {
 		return KueueQuotaClearedObservation{}, ErrInvalidKueueObservation
 	}
-	if r == nil || !validPreviousKueueReservation(prior) {
+	if r == nil || r.kueueAPIVersion != KueueAPIV1Beta1 || !validPreviousKueueReservation(prior) {
 		return reject()
 	}
 	listPath := fmt.Sprintf("/apis/kueue.x-k8s.io/v1beta1/namespaces/%s/workloads",

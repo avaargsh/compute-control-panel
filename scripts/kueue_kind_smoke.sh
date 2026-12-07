@@ -4,7 +4,7 @@ set -Eeuo pipefail
 if [[ "$CCP_DISPOSABLE_KIND_SMOKE" != "1" ]]; then
   echo "Explicit CCP_DISPOSABLE_KIND_SMOKE=1 required" >&2; exit 2
 fi
-for tool in kind kubectl jq go docker curl git; do
+for tool in kind kubectl jq go docker curl git python3; do
   command -v "$tool" >/dev/null || { echo "missing $tool" >&2; exit 2; }
 done
 
@@ -134,6 +134,14 @@ curl -fLSs --retry 3 --retry-delay 2 -o "$dir/kueue.yaml" \
 printf 'kueue_release=%s manifest_sha256=%s\n' "$kueue_release" "$(sha256sum "$dir/kueue.yaml" | cut -d' ' -f1)"
 kubectl apply --server-side -f "$dir/kueue.yaml"
 kubectl wait -n kueue-system deploy/kueue-controller-manager --for=condition=Available --timeout=300s
+# Observe the installed CRD metadata using the disposable cluster's existing
+# admin context, not the tenant reader ServiceAccount. This is not migration.
+kubectl --request-timeout=30s get crds -o json > "$dir/kueue-crds.json"
+python3 -B .github/scripts/kueue_crd_preflight.py --check current-reader-crd-served \
+  < "$dir/kueue-crds.json" > "$dir/kueue-crd-preflight.json"
+jq -e '.upgrade_approved == false and .checks.current_reader_crd_served.status == "CLEAR" and
+       .checks.target_ccp_api.status == "HOLD"' "$dir/kueue-crd-preflight.json" >/dev/null
+echo "PASS: legacy Kueue CRD metadata observation; v0.21.0 CCP upgrade remains HOLD"
 # Kueue v0.19 charges template-based DRA only through an explicit
 # DeviceClass -> logical-resource mapping loaded at manager startup.
 # This is an isolated kind cluster; never mutate an existing user cluster.
@@ -396,6 +404,7 @@ pod_scheduled() {
 
 observer() {
   tag="$1" target_uid="$2" expected="$3"
+  local version="${4:-v1beta1}"
   kubectl apply -f - <<YAML
 apiVersion: v1
 kind: Pod
@@ -407,7 +416,7 @@ spec:
   - name: observer
     image: ccp-kueue-observe:smoke
     imagePullPolicy: Never
-    args: ['--tenant', tenant-a, '--workload', workload-a, '--generation', '7', '--namespace', '$ns', '--job', '$job', '--uid', '$target_uid']
+    args: ['--tenant', tenant-a, '--workload', workload-a, '--generation', '7', '--namespace', '$ns', '--job', '$job', '--uid', '$target_uid', '--kueue-api-version', '$version']
     securityContext:
       allowPrivilegeEscalation: false
       capabilities: {drop: [ALL]}
@@ -416,9 +425,26 @@ spec:
 YAML
   wait_for "observer $tag terminates" observer_succeeded "$tag"
   kubectl -n "$ns" logs "ccp-observe-$tag" > "$dir/$tag.json"
-  jq -e --arg stage "$expected" --arg uid "$target_uid" --arg ns "$ns" \
-    '.Stage == $stage and .Evidence.Job.UID == $uid and .Evidence.Job.Namespace == $ns and .Provenance.Source == "kubernetes-https-readonly-unattested"' "$dir/$tag.json" >/dev/null
+  jq -e --arg stage "$expected" --arg uid "$target_uid" --arg ns "$ns" --arg version "$version" \
+    '.Stage == $stage and .Evidence.Job.UID == $uid and .Evidence.Job.Namespace == $ns and .Provenance.Source == "kubernetes-https-readonly-unattested" and .Provenance.AdapterVersion == ("kueue-" + $version + "-single-pod-v1")' "$dir/$tag.json" >/dev/null
   echo "observer_$tag=$(jq -c '{Stage:.Stage, JobUID:.Evidence.Job.UID, JobRV:.Evidence.Job.ResourceVersion, KueueUID:.Evidence.KueueWorkload.UID, KueueRV:.Evidence.KueueWorkload.ResourceVersion, PodUID:.Evidence.Pod.UID, PodRV:.Evidence.Pod.ResourceVersion}' "$dir/$tag.json")"
+}
+
+# Compare stable structural observations from the two served versions of
+# Kueue v0.19.6. The candidate still has no release or readiness authority.
+compare_observer_versions() {
+  jq -e -s '
+    length == 2 and .[0].Stage == .[1].Stage and
+    .[0].Evidence.Job.UID == .[1].Evidence.Job.UID and
+    .[0].Evidence.KueueWorkload.UID == .[1].Evidence.KueueWorkload.UID and
+    .[0].Evidence.KueueQuotaReserved and .[1].Evidence.KueueQuotaReserved and
+    .[0].Evidence.KueueAdmitted and .[1].Evidence.KueueAdmitted and
+    .[0].Evidence.KueueClusterQueue == .[1].Evidence.KueueClusterQueue and
+    (.[0].Evidence.KueuePodSetAssignmentsJSON | fromjson) ==
+      (.[1].Evidence.KueuePodSetAssignmentsJSON | fromjson) and
+    .[0].Evidence.Pod.UID == .[1].Evidence.Pod.UID' \
+    "$dir/$1.json" "$dir/$2.json" >/dev/null || return 1
+  echo "PASS: pinned Kueue v1beta1/v1beta2 structural parity ($1)"
 }
 
 create_job
@@ -470,12 +496,16 @@ fi
 echo "kueue_reserved_evidence=$(workloads_json | jq -c --arg id "$uid" '.items[] | select(any(.metadata.ownerReferences[]?; .kind == "Job" and .uid == $id)) | {uid:.metadata.uid,rv:.metadata.resourceVersion,conditions:.status.conditions,admission:.status.admission}')"
 echo "clusterqueue_reserved_evidence=$(kubectl get clusterqueue ccp-smoke -o json | jq -c '{uid:.metadata.uid,rv:.metadata.resourceVersion,reserving:.status.reservingWorkloads,admitted:.status.admittedWorkloads}')"
 observer admitted "$uid" KUEUE_ADMITTED
+observer admitted-beta2 "$uid" KUEUE_ADMITTED v1beta2
+compare_observer_versions admitted admitted-beta2
 
 node="$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')"
 kubectl label node "$node" ccp-kueue-smoke/eligible=true --overwrite
 wait_for 'Pod placed on exact node' pod_scheduled "$uid"
 echo "pod_binding_evidence=$(pods_json "$uid" | jq -c --arg node "$node" '.items[] | select(.spec.nodeName == $node) | {uid:.metadata.uid,rv:.metadata.resourceVersion,node:.spec.nodeName,conditions:.status.conditions}')"
 observer placed "$uid" POD_PLACED
+observer placed-beta2 "$uid" POD_PLACED v1beta2
+compare_observer_versions placed placed-beta2
 old_pod_uid="$(pods_json "$uid" | jq -r '.items[0].metadata.uid')"
 old_workload_uid="$(workloads_json | jq -r --arg id "$uid" '.items[] | select(any(.metadata.ownerReferences[]?; .kind == "Job" and .uid == $id)) | .metadata.uid')"
 
