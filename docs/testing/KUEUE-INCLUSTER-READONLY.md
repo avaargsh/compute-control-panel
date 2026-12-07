@@ -254,3 +254,28 @@ Allocation RELEASED decision. The test is a **fresh install**, not migration of
 persisted v1beta1 objects, conversion-webhook recovery, or a rollback rehearsal.
 It does not claim DRA/GPU allocation, capacity sharing, or physical readiness.
 The target-wide preflight remains HOLD even if this smoke passes.
+
+### Isolated v1beta2 queue binding and quota-clear candidate
+
+The separate `KueueV1Beta2QueueCandidate` shares the existing bounded UID/RV
+checks but uses only v1beta2 typed reads. Its distinct results carry the API
+pin and are not accepted as release receipts by the existing reader or
+reconciliation wiring. The legacy methods remain explicitly v1beta1-only.
+A missing or malformed list, pagination, wrong object type, HTTP failure,
+changed queue mapping or UID/RV, matching predecessor Workload, or nonzero
+ClusterQueue counters yields no quota-clear observation.
+
+The fresh-install smoke additionally runs the candidate through a separate
+short-lived ServiceAccount token and CA: namespace Pod/Workload lists,
+GET of the exact Job, Workload, LocalQueue and ClusterQueue names, no cross-namespace
+Workload list, no other ClusterQueue GET or cluster-wide queue list, and no
+write verbs. It checks the pinned binding while the CPU Job is placed,
+rejects clearance while its reservation exists, compares the structural
+quota-clear result after independent object disappearance, and rejects a
+stale Job UID after recreation. The prior snapshot is a disposable fixture
+file, not an authenticated durable receipt. The original namespace-only
+observer's permissions are unchanged.
+
+The target preflight and production release/recovery authority remain HOLD.
+This is neither storage migration nor proof of per-tenant quota clearance
+on an active shared queue, DRA device release, or Allocation RELEASED.

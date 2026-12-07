@@ -116,6 +116,23 @@ class TargetAcceptanceWiringTest(unittest.TestCase):
         self.assertIn("bash -n scripts/kueue_v021_kind_smoke.sh", job)
         self.assertIn("'scripts/kueue_v021_kind_smoke.sh'", workflow)
 
+    def test_target_queue_candidate_runs_before_and_after_fixture_deletion(self):
+        script = (WORKFLOW.parents[2] / "scripts" / "kueue_v021_kind_smoke.sh").read_text(
+            encoding="utf-8"
+        )
+        self.assertLess(script.index("queue_candidate binding"),
+                        script.index('delete job "$job"'))
+        self.assertLess(script.index("wait_for \"controller Workload/Pod absence and idle queue\" released"),
+                        script.index("queue_candidate clear"))
+        self.assertLess(script.index("queue_candidate clear"),
+                        script.index('observe stale "$uid" v1beta2 Failed'))
+        self.assertLess(script.index('observe stale "$uid" v1beta2 Failed'),
+                        script.index("queue_candidate stale"))
+        self.assertIn("resourceNames: [ccp-v21]", script)
+        self.assertIn("resourceNames: [$workload_name]", script)
+        self.assertIn("create token queue-candidate --duration=20m", script)
+        self.assertIn("-test.run '^TestKueueV1Beta2QueueCandidateKind$'", script)
+
     def test_target_script_refuses_without_explicit_opt_in(self):
         script = WORKFLOW.parents[2] / "scripts" / "kueue_v021_kind_smoke.sh"
         env = dict(os.environ)
