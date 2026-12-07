@@ -70,3 +70,30 @@ func (c *KueueV1Beta2QueueCandidate) ReadQuotaCleared(ctx context.Context, prior
 	}
 	return KueueV1Beta2QuotaClearedCandidate{APIVersion: KueueAPIV1Beta2, Observation: observation}, nil
 }
+
+// KueueV1Beta2ReleaseSnapshotCandidate contains only consistent, read-only
+// API observations across the historical Pod, queue and DRA Claim. It carries
+// an explicit API pin and does not implement any release or write authority.
+type KueueV1Beta2ReleaseSnapshotCandidate struct {
+	APIVersion string
+	Snapshot   KubernetesReleaseSnapshot
+}
+
+// ReadReleaseSnapshot uses the same two-sweep consistency checks as the
+// legacy reader, but only through the pinned v1beta2 candidate. The historical
+// queue and Claim association must come from independently authenticated
+// records, not a tenant request. This is not a durable generation CAS,
+// NodeUnprepare receipt, physical GPU release or Allocation transition.
+func (c *KueueV1Beta2QueueCandidate) ReadReleaseSnapshot(
+	ctx context.Context, prior KueueV1Beta2QueueBindingCandidate, podClaim DRAPodClaimObservation,
+) (KueueV1Beta2ReleaseSnapshotCandidate, error) {
+	if c == nil || c.reader == nil || c.reader.kueueAPIVersion != KueueAPIV1Beta2 ||
+		prior.APIVersion != KueueAPIV1Beta2 {
+		return KueueV1Beta2ReleaseSnapshotCandidate{}, ErrUncorrelatedReleaseEvidence
+	}
+	got, err := c.reader.observeKubernetesReleaseSnapshot(ctx, prior.Binding, podClaim)
+	if err != nil {
+		return KueueV1Beta2ReleaseSnapshotCandidate{}, err
+	}
+	return KueueV1Beta2ReleaseSnapshotCandidate{APIVersion: KueueAPIV1Beta2, Snapshot: got}, nil
+}

@@ -358,6 +358,34 @@ queue_candidate() {
 }
 queue_candidate binding
 
+# Real controller-process replacement while the existing CPU reservation is
+# live. No object recreation or API-version fallback is permitted here.
+manager_selector="$(kubectl --request-timeout=10s -n kueue-system get deployment kueue-controller-manager -o json |
+  jq -er '.spec.selector.matchLabels | to_entries | map(.key + "=" + .value) | join(",")')"
+[[ -n "$manager_selector" ]] || exit 1
+manager_pods() {
+  kubectl --request-timeout=10s -n kueue-system get pods -l "$manager_selector" -o json
+}
+controller_before="$(manager_pods | jq -er 'if (.items | length) == 1 then .items[0].metadata.uid else empty end')"
+[[ -n "$controller_before" ]] || exit 1
+kubectl --request-timeout=30s -n kueue-system rollout restart deployment/kueue-controller-manager
+kubectl -n kueue-system rollout status deployment/kueue-controller-manager --timeout=240s
+controller_replaced() {
+  manager_pods | jq -e --arg old "$controller_before" '
+    (.items | length) == 1 and .items[0].metadata.uid != $old and
+    any(.items[0].status.conditions[]?; .type == "Ready" and .status == "True")' >/dev/null
+}
+wait_for "replacement Kueue controller Pod" controller_replaced
+wait_for "existing v1beta2 admission after controller restart" admitted
+wait_for "existing placement after controller restart" placed
+queue_reserved_once() {
+  kubectl --request-timeout=10s get --raw /apis/kueue.x-k8s.io/v1beta2/clusterqueues/ccp-v21 |
+    jq -e '.status.reservingWorkloads == 1 and .status.admittedWorkloads == 1' >/dev/null
+}
+wait_for "single live reservation after controller restart" queue_reserved_once
+queue_candidate recovered
+echo "PASS: controller Pod replaced; exact CPU reservation still counted once"
+
 # Independent admin observation only, not CCP release authority.
 kubectl --request-timeout=30s -n "$ns" delete job "$job" --cascade=background --wait=true
 released() {

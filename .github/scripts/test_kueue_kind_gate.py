@@ -121,7 +121,13 @@ class TargetAcceptanceWiringTest(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertLess(script.index("queue_candidate binding"),
+                        script.index("rollout restart deployment/kueue-controller-manager"))
+        self.assertLess(script.index("rollout restart deployment/kueue-controller-manager"),
+                        script.index("queue_candidate recovered"))
+        self.assertLess(script.index("queue_candidate recovered"),
                         script.index('delete job "$job"'))
+        self.assertIn('queue_reserved_once', script)
+        self.assertIn('.status.reservingWorkloads == 1 and .status.admittedWorkloads == 1', script)
         self.assertLess(script.index("wait_for \"controller Workload/Pod absence and idle queue\" released"),
                         script.index("queue_candidate clear"))
         self.assertLess(script.index("queue_candidate clear"),
