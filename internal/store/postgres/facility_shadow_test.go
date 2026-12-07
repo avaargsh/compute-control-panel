@@ -244,6 +244,26 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 		return
 	}
 	if mode == "signed-reservation" {
+		if os.Getenv("CCP_FACILITY_SINGLE_WRITER_TEST") == "1" {
+			d := v0.Digests()
+			if _, err := db.ExecContext(ctx, `INSERT INTO ccp_thermal_shadow_candidate.facility_budgets
+				(facility_id,topology_revision,budget_revision,budget_sha256,expires_at,joint_topology_sha256,power_budget_revision,power_budget_sha256,power_expires_at)
+				VALUES($1,'topology-1','cooling-1',$2,$3,$4,'power-1',$5,$6)`, facility, d.CoolingBudgetSHA256, coolingBudget.Snapshot.ExpiresAt,
+				d.TopologySHA256, d.PowerBudgetSHA256, powerBudget.Snapshot.ExpiresAt); err != nil {
+				t.Fatal(err)
+			}
+			preview(v1, FacilityShadowPass, FacilityShadowFits, nil)
+			if err := applyFacilityCutoverCandidate(ctx, db); err != nil {
+				t.Fatal(err)
+			}
+			// Preview remains advisory and does not write capacity.
+			preview(v1, FacilityShadowPass, FacilityShadowFits, nil)
+			created, err := r.ReserveFacilityShadowCandidate(ctx, v1)
+			if created || !facilityCutoverError(err, "55000", "facility shadow candidate is frozen") {
+				t.Fatalf("old shadow writer not fenced: %t %v", created, err)
+			}
+			checkFacilityCutoverFrozenTables(t, ctx, db)
+		}
 		checkSignedFacilityReservation(t, ctx, db, r, facility, v0, v1)
 		return
 	}
@@ -751,6 +771,15 @@ func checkCrossLedgerNegativeControl(t *testing.T, ctx context.Context, db *sql.
 		(SELECT COALESCE(sum(watts),0)::bigint FROM ccp_thermal_shadow_candidate.charges WHERE facility_id=$1 AND scope_kind='cdu')`, facilityID).Scan(&shadowPower, &shadowCooling); err != nil || shadowPower != 8000 || shadowCooling != 8000 {
 		t.Fatalf("shadow charges=%d/%d err=%v", shadowPower, shadowCooling, err)
 	}
+	if err := applyFacilityCutoverCandidate(ctx, db); !facilityCutoverError(err, "23514", "facility cutover requires empty accounting ledgers") {
+		t.Fatalf("populated ledger cutover was not refused: %v", err)
+	}
+	var globalRows, shadowRows int
+	if err := db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM public.compute_facility_capacity_reservations WHERE allocation_id=$1),
+		(SELECT count(*) FROM ccp_thermal_shadow_candidate.reservations WHERE allocation_id=$2)`, a.Allocation().Scope.AllocationID, b.Allocation().Scope.AllocationID).Scan(&globalRows, &shadowRows); err != nil || globalRows != 2 || shadowRows != 1 {
+		t.Fatalf("cutover refusal changed accounting: %d/%d %v", globalRows, shadowRows, err)
+	}
+	t.Log("facility_cutover_populated=PASS postgres=real cutover=denied accounting=preserved production=false")
 	t.Log("facility_cross_ledger_negative_control=REPRODUCED postgres=real effective_budget=12000 independent_global=8000 independent_shadow=8000 combined=16000 unified_capacity=false production=false")
 }
 

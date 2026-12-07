@@ -119,6 +119,12 @@ func checkSignedFacilityReservation(t *testing.T, ctx context.Context, db *sql.D
 	if requests[0].TenantID == requests[1].TenantID {
 		t.Fatal("expected distinct tenants")
 	}
+	if os.Getenv("CCP_FACILITY_SINGLE_WRITER_TEST") == "1" {
+		created, err := r.reserveFacilityCandidate(ctx, requests[0])
+		if created || !facilityCutoverError(err, "55000", "facility cutover requires signed reservation provenance") {
+			t.Fatalf("unsigned global writer not fenced: %t %v", created, err)
+		}
+	}
 	if created, err := r.reserveSignedFacilityCandidate(ctx, requests[0], a, m); created || !errors.Is(err, errFacilityFence) {
 		t.Fatalf("missing signer registry: %t %v", created, err)
 	}
@@ -326,4 +332,7 @@ func checkSignedFacilityReservation(t *testing.T, ctx context.Context, db *sql.D
 	t.Log("facility_signed_approval_lineage=PASS postgres=real exact_receipt=persisted mutation=denied revoked_replay=no_write revoked_new=denied production=false")
 	t.Log("facility_signed_signer_attribution=PASS postgres=real roles=4 exact_fingerprints=persisted mutation=denied production=false")
 	t.Log("facility_signer_registry=PASS postgres=real missing=denied fingerprint=exact revocation_lock=observed revoked_new=denied historical_replay=no_write mutation=denied production=false")
+	if os.Getenv("CCP_FACILITY_SINGLE_WRITER_TEST") == "1" {
+		t.Log("facility_cutover_empty=PASS postgres=real shadow_write=denied unsigned_global=denied signed_global=one_winner shadow_rows=0 preview=readable production=false")
+	}
 }

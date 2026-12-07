@@ -389,6 +389,7 @@ jobs:
           psql --host=127.0.0.1 --username=postgres --dbname=ccp_facility_cross_ledger_ci --set=ON_ERROR_STOP=1 --single-transaction --file=migrations/candidates/thermal_shadow_reservation.sql
           go test -race -count=1 -v -run '^TestFacilityCrossLedgerNegativeControlPostgres$' ./internal/store/postgres | tee "$log"
           grep -F 'facility_cross_ledger_negative_control=REPRODUCED postgres=real effective_budget=12000 independent_global=8000 independent_shadow=8000 combined=16000 unified_capacity=false production=false' "$log"
+          grep -F 'facility_cutover_populated=PASS postgres=real cutover=denied accounting=preserved production=false' "$log"
           grep -Eq '^--- PASS: TestFacilityCrossLedgerNegativeControlPostgres ' "$log"
           if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
           psql --host=127.0.0.1 --username=postgres --dbname=ccp_facility_cross_ledger_ci --set=ON_ERROR_STOP=1 --single-transaction --file=migrations/candidates/facility_mapping_approval.sql
@@ -415,6 +416,26 @@ jobs:
           grep -F 'facility_signed_approval_lineage=PASS postgres=real exact_receipt=persisted mutation=denied revoked_replay=no_write revoked_new=denied production=false' "$log"
           grep -F 'facility_signed_signer_attribution=PASS postgres=real roles=4 exact_fingerprints=persisted mutation=denied production=false' "$log"
           grep -F 'facility_signer_registry=PASS postgres=real missing=denied fingerprint=exact revocation_lock=observed revoked_new=denied historical_replay=no_write mutation=denied production=false' "$log"
+          grep -Eq '^--- PASS: TestSignedFacilityGlobalReservationCandidatePostgres ' "$log"
+          if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
+      - name: Require empty-ledger single writer fence (disposable database)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/ccp_facility_cross_ledger_ci?sslmode=disable
+          PGPASSWORD: compute-ci
+          CCP_FACILITY_CROSS_LEDGER_DB_TEST: '1'
+          CCP_FACILITY_SINGLE_WRITER_TEST: '1'
+        run: |
+          set -euo pipefail
+          createdb --host=127.0.0.1 --username=postgres ccp_facility_cross_ledger_ci
+          log="$(mktemp)"
+          trap 'rm -f "$log"; dropdb --host=127.0.0.1 --username=postgres --force ccp_facility_cross_ledger_ci' EXIT
+          go run ./cmd/migrate
+          for ddl in facility_capacity_ledger thermal_shadow_reservation facility_mapping_approval facility_signer_registry; do
+            psql --host=127.0.0.1 --username=postgres --dbname=ccp_facility_cross_ledger_ci --set=ON_ERROR_STOP=1 --single-transaction --file="migrations/candidates/$ddl.sql"
+          done
+          go test -race -count=1 -v -run '^TestSignedFacilityGlobalReservationCandidatePostgres$' ./internal/store/postgres | tee "$log"
+          grep -F 'facility_cutover_empty=PASS postgres=real shadow_write=denied unsigned_global=denied signed_global=one_winner shadow_rows=0 preview=readable production=false' "$log"
           grep -Eq '^--- PASS: TestSignedFacilityGlobalReservationCandidatePostgres ' "$log"
           if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
       - name: Require native NVML CPU stub fixture (no skip)
