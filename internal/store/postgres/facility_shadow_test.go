@@ -104,6 +104,14 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 			t.Fatal(err)
 		}
 		host := hostidentity.ObservationScope{TenantID: scope.TenantID, ProviderID: scope.ProviderID, HostID: fmt.Sprintf("host-%d", i), ClusterScope: "cluster-a", NodeUID: fmt.Sprintf("node-%d", i)}
+		if mode == "signed-mapping" {
+			// Enrollment must use the exact registered Provider cluster.
+			if err := db.QueryRowContext(ctx, "SELECT cluster_scope FROM public.compute_providers WHERE provider_id=$1", scope.ProviderID).Scan(&host.ClusterScope); err != nil {
+				t.Fatal(err)
+			}
+			host.HostID = "signed-host-" + randomSuffix(t)
+			host.NodeUID = "signed-node-" + randomSuffix(t)
+		}
 		plans[i] = plan{b, host}
 		rack, domain := fmt.Sprintf("rack-%d", i), fmt.Sprintf("domain-%d", i)
 		domains = append(domains, domain)
