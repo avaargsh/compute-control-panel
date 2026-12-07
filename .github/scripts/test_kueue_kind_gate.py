@@ -117,6 +117,8 @@ class TargetAcceptanceWiringTest(unittest.TestCase):
         self.assertIn("'scripts/kueue_v021_kind_smoke.sh'", workflow)
         self.assertIn("bash -n scripts/kueue_v021_dra_release_kind_smoke.sh", job)
         self.assertIn("'scripts/kueue_v021_dra_release_kind_smoke.sh'", workflow)
+        self.assertIn("bash -n scripts/kueue_v021_capacity_kind_smoke.sh", job)
+        self.assertIn("'scripts/kueue_v021_capacity_kind_smoke.sh'", workflow)
 
     def test_target_queue_candidate_runs_before_and_after_fixture_deletion(self):
         script = (WORKFLOW.parents[2] / "scripts" / "kueue_v021_kind_smoke.sh").read_text(
@@ -165,6 +167,38 @@ class TargetAcceptanceWiringTest(unittest.TestCase):
                                 text=True, check=False)
         self.assertEqual(result.returncode, 2)
         self.assertIn("explicit disposable v0.21 fixture required", result.stderr)
+        env["CCP_DISPOSABLE_KIND_SMOKE"] = "1"
+        result = subprocess.run(["bash", str(script), "production", "/tmp/not-a-ccp-fixture"],
+                                env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("refusing non-disposable v0.21 context", result.stderr)
+
+    def test_capacity_quota_fixture_is_required_and_never_uses_placement(self):
+        root = WORKFLOW.parents[2]
+        parent = (root / "scripts/kueue_v021_kind_smoke.sh").read_text(encoding="utf-8")
+        config = (root / "scripts/kueue_v021_dra_release_kind_smoke.sh").read_text(encoding="utf-8")
+        script = root / "scripts/kueue_v021_capacity_kind_smoke.sh"
+        source = script.read_text(encoding="utf-8")
+        self.assertLess(parent.index("bash scripts/kueue_v021_dra_release_kind_smoke.sh"),
+                        parent.index("bash scripts/kueue_v021_capacity_kind_smoke.sh"))
+        self.assertIn("name: ccp-capacity.example.com/memory", config)
+        self.assertIn("allowMultipleAllocations: true", source)
+        self.assertIn("nodeSelector: {$selector: 'true'}", source)
+        self.assertIn(".status.allocation == null", source)
+        self.assertIn("queue_at 40 2", source)
+        self.assertIn("queue_at 48 2", source)
+        self.assertLess(source.index("capacity_candidate before"),
+                        source.index("capacity_candidate recovered"))
+        self.assertLess(source.index("capacity_candidate recovered"),
+                        source.index("delete job cap-a"))
+        self.assertLess(source.index("delete job cap-a"), source.index("capacity_candidate readmitted"))
+        self.assertIn("-test.run '^TestKueueV1Beta2CapacityQuotaKind$'", source)
+        env = dict(os.environ)
+        env.pop("CCP_DISPOSABLE_KIND_SMOKE", None)
+        result = subprocess.run(["bash", str(script)], env=env, capture_output=True,
+                                text=True, check=False)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("explicit disposable capacity fixture required", result.stderr)
         env["CCP_DISPOSABLE_KIND_SMOKE"] = "1"
         result = subprocess.run(["bash", str(script), "production", "/tmp/not-a-ccp-fixture"],
                                 env=env, capture_output=True, text=True, check=False)
