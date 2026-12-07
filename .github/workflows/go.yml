@@ -405,6 +405,10 @@ jobs:
           grep -Eq '^--- PASS: TestSignedFacilityMappingGateCandidatePostgres ' "$log"
           if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
           psql --host=127.0.0.1 --username=postgres --dbname=ccp_facility_cross_ledger_ci --set=ON_ERROR_STOP=1 --single-transaction --file=migrations/candidates/facility_signer_registry.sql
+          go test -race -count=1 -v -run '^TestFacilitySignerRegistryExpiryCandidatePostgres$' ./internal/store/postgres | tee "$log"
+          grep -F 'facility_signer_registry_expiry=PASS postgres=real expiry_after_lock=denied fresh_expired=denied restricted_role=denied truncate=denied production=false' "$log"
+          grep -Eq '^--- PASS: TestFacilitySignerRegistryExpiryCandidatePostgres ' "$log"
+          if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
           go test -race -count=1 -v -run '^TestSignedFacilityGlobalReservationCandidatePostgres$' ./internal/store/postgres | tee "$log"
           grep -F 'facility_signed_global_reservation=PASS postgres=real tenants=2 winners=1 power_held=8000 cooling_held=8000 headroom=4000 replay=no_write shadow_rows=0 production=false' "$log"
           grep -F 'facility_signed_reservation_replay=PASS postgres=real provenance=persisted mapping_substitution=denied legacy_replay=denied legacy_commit=denied provenance_mutation=denied production=false' "$log"
