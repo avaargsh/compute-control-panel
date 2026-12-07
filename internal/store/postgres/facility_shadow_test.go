@@ -88,7 +88,7 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 	var routes []observation.FacilityHostRoute
 	var domains []string
 	for i := range plans {
-		p := acceptanceFixture(t, "tenant-joint-"+randomSuffix(t), "wk-"+randomSuffix(t), "op-"+randomSuffix(t), "ev-"+randomSuffix(t))
+		p := registeredAcceptanceFixture(t, r, ctx, "tenant-joint-"+randomSuffix(t), "wk-"+randomSuffix(t), "op-"+randomSuffix(t), "ev-"+randomSuffix(t))
 		got, created, err := r.AcceptWorkload(ctx, p)
 		if err != nil || !created {
 			t.Fatalf("accept fixture %t %v", created, err)

@@ -55,7 +55,7 @@ func TestThermalShadowReservationPostgres(t *testing.T) {
 	}
 	domains := make([]string, 0, len(plans))
 	for i := range plans {
-		p := acceptanceFixture(t, "tenant-shadow-"+randomSuffix(t), "wk-"+randomSuffix(t), "op-"+randomSuffix(t), "ev-"+randomSuffix(t))
+		p := registeredAcceptanceFixture(t, r, ctx, "tenant-shadow-"+randomSuffix(t), "wk-"+randomSuffix(t), "op-"+randomSuffix(t), "ev-"+randomSuffix(t))
 		accepted, created, err := r.AcceptWorkload(ctx, p)
 		if err != nil || !created {
 			t.Fatalf("accept fixture %t %v", created, err)
