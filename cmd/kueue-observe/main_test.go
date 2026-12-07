@@ -31,7 +31,7 @@ func TestParseObservationOptionsRequiresUIDPinnedReadOnlyScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	if opts.apiURL != "https://10.42.0.1:443" ||
-		opts.query.TenantID != "tenant-a" || opts.query.DesiredGeneration != 7 ||
+		opts.kueueAPIVersion != "v1beta1" || opts.query.TenantID != "tenant-a" || opts.query.DesiredGeneration != 7 ||
 		opts.query.ExpectedJobUID != "job-uid-a" ||
 		!strings.HasSuffix(opts.tokenPath, "/serviceaccount/token") ||
 		!strings.HasSuffix(opts.caPath, "/serviceaccount/ca.crt") {
@@ -65,6 +65,7 @@ func TestParseObservationOptionsRejectsMissingIdentityAndInvalidClusterSettings(
 			}
 			return kubeEnv(key)
 		}},
+		{"unknown Kueue API", append(append([]string{}, good...), "--kueue-api-version", "v1beta3"), kubeEnv},
 		{"unrecognized flag", append(append([]string{}, good...), "--delete-job"), kubeEnv},
 	}
 	for _, tc := range cases {
@@ -73,6 +74,18 @@ func TestParseObservationOptionsRejectsMissingIdentityAndInvalidClusterSettings(
 				t.Fatal("untrusted cluster or incomplete scope accepted")
 			}
 		})
+	}
+}
+
+func TestParsePinnedKueueV1Beta2Candidate(t *testing.T) {
+	opts, err := parseOptions([]string{
+		"--tenant", "tenant-a", "--workload", "workload-a",
+		"--generation", "7", "--namespace", "tenant-a",
+		"--job", "job-a", "--uid", "job-uid-a",
+		"--kueue-api-version", "v1beta2",
+	}, kubeEnv, io.Discard)
+	if err != nil || opts.kueueAPIVersion != "v1beta2" {
+		t.Fatalf("candidate API pin=%q err=%v", opts.kueueAPIVersion, err)
 	}
 }
 
@@ -105,7 +118,7 @@ func TestObserverHelpIsOffline(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, word := range []string{"Usage: kueue-observe", "read-only", "-tenant", "-workload", "-generation", "-namespace", "-job", "-uid", "KUBERNETES_SERVICE_HOST", "KUBERNETES_SERVICE_PORT_HTTPS"} {
+			for _, word := range []string{"Usage: kueue-observe", "read-only", "-tenant", "-workload", "-generation", "-namespace", "-job", "-uid", "-kueue-api-version", "KUBERNETES_SERVICE_HOST", "KUBERNETES_SERVICE_PORT_HTTPS"} {
 				if !strings.Contains(output.String(), word) {
 					t.Errorf("help missing %q", word)
 				}

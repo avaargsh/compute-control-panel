@@ -64,7 +64,7 @@ func (r *KubernetesObservationReader) ObserveQueueBinding(
 	reject := func() (KueueQueueBindingEvidence, error) {
 		return KueueQueueBindingEvidence{}, ErrInvalidKueueObservation
 	}
-	if q.validate() != nil {
+	if r == nil || r.kueueAPIVersion != KueueAPIV1Beta1 || q.validate() != nil {
 		return reject()
 	}
 	jobEvidence, stage, err := r.ObserveJob(ctx, q.Job)
