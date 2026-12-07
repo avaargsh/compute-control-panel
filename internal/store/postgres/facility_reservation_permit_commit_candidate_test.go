@@ -7,18 +7,24 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/avaargsh/compute-control-panel/internal/pgtest"
 )
 
-// Apply the commit-fence DDL transactionally for each case, then roll it
-// back (including the positive fixture). The original standalone claim
-// rehearsal runs separately afterwards, unchanged. This exercises structural
-// coupling and budget arithmetic, NOT a real independent signature verifier.
+// Install the commit fence once, while the claim table is still empty. Each
+// adversarial case then runs in its own rollback-only transaction. The later
+// claim rehearsal must also roll back claim-only transactions: a durable claim
+// is valid only when its complete reservation set is committed in the same tx.
 func checkFacilityReservationPermitCommitFence(t *testing.T, ctx context.Context, admin *sql.DB, claim string, args []any, winner, loser facilityReserveRequest) {
 	t.Helper()
 	ddl, err := os.ReadFile("../../../migrations/candidates/facility_reservation_permit_commit.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := pgtest.ExecCatalog(ctx, admin, string(ddl)); err != nil {
+		t.Fatalf("apply commit fence: %v", err)
+	}
+	checkFacilityReservationPermitConsumerRoleCandidate(t, ctx, admin, claim, args)
 	demands, err := canonicalFacilityDemands(loser)
 	if err != nil {
 		t.Fatal(err)
@@ -128,9 +134,6 @@ func checkFacilityReservationPermitCommitFence(t *testing.T, ctx context.Context
 				t.Fatal(err)
 			}
 			defer tx.Rollback()
-			if _, err := tx.ExecContext(ctx, string(ddl)); err != nil {
-				t.Fatalf("%s DDL: %v", tc.name, err)
-			}
 			if tc.fits {
 				// Only a rollback-only administrative fixture increases
 				// headroom; the existing 12 kW capacity is never changed
@@ -219,9 +222,6 @@ func checkFacilityReservationPermitCommitFence(t *testing.T, ctx context.Context
 			t.Fatal(err)
 		}
 		defer tx.Rollback()
-		if _, err := tx.ExecContext(ctx, string(ddl)); err != nil {
-			t.Fatal(err)
-		}
 		if _, err := tx.ExecContext(ctx, `CREATE ROLE ccp_facility_guard_probe NOLOGIN;
 			GRANT USAGE ON SCHEMA public TO ccp_facility_guard_probe;
 			GRANT SELECT (workload_id,version), UPDATE (version) ON public.compute_workloads TO ccp_facility_guard_probe;

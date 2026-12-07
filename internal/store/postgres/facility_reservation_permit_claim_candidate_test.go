@@ -323,46 +323,65 @@ func checkFacilityReservationPermitClaimCandidate(t *testing.T, ctx context.Cont
 		t.Fatalf("claim survived rollback: count=%d err=%v", count, err)
 	}
 
-	// Distinct verifier-issued IDs for the same exact allocation compete on
-	// the same unique allocation key, not merely the permit primary key.
+	// Distinct verifier-issued IDs for the same allocation cannot both hold
+	// the authority locks. Claim-only transactions are deliberately rolled
+	// back: the commit fence requires Claim and the complete ledger set in one
+	// transaction, so a standalone claim must never become durable.
 	another := slices.Clone(issued)
 	another[0] = testDigest([]byte("competing-claim-" + issued[2].(string)))
 	if _, err := verifier.ExecContext(ctx, issue, another...); err != nil {
 		t.Fatal(err)
 	}
-	start := make(chan struct{})
-	results := make(chan error, 2)
-	for _, attempt := range [][]any{args, another[:11]} {
-		go func(params []any) {
-			<-start
-			_, err := admin.ExecContext(ctx, claim, params...)
-			results <- err
-		}(attempt)
+	first, err := admin.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	close(start)
-	winners := 0
-	for range 2 {
-		if err := <-results; err == nil {
-			winners++
-		} else if !state(err, "23505") {
-			t.Fatalf("unexpected competing claim outcome: %v", err)
-		}
+	second, err := admin.BeginTx(ctx, nil)
+	if err != nil {
+		_ = first.Rollback()
+		t.Fatal(err)
 	}
-	if winners != 1 {
-		t.Fatalf("claim winners=%d", winners)
+	if _, err := first.ExecContext(ctx, claim, args...); err != nil {
+		_ = second.Rollback()
+		_ = first.Rollback()
+		t.Fatalf("first in-flight claim: %v", err)
 	}
-	deny(admin, "23505", claim, args...)
-	deny(admin, "23505", claim, another[:11]...)
+	if _, err := second.ExecContext(ctx, "SET LOCAL lock_timeout='100ms'"); err != nil {
+		_ = second.Rollback()
+		_ = first.Rollback()
+		t.Fatal(err)
+	}
+	if _, err := second.ExecContext(ctx, claim, another[:11]...); !state(err, "55P03") {
+		_ = second.Rollback()
+		_ = first.Rollback()
+		t.Fatalf("competing in-flight claim was not denied: %v", err)
+	}
+	if err := second.Rollback(); err != nil {
+		_ = first.Rollback()
+		t.Fatal(err)
+	}
+	if err := first.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	retry, err := admin.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := retry.ExecContext(ctx, claim, args...); err != nil {
+		_ = retry.Rollback()
+		t.Fatalf("exact retry after claim rollback: %v", err)
+	}
+	if err := retry.Rollback(); err != nil {
+		t.Fatal(err)
+	}
 	deny(admin, "23514", "UPDATE public.compute_facility_reservation_permit_claims SET claimed_at=clock_timestamp() WHERE false")
 	deny(admin, "23514", "DELETE FROM public.compute_facility_reservation_permit_claims WHERE false")
 	deny(admin, "23514", "TRUNCATE public.compute_facility_reservation_permit_claims")
-	if err := admin.QueryRowContext(ctx, `SELECT count(*) FROM public.compute_facility_reservation_permit_claims
-		WHERE allocation_id=$1 AND permit_id IN ($2,$3)`, args[2], args[0], another[0]).Scan(&count); err != nil || count != 1 {
-		t.Fatalf("persisted exact claims=%d err=%v", count, err)
+	if err := admin.QueryRowContext(ctx, "SELECT count(*) FROM public.compute_facility_reservation_permit_claims").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("claim survived rollback=%d err=%v", count, err)
 	}
-	if err := admin.QueryRowContext(ctx, `SELECT count(*) FROM public.compute_facility_capacity_reservations
-		WHERE allocation_id=$1`, args[2]).Scan(&count); err != nil || count != 0 {
-		t.Fatalf("internal claim actuated a reservation: rows=%d err=%v", count, err)
+	if err := admin.QueryRowContext(ctx, "SELECT count(*) FROM public.compute_facility_capacity_reservations WHERE allocation_id=$1", args[2]).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("claim-only transaction actuated rows=%d err=%v", count, err)
 	}
-	t.Log("facility_reservation_permit_claim=PASS postgres=real exact_binding=required expiry=denied revoked=denied revocation_lock=observed rollback=verified concurrent_claims=one_winner replay=denied runtime_execute=denied ledger_rows=0 production=false")
+	t.Log("facility_reservation_permit_claim=PASS postgres=real exact_binding=required expiry=denied revoked=denied revocation_lock=observed concurrent_claims=one_inflight second=denied rollback=verified exact_retry=verified runtime_execute=denied ledger_rows=0 production=false")
 }

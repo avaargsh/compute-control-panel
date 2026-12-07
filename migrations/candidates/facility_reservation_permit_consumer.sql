@@ -1,9 +1,13 @@
 -- Candidate least-privilege reservation consumer identity.
 -- This role may submit reservation rows only after the private permit claim
 -- path is enabled. It cannot issue permits or read permit/claim internals.
+CREATE ROLE ccp_facility_permit_executor_candidate
+    NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+
 CREATE ROLE ccp_facility_consumer_candidate
     NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 
+GRANT ccp_facility_writer_candidate TO ccp_facility_permit_executor_candidate;
 GRANT ccp_facility_writer_candidate TO ccp_facility_consumer_candidate;
 GRANT USAGE ON SCHEMA public TO ccp_facility_consumer_candidate;
 

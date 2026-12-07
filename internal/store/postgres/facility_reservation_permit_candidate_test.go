@@ -131,5 +131,4 @@ func checkFacilityReservationPermitCandidate(t *testing.T, ctx context.Context, 
 	checkFacilityWriterRawInsertNegativeControl(t, ctx, admin, writer, facilityID, winner, loser, loserCreate, true)
 	t.Log("facility_reservation_permit_storage=PASS postgres=real verifier=restricted writer_issue=denied ledger_insert=denied exact_binding=persisted demand_tampering=distinct expiry=bounded mutation=denied consumption=unimplemented production=false")
 	checkFacilityReservationPermitClaimCandidate(t, ctx, admin, writer, verifier, insert, args, winner, loser)
-	checkFacilityReservationPermitConsumerRoleCandidate(t, ctx, admin)
 }
