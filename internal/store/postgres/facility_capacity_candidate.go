@@ -303,24 +303,25 @@ func signedFacilityRequestDigest(s *facilitySignedReservation) (string, error) {
 // facilityStoredApproval preserves the actual locked administrative
 // approval for historical attribution, not current signer authorization.
 type facilityStoredApproval struct {
-	Version          string    `json:"version"`
-	FacilityID       string    `json:"facility_id"`
-	TopologyRevision string    `json:"topology_revision"`
-	TopologyDigest   string    `json:"topology_digest"`
-	MappingDigest    string    `json:"mapping_digest"`
-	AuthorityID      string    `json:"authority_id"`
-	EvidenceDigest   string    `json:"evidence_digest"`
-	ApprovedAt       time.Time `json:"approved_at"`
-	ValidUntil       time.Time `json:"valid_until"`
+	Version          string                                   `json:"version"`
+	FacilityID       string                                   `json:"facility_id"`
+	TopologyRevision string                                   `json:"topology_revision"`
+	TopologyDigest   string                                   `json:"topology_digest"`
+	MappingDigest    string                                   `json:"mapping_digest"`
+	AuthorityID      string                                   `json:"authority_id"`
+	EvidenceDigest   string                                   `json:"evidence_digest"`
+	ApprovedAt       time.Time                                `json:"approved_at"`
+	ValidUntil       time.Time                                `json:"valid_until"`
+	Signers          [4]observation.FacilitySignerAttribution `json:"signers"`
 }
 
-func (p facilitySignedPlacementReceipt) storedApproval() facilityStoredApproval {
+func (p facilitySignedPlacementReceipt) storedApproval(v observation.VerifiedFacilityAssessment) facilityStoredApproval {
 	return facilityStoredApproval{
 		Version: "ccp-facility-approval-receipt-v1", FacilityID: p.pin.FacilityID,
 		TopologyRevision: p.pin.TopologyRevision, TopologyDigest: p.pin.TopologyDigest,
 		MappingDigest: p.approval.digest, AuthorityID: p.approval.authority,
 		EvidenceDigest: p.approval.evidence, ApprovedAt: p.approval.approvedAt.UTC(),
-		ValidUntil: p.approval.validUntil.UTC(),
+		ValidUntil: p.approval.validUntil.UTC(), Signers: v.SignerAttributions(),
 	}
 }
 
@@ -329,6 +330,19 @@ func (a facilityStoredApproval) matches(s *facilitySignedReservation) bool {
 		return false
 	}
 	v := s.evidence.Assessment()
+	d := s.evidence.Digests()
+	payloads := [4]string{d.PowerBudgetSHA256, d.PowerDemandSHA256, d.CoolingBudgetSHA256, d.CoolingDemandSHA256}
+	roles := [4]string{"power-budget", "power-demand", "cooling-budget", "cooling-demand"}
+	if a.Signers != s.evidence.SignerAttributions() {
+		return false
+	}
+	for i, signer := range a.Signers {
+		if signer.Role != roles[i] || !outboxLabel(signer.AuthorityID) || !outboxLabel(signer.KeyID) ||
+			signer.PayloadSHA256 != payloads[i] || !validSHA256Digest(signer.PublicKeySHA256) ||
+			!validSHA256Digest(signer.SignatureSHA256) {
+			return false
+		}
+	}
 	return a.Version == "ccp-facility-approval-receipt-v1" &&
 		a.FacilityID == v.Power.FacilityID && a.TopologyRevision == v.Power.TopologyRevision &&
 		a.TopologyDigest == s.evidence.Digests().TopologySHA256 && a.MappingDigest == s.mapping.Digest() &&
@@ -432,7 +446,7 @@ func (r *Repository) reserveOrCommitFacilityWithSignedCandidate(ctx context.Cont
 		return false, err
 	}
 	if signed != nil {
-		approval := signedProof.storedApproval()
+		approval := signedProof.storedApproval(signed.evidence)
 		if !approval.matches(signed) {
 			return false, errFacilityFence
 		}

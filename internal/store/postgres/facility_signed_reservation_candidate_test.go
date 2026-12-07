@@ -186,6 +186,20 @@ func checkSignedFacilityReservation(t *testing.T, ctx context.Context, db *sql.D
 	if _, err := db.ExecContext(ctx, `UPDATE public.compute_facility_capacity_reservations SET signed_request_digest=NULL WHERE allocation_id=$1`, requests[winner].AllocationID); err == nil {
 		t.Fatal("signed request provenance erased")
 	}
+	var signerJSON []byte
+	if err := db.QueryRowContext(ctx, `SELECT signed_approval_receipt->'signers'
+		FROM public.compute_facility_capacity_reservations WHERE allocation_id=$1 LIMIT 1`, requests[winner].AllocationID).Scan(&signerJSON); err != nil {
+		t.Fatal(err)
+	}
+	var signers [4]observation.FacilitySignerAttribution
+	if err := json.Unmarshal(signerJSON, &signers); err != nil || signers != vs[winner].SignerAttributions() {
+		t.Fatalf("persisted signer attribution: %+v %v", signers, err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE public.compute_facility_capacity_reservations
+		SET signed_approval_receipt=jsonb_set(signed_approval_receipt,'{signers,0,key_id}','"substituted"'::jsonb)
+		WHERE allocation_id=$1`, requests[winner].AllocationID); err == nil {
+		t.Fatal("signer attribution overwritten")
+	}
 	var approvalRows, exactRows int
 	if err := db.QueryRowContext(ctx, `SELECT count(*),count(*) FILTER (WHERE
 		r.signed_approval_receipt->>'facility_id'=a.facility_id
@@ -239,4 +253,5 @@ func checkSignedFacilityReservation(t *testing.T, ctx context.Context, db *sql.D
 	t.Log("facility_signed_global_reservation=PASS postgres=real tenants=2 winners=1 power_held=8000 cooling_held=8000 headroom=4000 replay=no_write shadow_rows=0 production=false")
 	t.Log("facility_signed_reservation_replay=PASS postgres=real provenance=persisted mapping_substitution=denied legacy_replay=denied legacy_commit=denied provenance_mutation=denied production=false")
 	t.Log("facility_signed_approval_lineage=PASS postgres=real exact_receipt=persisted mutation=denied revoked_replay=no_write revoked_new=denied production=false")
+	t.Log("facility_signed_signer_attribution=PASS postgres=real roles=4 exact_fingerprints=persisted mutation=denied production=false")
 }

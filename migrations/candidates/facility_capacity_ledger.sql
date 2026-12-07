@@ -275,6 +275,8 @@ CREATE TABLE public.compute_facility_capacity_reservations (
     CHECK ((signed_request_digest IS NULL) = (signed_approval_receipt IS NULL)),
     CHECK (signed_approval_receipt IS NULL OR ((jsonb_typeof(signed_approval_receipt)='object'
         AND signed_approval_receipt->>'version'='ccp-facility-approval-receipt-v1'
+        AND CASE WHEN jsonb_typeof(signed_approval_receipt->'signers')='array'
+            THEN jsonb_array_length(signed_approval_receipt->'signers')=4 ELSE FALSE END
         AND length(signed_approval_receipt->>'facility_id')>0
         AND length(signed_approval_receipt->>'topology_revision')>0
         AND signed_approval_receipt->>'topology_digest' ~ '^sha256:[a-f0-9]{64}$'
