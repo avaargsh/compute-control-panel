@@ -90,7 +90,7 @@ func TestParsePinnedKueueV1Beta2Candidate(t *testing.T) {
 }
 
 func TestVersionFlagSkipsKubernetesAccess(t *testing.T) {
-	for _, args := range [][]string{{"-version"}, {"--version"}, {"-version=true"}} {
+	for _, args := range [][]string{{"-version"}, {"--version"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			var output bytes.Buffer
 			err := run(context.Background(), args, func(key string) string {
@@ -102,6 +102,28 @@ func TestVersionFlagSkipsKubernetesAccess(t *testing.T) {
 			}
 			if output.String() != buildinfo.Line("kueue-observe")+"\n" {
 				t.Fatalf("output=%q", output.String())
+			}
+		})
+	}
+}
+
+func TestMixedVersionArgumentsDoNotSucceedOrReadKubernetes(t *testing.T) {
+	for _, args := range [][]string{
+		{"--version", "--tenant", "tenant-a"},
+		{"--namespace", "tenant-a", "-version"},
+		{"-version=true"},
+		{"-version=false"},
+		{"--tenant", "--version"},
+		{"unexpected", "--version"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			var output bytes.Buffer
+			err := run(context.Background(), args, func(key string) string {
+				t.Fatalf("invalid arguments must not read %s", key)
+				return ""
+			}, &output)
+			if err == nil || output.Len() != 0 {
+				t.Fatalf("err=%v output=%q", err, output.String())
 			}
 		})
 	}

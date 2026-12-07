@@ -26,7 +26,7 @@ make build  # writes bin/ccp-demo, bin/ccp-console, bin/compute-control-panel, b
 make clean  # deletes bin/ only; it does not clear the Go build cache
 ```
 
-`bin/compute-control-panel -version` prints `<binary> <version> (commit <sha>[, dirty], built <date>)` and exits. `make build` embeds those values with `-ldflags` (`VERSION` defaults to `git describe --tags --always --dirty`, or `dev` when git is unavailable; `DATE` is UTC and honors `SOURCE_DATE_EPOCH` as non-negative decimal Unix seconds; an invalid value stops the build before writing binaries). `ccp-demo`, `ccp-console`, `migrate`, `kueue-observe`, and `ccp-pd-cleanup` accept the same standalone flag. In the integrated candidate checkout, install the source-built binaries into a directory of your choice:
+`bin/compute-control-panel -version` prints `<binary> <version> (commit <sha>[, dirty], built <date>)` and exits. `make build` embeds those values with `-ldflags` (`VERSION` defaults to `git describe --tags --always --dirty`, or `dev` when git is unavailable; `DATE` is UTC and honors `SOURCE_DATE_EPOCH` as non-negative decimal Unix seconds; an invalid value stops the build before writing binaries). `ccp-demo`, `ccp-console`, `migrate`, `kueue-observe`, and `ccp-pd-cleanup` accept the same standalone flag. Use exactly `-version` or `--version` without other arguments; boolean assignments and mixed version options are rejected. In the integrated candidate checkout, install the source-built binaries into a directory of your choice:
 
 ```bash
 GOBIN="$(pwd)/bin" GOTOOLCHAIN=local go install ./cmd/ccp-demo ./cmd/ccp-console ./cmd/compute-control-panel ./cmd/migrate ./cmd/kueue-observe ./cmd/ccp-pd-cleanup

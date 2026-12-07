@@ -63,7 +63,7 @@ func logGPUObservationFailure(message string, err error) {
 
 func main() {
 	args := os.Args[1:]
-	if len(args) == 1 && buildinfo.VersionRequested(args) {
+	if buildinfo.VersionRequested(args) {
 		fmt.Println(buildinfo.Line("compute-control-panel"))
 		return
 	}

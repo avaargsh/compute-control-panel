@@ -30,15 +30,13 @@ MIGRATIONS_DIR defaults to ./migrations.`)
 
 func main() {
 	if args := os.Args[1:]; len(args) != 0 {
-		if len(args) == 1 {
-			switch args[0] {
-			case "-h", "--help":
-				printUsage(os.Stdout)
-				return
-			case "-version", "--version":
-				fmt.Println(buildinfo.Line("migrate"))
-				return
-			}
+		if buildinfo.VersionRequested(args) {
+			fmt.Println(buildinfo.Line("migrate"))
+			return
+		}
+		if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
+			printUsage(os.Stdout)
+			return
 		}
 		fmt.Fprintln(os.Stderr, "migrate does not accept arguments other than standalone help or version.")
 		printUsage(os.Stderr)

@@ -13,6 +13,8 @@
 package buildinfo
 
 import (
+	"errors"
+	"flag"
 	"fmt"
 	"runtime/debug"
 )
@@ -99,16 +101,27 @@ func Format(binary string, info Info) string {
 	return fmt.Sprintf("%s %s (commit %s%s, built %s)", binary, version, commit, dirty, date)
 }
 
-// VersionRequested reports whether args select -version or --version before a
-// "--" end-of-flags marker. Other argument forms are left untouched.
+// VersionRequested reports whether args are exactly a standalone version query.
+// A flag value or positional operand that happens to be "-version" is not one.
 func VersionRequested(args []string) bool {
-	for _, arg := range args {
-		if arg == "--" {
-			return false
-		}
-		if arg == "-version" || arg == "--version" {
-			return true
-		}
+	return len(args) == 1 && (args[0] == "-version" || args[0] == "--version")
+}
+
+// CheckVersionFlag validates the reserved version flag after a FlagSet has
+// parsed arguments. Visiting flags also detects explicit "-version=false",
+// which must not accidentally start a service.
+func CheckVersionFlag(flags *flag.FlagSet, args []string) (bool, error) {
+	if VersionRequested(args) {
+		return true, nil
 	}
-	return false
+	seen := false
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "version" {
+			seen = true
+		}
+	})
+	if seen {
+		return false, errors.New("version requires a standalone -version or --version")
+	}
+	return false, nil
 }

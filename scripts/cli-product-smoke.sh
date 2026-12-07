@@ -107,7 +107,22 @@ for binary in ccp-demo ccp-console compute-control-panel migrate kueue-observe; 
       exit 1
     fi
   done
+  # A version query cannot hide a malformed invocation or start a service.
+  for invalid in --version=true --version=false; do
+    status=0
+    timeout 10s env DATABASE_URL=not-used LISTEN_ADDR=invalid MIGRATIONS_DIR=/nonexistent \
+      "$bundle/bin/$binary" "$invalid" > "$run_dir/invalid-version.stdout" 2> "$run_dir/invalid-version.stderr" || status=$?
+    [[ "$status" == 1 || "$status" == 2 ]]
+    test ! -s "$run_dir/invalid-version.stdout"
+  done
+  status=0
+  timeout 10s env DATABASE_URL=not-used LISTEN_ADDR=invalid MIGRATIONS_DIR=/nonexistent \
+    "$bundle/bin/$binary" --version --unexpected > "$run_dir/invalid-version.stdout" 2> "$run_dir/invalid-version.stderr" || status=$?
+  [[ "$status" == 1 || "$status" == 2 ]]
+  test ! -s "$run_dir/invalid-version.stdout"
 done
+
+printf '%s\n' 'candidate_version_contract=PASS binaries=5 standalone=verified malformed=denied'
 
 printf 'candidate_build_date=PASS source_sha=%s source_commit_epoch=%s build_date=%s binaries=5 epoch_zero_fixture=verified\n' \
   "$revision" "$commit_epoch" "$expected_build_date"

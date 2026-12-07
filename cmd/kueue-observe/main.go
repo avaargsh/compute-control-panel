@@ -22,8 +22,6 @@ import (
 	"github.com/avaargsh/compute-control-panel/internal/provider"
 )
 
-var errVersionRequested = errors.New("version requested")
-
 const serviceAccountPath = "/var/run/secrets/kubernetes.io/serviceaccount"
 
 type observationOptions struct {
@@ -47,21 +45,15 @@ func parseOptions(args []string, getenv func(string) string, help io.Writer) (ob
 	flags.StringVar(&opts.caPath, "ca", serviceAccountPath+"/ca.crt", "mounted Kubernetes API CA path")
 	flags.StringVar(&opts.tokenPath, "token", serviceAccountPath+"/token", "mounted ServiceAccount token path")
 	flags.StringVar(&opts.kueueAPIVersion, "kueue-api-version", provider.KueueAPIV1Beta1, "pinned Kueue API version (v1beta2 is read-only candidate)")
-	var showVersion bool
-	flags.BoolVar(&showVersion, "version", false, "print version and exit")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			fmt.Fprintln(help, "Usage: kueue-observe [flags]")
+			fmt.Fprintln(help, "Usage: kueue-observe [flags] | -version | --version")
 			fmt.Fprintln(help, "Inspect an existing, UID-pinned Kubernetes Job (read-only).")
 			fmt.Fprintln(help, "Set KUBERNETES_SERVICE_HOST and KUBERNETES_SERVICE_PORT_HTTPS when running an observation.")
 			flags.SetOutput(help)
 			flags.PrintDefaults()
 		}
 		return observationOptions{}, err
-	}
-	if showVersion {
-		fmt.Fprintln(help, buildinfo.Line("kueue-observe"))
-		return observationOptions{}, errVersionRequested
 	}
 	if len(flags.Args()) != 0 || getenv == nil {
 		return observationOptions{}, errors.New("unexpected arguments or absent environment")
@@ -97,7 +89,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, out io.
 		return nil
 	}
 	opts, err := parseOptions(args, getenv, out)
-	if errors.Is(err, flag.ErrHelp) || errors.Is(err, errVersionRequested) {
+	if errors.Is(err, flag.ErrHelp) {
 		return nil
 	}
 	if err != nil {
@@ -119,10 +111,6 @@ func run(ctx context.Context, args []string, getenv func(string) string, out io.
 }
 
 func main() {
-	if buildinfo.VersionRequested(os.Args[1:]) {
-		fmt.Println(buildinfo.Line("kueue-observe"))
-		return
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, os.Args[1:], os.Getenv, os.Stdout); err != nil {

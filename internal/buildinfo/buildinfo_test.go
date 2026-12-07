@@ -1,6 +1,8 @@
 package buildinfo
 
 import (
+	"flag"
+	"io"
 	"runtime/debug"
 	"testing"
 )
@@ -89,7 +91,10 @@ func TestVersionRequested(t *testing.T) {
 		{"empty", []string{}, false},
 		{"short", []string{"-version"}, true},
 		{"long", []string{"--version"}, true},
-		{"among flags", []string{"-addr", "127.0.0.1:8081", "-version"}, true},
+		{"among flags", []string{"-addr", "127.0.0.1:8081", "-version"}, false},
+		{"version-shaped flag value", []string{"-addr", "--version"}, false},
+		{"mixed operand", []string{"unexpected", "--version"}, false},
+		{"mixed flags", []string{"--version", "-check-config"}, false},
 		{"after end of flags", []string{"--", "-version"}, false},
 		{"value", []string{"-version=true"}, false},
 		{"prefix", []string{"-v"}, false},
@@ -99,6 +104,38 @@ func TestVersionRequested(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := VersionRequested(tc.args); got != tc.want {
 				t.Fatalf("VersionRequested(%q) = %v, want %v", tc.args, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCheckVersionFlag(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		want bool
+		deny bool
+	}{
+		{"absent", nil, false, false},
+		{"short", []string{"-version"}, true, false},
+		{"long", []string{"--version"}, true, false},
+		{"mixed", []string{"--version", "-addr", "127.0.0.1:0"}, false, true},
+		{"explicit true", []string{"--version=true"}, false, true},
+		{"explicit false", []string{"--version=false"}, false, true},
+		{"version as value", []string{"-addr", "--version"}, false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			flags := flag.NewFlagSet("version", flag.ContinueOnError)
+			flags.SetOutput(io.Discard)
+			flags.Bool("version", false, "version")
+			flags.String("addr", "", "address")
+			if err := flags.Parse(tc.args); err != nil {
+				t.Fatal(err)
+			}
+			got, err := CheckVersionFlag(flags, tc.args)
+			if got != tc.want || (err != nil) != tc.deny {
+				t.Fatalf("CheckVersionFlag(%q) = %v, %v; want %v, deny=%v", tc.args, got, err, tc.want, tc.deny)
 			}
 		})
 	}

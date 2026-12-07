@@ -168,15 +168,19 @@ func run(ctx context.Context, addr string, reactUI bool) error {
 }
 
 func main() {
-	if buildinfo.VersionRequested(os.Args[1:]) {
-		fmt.Println(buildinfo.Line("ccp-demo"))
-		return
-	}
 	addr := flag.String("addr", "127.0.0.1:8081", "loopback-only Demo HTTP address")
 	reactUI := flag.Bool("ui-react", false, "explicitly enable the embedded React Demo preview")
-	var showVersion bool
-	flag.BoolVar(&showVersion, "version", false, "print version and exit")
+	flag.Bool("version", false, "print build identity and exit (standalone flag)")
 	flag.Parse()
+	if flag.NArg() != 0 {
+		slog.Error("demo does not accept positional arguments")
+		os.Exit(2)
+	}
+	showVersion, err := buildinfo.CheckVersionFlag(flag.CommandLine, os.Args[1:])
+	if err != nil {
+		slog.Error(err.Error())
+		os.Exit(2)
+	}
 	if showVersion {
 		fmt.Println(buildinfo.Line("ccp-demo"))
 		return

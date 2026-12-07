@@ -286,17 +286,12 @@ func main() {
 		os.Exit(2)
 	}
 
-	versionSeen := false
-	flag.Visit(func(f *flag.Flag) {
-		if f.Name == "version" {
-			versionSeen = true
-		}
-	})
-	if versionSeen {
-		if len(os.Args) != 2 || !buildinfo.VersionRequested(os.Args[1:]) {
-			slog.Error("console version requires a standalone -version or --version")
-			os.Exit(2)
-		}
+	showVersion, err := buildinfo.CheckVersionFlag(flag.CommandLine, os.Args[1:])
+	if err != nil {
+		slog.Error(err.Error())
+		os.Exit(2)
+	}
+	if showVersion {
 		fmt.Println(buildinfo.Line("ccp-console"))
 		return
 	}

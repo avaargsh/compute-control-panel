@@ -195,7 +195,7 @@ func run(ctx context.Context, configPath string, logger *slog.Logger) error {
 
 func main() {
 	args := os.Args[1:]
-	if len(args) == 1 && buildinfo.VersionRequested(args) {
+	if buildinfo.VersionRequested(args) {
 		fmt.Println(buildinfo.Line("ccp-pd-cleanup"))
 		return
 	}

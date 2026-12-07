@@ -112,3 +112,19 @@ func TestRunRDMACounterWindow(t *testing.T) {
 		t.Fatalf("invalid diagnostic source: %q %v", out.String(), err)
 	}
 }
+
+func TestNetworkVersionDoesNotHideInvalidArguments(t *testing.T) {
+	for _, args := range [][]string{
+		{"--version", "--unexpected"},
+		{"--version=true"},
+		{"--version=false"},
+		{"unexpected", "-version"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			var out bytes.Buffer
+			if err := run(context.Background(), args, &out); err == nil || strings.Contains(out.String(), "(commit ") {
+				t.Fatalf("invalid version invocation: output=%q err=%v", out.String(), err)
+			}
+		})
+	}
+}

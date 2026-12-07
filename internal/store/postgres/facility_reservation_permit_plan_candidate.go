@@ -88,13 +88,13 @@ func facilityReservationReceiptPlanCandidate(p facilityReserveRequest, binding o
 			QualificationEvidenceType: l.qualificationEvidenceType, QualificationRevision: l.qualification.revision,
 			QualificationEvidenceDigest: l.qualification.digest, QualificationValidUntil: l.qualification.validUntil.UTC(),
 			QualificationWatts: l.qualification.watts,
-			TopologyRevision: topology.revision, TopologyEvidenceDigest: topology.digest,
+			TopologyRevision:   topology.revision, TopologyEvidenceDigest: topology.digest,
 			TopologyValidUntil: topology.validUntil.UTC(), TopologyManifestDigest: topology.manifestDigest,
 			TelemetryMode: pin.mode, TelemetrySourceID: pin.id, TelemetryKeyDigest: pin.keyDigest,
 			TelemetryObservedAt: observedAt, TelemetrySignatureDigest: l.telemetrySignatureDigest,
 			RatedWatts: l.snapshot.RatedWatts, OperationalWatts: l.snapshot.OperationalWatts,
 			SafetyMarginWatts: l.snapshot.SafetyMarginWatts,
-			UnmanagedWatts: l.snapshot.UnmanagedWatts, ActualManagedWatts: l.snapshot.ActualManagedWatts,
+			UnmanagedWatts:    l.snapshot.UnmanagedWatts, ActualManagedWatts: l.snapshot.ActualManagedWatts,
 		}
 	}
 	raw, err := json.Marshal(plan)

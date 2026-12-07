@@ -28,9 +28,8 @@ func TestVersionHelper(t *testing.T) {
 
 func TestVersionFlagExitsBeforeOtherWork(t *testing.T) {
 	for _, args := range [][]string{
-		{"-version", "-addr", "0.0.0.0:9"},
-		{"--version", "-addr", "0.0.0.0:9"},
-		{"-version=true", "-addr", "0.0.0.0:9"},
+		{"-version"},
+		{"--version"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			stdout, stderr, code := runCLI(t, args)
@@ -39,6 +38,29 @@ func TestVersionFlagExitsBeforeOtherWork(t *testing.T) {
 				t.Fatalf("exit=%d stdout=%q stderr=%q", code, stdout, stderr)
 			}
 		})
+	}
+}
+
+func TestDemoRejectsInvalidArgumentsBeforeListening(t *testing.T) {
+	for _, args := range [][]string{
+		{"--version", "-addr", "127.0.0.1:0"},
+		{"-addr", "127.0.0.1:0", "-version"},
+		{"--version=true"},
+		{"--version=false"},
+		{"-addr", "127.0.0.1:0", "unexpected"},
+		{"unexpected", "-addr", "127.0.0.1:0"},
+		{"--", "unexpected"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			stdout, stderr, code := runCLI(t, args)
+			if code != 2 || stdout != "" || stderr == "" {
+				t.Fatalf("exit=%d stdout=%q stderr=%q", code, stdout, stderr)
+			}
+		})
+	}
+	stdout, stderr, code := runCLI(t, []string{"-addr", "--version"})
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "demo preview must bind explicitly") {
+		t.Fatalf("exit=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}
 }
 

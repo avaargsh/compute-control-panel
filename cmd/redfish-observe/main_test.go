@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -124,5 +125,22 @@ func TestRunCDUReadOnly(t *testing.T) {
 	fail.Store(true)
 	if err := run(context.Background(), append(args, "-format", "prometheus"), &out); err == nil || out.Len() != 0 || requests.Load() != 3 {
 		t.Fatal("failed source emitted a partial successful frame")
+	}
+}
+
+func TestRedfishVersionDoesNotHideInvalidArguments(t *testing.T) {
+	for _, args := range [][]string{
+		{"--version", "--unexpected"},
+		{"--version=true"},
+		{"--version=false"},
+		{"-endpoint", "--version"},
+		{"unexpected", "-version"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			var out bytes.Buffer
+			if err := run(context.Background(), args, &out); err == nil || out.Len() != 0 {
+				t.Fatalf("invalid version invocation: output=%q err=%v", out.String(), err)
+			}
+		})
 	}
 }
