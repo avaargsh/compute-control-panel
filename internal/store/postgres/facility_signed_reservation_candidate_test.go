@@ -18,6 +18,18 @@ import (
 )
 
 func TestSignedFacilityGlobalReservationCandidatePostgres(t *testing.T) {
+	runSignedFacilityCandidate(t, "signed-reservation")
+}
+
+func TestFacilityReservationPermitPersistenceCandidatePostgres(t *testing.T) {
+	if os.Getenv("CCP_FACILITY_SINGLE_WRITER_TEST") != "1" {
+		t.Skip("requires disposable single-writer candidate database")
+	}
+	runSignedFacilityCandidate(t, "permit-persistence")
+}
+
+func runSignedFacilityCandidate(t *testing.T, mode string) {
+	t.Helper()
 	if os.Getenv("CCP_FACILITY_CROSS_LEDGER_DB_TEST") != "1" {
 		t.Skip("requires dedicated disposable cross-ledger database")
 	}
@@ -34,10 +46,10 @@ func TestSignedFacilityGlobalReservationCandidatePostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkFacilityShadowReservation(t, db, r, "signed-reservation")
+	checkFacilityShadowReservation(t, db, r, mode)
 }
 
-func checkSignedFacilityReservation(t *testing.T, ctx context.Context, db *sql.DB, r *Repository, facilityID string, a, b observation.VerifiedFacilityAssessment) {
+func checkSignedFacilityReservation(t *testing.T, ctx context.Context, db *sql.DB, r *Repository, facilityID string, a, b observation.VerifiedFacilityAssessment, persistPermit bool) {
 	t.Helper()
 	pin := facility.MappingPin{FacilityID: facilityID, TopologyRevision: "topology-1", TopologyDigest: a.Digests().TopologySHA256}
 	rows := []facility.MappingEntry{
@@ -139,6 +151,10 @@ func checkSignedFacilityReservation(t *testing.T, ctx context.Context, db *sql.D
 			(facility_id,role,authority_id,key_id,public_key_sha256,registration_evidence_digest,valid_from,valid_until)
 			VALUES($1,$2,$3,$4,$5,'sha256:' || repeat('c',64),clock_timestamp()-interval '1 minute',clock_timestamp()+interval '10 minutes')`,
 			facilityID, signer.Role, signer.AuthorityID, signer.KeyID, signer.PublicKeySHA256)
+	}
+	if persistPermit {
+		checkFacilityPermitPersistenceCandidate(t, ctx, db, r.db, facilityID, requests, vs, m)
+		return
 	}
 	changedSigner := registered
 	changedSigner[0].PublicKeySHA256 = "sha256:" + fmt.Sprintf("%064x", 1)

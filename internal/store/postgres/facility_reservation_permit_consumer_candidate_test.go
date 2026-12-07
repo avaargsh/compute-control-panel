@@ -15,7 +15,7 @@ import (
 	"github.com/avaargsh/compute-control-panel/internal/pgtest"
 )
 
-func checkFacilityReservationPermitConsumerRoleCandidate(t *testing.T, ctx context.Context, admin *sql.DB, claim string, args []any, demands []facilityDemand, add func(*sql.Tx, facilityDemand, any, bool) error) {
+func testFacilityPermitConsumer(t *testing.T, ctx context.Context, admin *sql.DB) *sql.DB {
 	t.Helper()
 
 	consumerDDL, err := os.ReadFile("../../../migrations/candidates/facility_reservation_permit_consumer.sql")
@@ -43,11 +43,19 @@ func checkFacilityReservationPermitConsumerRoleCandidate(t *testing.T, ctx conte
 		 WHERE n.nspname='public' AND p.proowner=r.oid AND p.prosecdef
 		 AND p.proconfig @> ARRAY['search_path=pg_catalog, pg_temp']
 		 AND p.proname IN ('compute_facility_claim_reservation_permit','compute_facility_permit_txn_guard',
-		 'compute_facility_permit_row_fence','compute_facility_permit_commit_fence'))
+		 'compute_facility_permit_row_fence','compute_facility_permit_commit_fence','compute_facility_replay_reservation_permit'))
 		FROM pg_catalog.pg_roles r WHERE rolname='ccp_facility_permit_executor_candidate'`).Scan(&restrictedExecutor, &ownedDefiners); err != nil ||
-		!restrictedExecutor || ownedDefiners != 4 {
+		!restrictedExecutor || ownedDefiners != 5 {
 		t.Fatalf("executor restricted=%v owned definers=%d err=%v", restrictedExecutor, ownedDefiners, err)
 	}
+
+	return consumer
+}
+
+func checkFacilityReservationPermitConsumerRoleCandidate(t *testing.T, ctx context.Context, admin *sql.DB, claim string, args []any, demands []facilityDemand, add func(*sql.Tx, facilityDemand, any, bool) error) {
+	t.Helper()
+
+	consumer := testFacilityPermitConsumer(t, ctx, admin)
 
 	// Use the same structurally valid donor fixture as the administrative
 	// fence test. Reject the missing claim, not an unrelated row constraint.

@@ -45,6 +45,19 @@ REVOKE ALL ON FUNCTION public.compute_facility_claim_reservation_permit(
 GRANT EXECUTE ON FUNCTION public.compute_facility_claim_reservation_permit(
     TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,BIGINT,TEXT,TEXT,TEXT,TEXT) TO ccp_facility_consumer_candidate;
 
+-- Read-only historical proof, not an alternative claim or write path.
+ALTER FUNCTION public.compute_facility_replay_reservation_permit(
+    TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,BIGINT,TEXT,TEXT,TEXT,TEXT)
+    OWNER TO ccp_facility_permit_executor_candidate;
+ALTER FUNCTION public.compute_facility_replay_reservation_permit(
+    TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,BIGINT,TEXT,TEXT,TEXT,TEXT) SECURITY DEFINER;
+ALTER FUNCTION public.compute_facility_replay_reservation_permit(
+    TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,BIGINT,TEXT,TEXT,TEXT,TEXT) SET search_path = pg_catalog, pg_temp;
+REVOKE ALL ON FUNCTION public.compute_facility_replay_reservation_permit(
+    TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,BIGINT,TEXT,TEXT,TEXT,TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.compute_facility_replay_reservation_permit(
+    TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,BIGINT,TEXT,TEXT,TEXT,TEXT) TO ccp_facility_consumer_candidate;
+
 ALTER FUNCTION public.compute_facility_permit_txn_guard() OWNER TO ccp_facility_permit_executor_candidate;
 ALTER FUNCTION public.compute_facility_permit_row_fence() OWNER TO ccp_facility_permit_executor_candidate;
 ALTER FUNCTION public.compute_facility_permit_row_fence() SECURITY DEFINER;

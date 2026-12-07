@@ -285,6 +285,7 @@ func (r *Repository) reserveOrCommitFacilityCandidate(ctx context.Context, p fac
 type facilitySignedReservation struct {
 	evidence observation.VerifiedFacilityAssessment
 	mapping  *facility.CanonicalMapping
+	permitID string
 }
 
 // signedFacilityRequestDigest binds a non-actuating replay to the exact
@@ -383,6 +384,20 @@ func (r *Repository) reserveSignedFacilityCandidate(ctx context.Context, p facil
 	return r.reserveOrCommitFacilityWithSignedCandidate(ctx, p, false, &facilitySignedReservation{evidence: v, mapping: mapping})
 }
 
+// reserveSignedFacilityWithPermitCandidate consumes an independently issued
+// permit in the existing verified reservation transaction. This remains an
+// unmounted candidate: callers cannot supply an unverified assessment and
+// the database independently enforces atomic claim and receipt insertion.
+func (r *Repository) reserveSignedFacilityWithPermitCandidate(ctx context.Context, p facilityReserveRequest, v observation.VerifiedFacilityAssessment, mapping *facility.CanonicalMapping, permitID string) (bool, error) {
+	if !validSHA256Digest(permitID) || !v.Allocation().Valid() || mapping.Digest() == "" {
+		return false, errFacilityFence
+	}
+	return r.reserveOrCommitFacilityWithSignedCandidate(ctx, p, false, &facilitySignedReservation{evidence: v, mapping: mapping, permitID: permitID})
+}
+
+const facilityPermitClaimSQL = `SELECT public.compute_facility_claim_reservation_permit($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`
+const facilityPermitReplaySQL = `SELECT public.compute_facility_replay_reservation_permit($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`
+
 func (r *Repository) reserveOrCommitFacilityWithSignedCandidate(ctx context.Context, p facilityReserveRequest, commit bool, signed *facilitySignedReservation) (bool, error) {
 	if commit && signed != nil {
 		return false, errFacilityFence
@@ -394,6 +409,16 @@ func (r *Repository) reserveOrCommitFacilityWithSignedCandidate(ctx context.Cont
 	demands, err := canonicalFacilityDemands(p)
 	if err != nil {
 		return false, err
+	}
+	var permitArgs []any
+	if signed != nil && signed.permitID != "" {
+		demandDigest, err := facilityReservationDemandSetDigest(p)
+		if err != nil {
+			return false, err
+		}
+		permitArgs = []any{signed.permitID, signed.evidence.Assessment().Power.FacilityID,
+			p.AllocationID, p.WorkloadID, p.TenantID, p.ProviderID, p.Generation,
+			signed.evidence.Allocation().CreateOperationID, requestDigest, signed.mapping.Digest(), demandDigest}
 	}
 	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
@@ -434,6 +459,15 @@ func (r *Repository) reserveOrCommitFacilityWithSignedCandidate(ctx context.Cont
 				return false, errFacilityFence
 			}
 			historicalApproval = proof.signedApproval
+		}
+		if len(permitArgs) != 0 {
+			var consumed bool
+			if err := tx.QueryRowContext(ctx, facilityPermitReplaySQL, permitArgs...).Scan(&consumed); err != nil {
+				return false, err
+			}
+			if !consumed {
+				return false, ErrIdempotencyConflict
+			}
 		}
 		if !commit || existingState == "COMMITTED" {
 			return false, tx.Commit()
@@ -480,6 +514,11 @@ func (r *Repository) reserveOrCommitFacilityWithSignedCandidate(ctx context.Cont
 			return false, err
 		}
 		storedApproval = string(raw)
+	}
+	if len(permitArgs) != 0 {
+		if _, err := tx.ExecContext(ctx, facilityPermitClaimSQL, permitArgs...); err != nil {
+			return false, err
+		}
 	}
 	// Revalidate the same receipt under the already acquired row locks.
 	// This closure never grants authority outside this transaction.

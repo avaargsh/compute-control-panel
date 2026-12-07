@@ -59,6 +59,7 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
+	signedReservation := mode == "signed-reservation" || mode == "permit-persistence"
 	dbNow := func() time.Time {
 		t.Helper()
 		var now time.Time
@@ -73,7 +74,7 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 		powerCap = 12000
 	} else if mode == "cooling" {
 		coolingCap = 10500
-	} else if mode == "cross-ledger" || mode == "signed-reservation" {
+	} else if mode == "cross-ledger" || signedReservation {
 		powerCap, coolingCap = 12000, 12000
 	}
 	limits := []observation.PowerBudgetLimit{
@@ -104,7 +105,7 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 			t.Fatal(err)
 		}
 		host := hostidentity.ObservationScope{TenantID: scope.TenantID, ProviderID: scope.ProviderID, HostID: fmt.Sprintf("host-%d", i), ClusterScope: "cluster-a", NodeUID: fmt.Sprintf("node-%d", i)}
-		if mode == "signed-mapping" || mode == "signed-reservation" {
+		if mode == "signed-mapping" || signedReservation {
 			// Enrollment must use the exact registered Provider cluster.
 			if err := db.QueryRowContext(ctx, "SELECT cluster_scope FROM public.compute_providers WHERE provider_id=$1", scope.ProviderID).Scan(&host.ClusterScope); err != nil {
 				t.Fatal(err)
@@ -232,7 +233,7 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 	}
 
 	heat := int64(7000)
-	if mode == "cross-ledger" || mode == "signed-reservation" {
+	if mode == "cross-ledger" || signedReservation {
 		heat = 8000
 	}
 	v0, v1 := sign(0, 8000, heat, longExpiry, powerBudget), sign(1, 8000, heat, longExpiry, powerBudget)
@@ -243,7 +244,7 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 		checkSignedFacilityMappingGate(t, ctx, db, facility, v0)
 		return
 	}
-	if mode == "signed-reservation" {
+	if signedReservation {
 		if os.Getenv("CCP_FACILITY_SINGLE_WRITER_TEST") == "1" {
 			d := v0.Digests()
 			if _, err := db.ExecContext(ctx, `INSERT INTO ccp_thermal_shadow_candidate.facility_budgets
@@ -264,7 +265,7 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 			}
 			checkFacilityCutoverFrozenTables(t, ctx, db)
 		}
-		checkSignedFacilityReservation(t, ctx, db, r, facility, v0, v1)
+		checkSignedFacilityReservation(t, ctx, db, r, facility, v0, v1, mode == "permit-persistence")
 		return
 	}
 	deny(v0, ErrThermalShadowUnproven)

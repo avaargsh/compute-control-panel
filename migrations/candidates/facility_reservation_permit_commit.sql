@@ -206,3 +206,28 @@ CREATE CONSTRAINT TRIGGER facility_permit_claim_complete AFTER INSERT
 CREATE CONSTRAINT TRIGGER facility_permit_reservation_complete AFTER INSERT
     ON public.compute_facility_capacity_reservations DEFERRABLE INITIALLY DEFERRED
     FOR EACH ROW EXECUTE FUNCTION public.compute_facility_permit_commit_fence();
+
+-- A historical retry can confirm only the same immutable, durably spent
+-- permit. It gains no current admission authority and must never create
+-- a second claim. An in-flight transaction cannot report its own claim
+-- as completed. Receipt equality is checked by the verified Go replay.
+CREATE FUNCTION public.compute_facility_replay_reservation_permit(
+    p_permit_id TEXT, p_facility_id TEXT, p_allocation_id TEXT, p_workload_id TEXT,
+    p_tenant_id TEXT, p_provider_id TEXT, p_generation BIGINT, p_create_operation_id TEXT,
+    p_signed_request_digest TEXT, p_mapping_digest TEXT, p_demand_set_digest TEXT
+) RETURNS boolean
+LANGUAGE sql SECURITY INVOKER SET search_path=pg_catalog AS $$
+    SELECT EXISTS (
+        SELECT 1 FROM public.compute_facility_reservation_permits p
+        JOIN public.compute_facility_reservation_permit_claims c USING(permit_id,allocation_id)
+        WHERE ROW(p.permit_id,p.facility_id,p.allocation_id,p.workload_id,p.tenant_id,p.provider_id,
+                  p.desired_generation,p.create_operation_id,p.signed_request_digest,p.mapping_digest,p.demand_set_digest)
+            = ROW(p_permit_id,p_facility_id,p_allocation_id,p_workload_id,p_tenant_id,p_provider_id,
+                  p_generation,p_create_operation_id,p_signed_request_digest,p_mapping_digest,p_demand_set_digest)
+          AND c.claiming_xid IS DISTINCT FROM pg_current_xact_id_if_assigned()
+          AND EXISTS (SELECT 1 FROM public.compute_facility_capacity_reservations r
+                      WHERE r.allocation_id=c.allocation_id AND r.signed_request_digest=p.signed_request_digest)
+    );
+$$;
+REVOKE ALL ON FUNCTION public.compute_facility_replay_reservation_permit(
+    TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,BIGINT,TEXT,TEXT,TEXT,TEXT) FROM PUBLIC;

@@ -13,6 +13,13 @@ import (
 	"github.com/avaargsh/compute-control-panel/internal/pgtest"
 )
 
+const facilityPermitFixtureInsertSQL = `INSERT INTO public.compute_facility_reservation_permits
+	(permit_id,facility_id,allocation_id,workload_id,tenant_id,provider_id,desired_generation,
+	 create_operation_id,signed_request_digest,mapping_digest,demand_set_digest,valid_until,
+	 project_id,pool_id,workload_version,allocation_version,workload_request_digest,create_request_digest,signer_attributions)
+	VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,clock_timestamp()+$12::bigint * interval '1 second',
+	 $13,$14,$15,$16,$17,$18,$19::jsonb)`
+
 // This tests the staged lockdown and attestation storage only. The fixture
 // inserts an attestation directly as a verifier; there is no runtime permit
 // consumer or production verifier service yet.
@@ -70,12 +77,7 @@ func checkFacilityReservationPermitCandidate(t *testing.T, ctx context.Context, 
 		t.Fatal(err)
 	}
 
-	const insert = `INSERT INTO public.compute_facility_reservation_permits
-		(permit_id,facility_id,allocation_id,workload_id,tenant_id,provider_id,desired_generation,
-		 create_operation_id,signed_request_digest,mapping_digest,demand_set_digest,valid_until,
-		 project_id,pool_id,workload_version,allocation_version,workload_request_digest,create_request_digest,signer_attributions)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,clock_timestamp()+$12::bigint * interval '1 second',
-		 $13,$14,$15,$16,$17,$18,$19::jsonb)`
+	const insert = facilityPermitFixtureInsertSQL
 	args := []any{testDigest([]byte("permit-fixture-" + loser.AllocationID)), facilityID,
 		loser.AllocationID, loser.WorkloadID, loser.TenantID, loser.ProviderID, loser.Generation,
 		loserCreate, requestDigest, mappingDigest, demandDigest, int64(60),
