@@ -7,13 +7,14 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/avaargsh/compute-control-panel/internal/pgtest"
 )
 
-func checkFacilityReservationPermitConsumerRoleCandidate(t *testing.T, ctx context.Context, admin *sql.DB, claim string, args []any) {
+func checkFacilityReservationPermitConsumerRoleCandidate(t *testing.T, ctx context.Context, admin *sql.DB, claim string, args []any, demands []facilityDemand, add func(*sql.Tx, facilityDemand, any) error) {
 	t.Helper()
 
 	consumerDDL, err := os.ReadFile("../../../migrations/candidates/facility_reservation_permit_consumer.sql")
@@ -24,22 +25,45 @@ func checkFacilityReservationPermitConsumerRoleCandidate(t *testing.T, ctx conte
 		t.Fatalf("apply consumer role candidate: %v", err)
 	}
 
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := pgtest.CleanupRole(cleanup, admin, "ccp_facility_permit_executor_candidate",
+			"REASSIGN OWNED BY ccp_facility_permit_executor_candidate TO CURRENT_USER"); err != nil {
+			t.Errorf("drop candidate executor: %v", err)
+		}
+	})
+
 	consumer := testFacilityRestrictedLogin(t, ctx, admin, "ccp_facility_consumer_candidate", "facility_consumer_")
-	rawInsert := "INSERT INTO public.compute_facility_capacity_reservations " +
-		"(allocation_id,workload_id,tenant_id,provider_id,desired_generation,create_operation_id," +
-		"domain_id,kind,domain_revision,watts,evidence_digest,evidence_valid_until," +
-		"qualification_evidence_type,qualification_revision,qualification_evidence_digest,qualification_valid_until,qualification_watts," +
-		"topology_revision,topology_evidence_digest,topology_valid_until,topology_manifest_digest," +
-		"telemetry_mode,telemetry_source_id,telemetry_key_digest,signed_request_digest,signed_approval_receipt,reserved_at) " +
-		"VALUES ('forged-allocation','forged-workload','forged-tenant','forged-provider',1,'forged-create'," +
-		"'forged-domain','POWER',1,1,'sha256:' || repeat('a',64),clock_timestamp()+interval '1 minute'," +
-		"'REAL',1,'sha256:' || repeat('b',64),clock_timestamp()+interval '1 minute',1," +
-		"1,'sha256:' || repeat('c',64),clock_timestamp()+interval '1 minute','sha256:' || repeat('d',64)," +
-		"'FIXTURE','fixture-source','sha256:' || repeat('e',64),'sha256:' || repeat('f',64),'{}'::jsonb,clock_timestamp())"
-	_, err = consumer.ExecContext(ctx, rawInsert)
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "55000" || !strings.Contains(pgErr.Message, "same-transaction permit claim") {
+	var restrictedExecutor bool
+	var ownedDefiners int
+	if err := admin.QueryRowContext(ctx, `SELECT NOT (rolcanlogin OR rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls),
+		(SELECT count(*) FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+		 WHERE n.nspname='public' AND p.proowner=r.oid AND p.prosecdef
+		 AND p.proconfig @> ARRAY['search_path=pg_catalog, pg_temp']
+		 AND p.proname IN ('compute_facility_claim_reservation_permit','compute_facility_permit_txn_guard',
+		 'compute_facility_permit_row_fence','compute_facility_permit_commit_fence'))
+		FROM pg_catalog.pg_roles r WHERE rolname='ccp_facility_permit_executor_candidate'`).Scan(&restrictedExecutor, &ownedDefiners); err != nil ||
+		!restrictedExecutor || ownedDefiners != 4 {
+		t.Fatalf("executor restricted=%v owned definers=%d err=%v", restrictedExecutor, ownedDefiners, err)
+	}
+
+	// Use the same structurally valid donor fixture as the administrative
+	// fence test. Reject the missing claim, not an unrelated row constraint.
+	state := func(err error, code, message string) bool {
+		var pgErr *pgconn.PgError
+		return errors.As(err, &pgErr) && pgErr.Code == code && strings.Contains(pgErr.Message, message)
+	}
+	tx, err := consumer.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := add(tx, demands[0], args[8]); !state(err, "55000", "same-transaction permit claim") {
 		t.Fatalf("consumer raw insert without claim was not denied by the row fence: %v", err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
 	}
 
 	var sessionMatches, inheritsWriter, canClaim, canReadPermits, canReadClaims bool
@@ -51,15 +75,15 @@ func checkFacilityReservationPermitConsumerRoleCandidate(t *testing.T, ctx conte
 		"has_function_privilege(current_user,'public.compute_facility_claim_reservation_permit(text,text,text,text,text,text,bigint,text,text,text,text)','EXECUTE'),"+
 		"has_function_privilege(current_user,'public.compute_facility_lock_permit_authority(public.compute_facility_reservation_permits)','EXECUTE'),"+
 		"has_function_privilege(current_user,'public.compute_facility_permit_txn_guard()','EXECUTE'),"+
-		"has_table_privilege(current_user,'public.compute_facility_reservation_permits','SELECT'),"+
-		"has_table_privilege(current_user,'public.compute_facility_reservation_permit_claims','SELECT'),"+
-		"has_table_privilege(current_user,'public.compute_facility_reservation_permits','INSERT'),"+
-		"has_table_privilege(current_user,'public.compute_facility_reservation_permit_claims','INSERT'),"+
+		"has_any_column_privilege(current_user,'public.compute_facility_reservation_permits','SELECT'),"+
+		"has_any_column_privilege(current_user,'public.compute_facility_reservation_permit_claims','SELECT'),"+
+		"has_any_column_privilege(current_user,'public.compute_facility_reservation_permits','INSERT'),"+
+		"has_any_column_privilege(current_user,'public.compute_facility_reservation_permit_claims','INSERT'),"+
 		"has_any_column_privilege(current_user,'public.compute_facility_capacity_reservations','INSERT'),"+
-		"has_table_privilege(current_user,'public.compute_facility_capacity_reservations','UPDATE'),"+
+		"has_any_column_privilege(current_user,'public.compute_facility_capacity_reservations','UPDATE'),"+
 		"has_table_privilege(current_user,'public.compute_facility_capacity_reservations','DELETE'),"+
 		"has_table_privilege(current_user,'public.compute_facility_capacity_reservations','TRUNCATE'),"+
-		"pg_has_role(current_user,'ccp_facility_permit_executor_candidate','USAGE')").Scan(
+		"pg_has_role(current_user,'ccp_facility_permit_executor_candidate','MEMBER')").Scan(
 		&sessionMatches, &inheritsWriter, &canClaim, &canExecutePrivateLock, &canExecutePrivateGuard,
 		&canReadPermits, &canReadClaims, &canIssue, &canInsertClaims, &canInsert, &canUpdate,
 		&canDelete, &canTruncate, &canUseExecutor)
@@ -75,21 +99,64 @@ func checkFacilityReservationPermitConsumerRoleCandidate(t *testing.T, ctx conte
 			canDelete, canTruncate, canUseExecutor)
 	}
 
-	tx, err := consumer.BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.ExecContext(ctx, claim, args...); err != nil {
-		_ = tx.Rollback()
-		t.Fatalf("restricted consumer could not claim a verifier-issued permit: %v", err)
-	}
-	if err := tx.Rollback(); err != nil {
-		t.Fatal(err)
-	}
-	var claims int
-	if err := admin.QueryRowContext(ctx, "SELECT count(*) FROM public.compute_facility_reservation_permit_claims").Scan(&claims); err != nil || claims != 0 {
-		t.Fatalf("consumer rollback leaked claims=%d err=%v", claims, err)
+	for _, query := range []string{
+		"SET ROLE ccp_facility_permit_executor_candidate",
+		"SET ROLE ccp_facility_verifier_candidate",
+		"SET ROLE postgres",
+		"SELECT permit_id FROM public.compute_facility_reservation_permits",
+		"SELECT permit_id FROM public.compute_facility_reservation_permit_claims",
+		"INSERT INTO public.compute_facility_reservation_permit_claims (permit_id) VALUES ('forged')",
+		"UPDATE public.compute_outbox_events SET event_id=event_id WHERE false",
+		"UPDATE public.compute_workloads SET workload_id=workload_id WHERE false",
+		"UPDATE public.compute_facility_capacity_domains SET domain_id=domain_id WHERE false",
+		"UPDATE public.compute_facility_capacity_reservations SET watts=watts WHERE false",
+		"ALTER TABLE public.compute_facility_capacity_reservations DISABLE TRIGGER facility_permit_row_fence",
+		"SET session_replication_role='replica'",
+	} {
+		if _, err := consumer.ExecContext(ctx, query); !state(err, "42501", "") {
+			t.Fatalf("consumer authority unexpectedly available for %q: %v", query, err)
+		}
 	}
 
-	t.Log("facility_reservation_permit_consumer_role=PASS postgres=real login=restricted raw_insert=denied claim=only permit_read=denied claim_read=denied writer_authority=locked production=false")
+	// Commit, not just claim execution, must reach the restricted definer.
+	// The orphan has no ledger rows; the complete competing set is too large
+	// for the same physical facility. Both must abort and leave no claim.
+	for _, tc := range []struct {
+		name    string
+		rows    []facilityDemand
+		message string
+	}{
+		{name: "restricted orphan", message: "exact complete reservation set"},
+		{name: "restricted over capacity", rows: demands, message: "exceeds current domain capacity"},
+	} {
+		if !t.Run(tc.name, func(t *testing.T) {
+			tx, err := consumer.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if _, err := tx.ExecContext(ctx, claim, args...); err != nil {
+				t.Fatalf("restricted consumer could not claim a verifier-issued permit: %v", err)
+			}
+			for _, d := range tc.rows {
+				if err := add(tx, d, args[8]); err != nil {
+					t.Fatalf("restricted consumer insert: %v", err)
+				}
+			}
+			if err := tx.Commit(); !state(err, "55000", tc.message) {
+				t.Fatalf("restricted consumer commit did not reach expected fence: %v", err)
+			}
+			var claims, holds int
+			if err := admin.QueryRowContext(ctx, `SELECT
+				(SELECT count(*) FROM public.compute_facility_reservation_permit_claims),
+				(SELECT count(*) FROM public.compute_facility_capacity_reservations WHERE allocation_id=$1)`,
+				args[2]).Scan(&claims, &holds); err != nil || claims != 0 || holds != 0 {
+				t.Fatalf("consumer rollback leaked claims=%d holds=%d err=%v", claims, holds, err)
+			}
+		}) {
+			t.FailNow()
+		}
+	}
+
+	t.Log("facility_reservation_permit_consumer_role=PASS postgres=real login=restricted raw_insert=denied claim=only permit_read=denied claim_read=denied writer_authority=locked executor=nologin definer=restricted orphan=denied over_capacity=denied rollback=verified production=false")
 }

@@ -24,7 +24,6 @@ func checkFacilityReservationPermitCommitFence(t *testing.T, ctx context.Context
 	if err := pgtest.ExecCatalog(ctx, admin, string(ddl)); err != nil {
 		t.Fatalf("apply commit fence: %v", err)
 	}
-	checkFacilityReservationPermitConsumerRoleCandidate(t, ctx, admin, claim, args)
 	demands, err := canonicalFacilityDemands(loser)
 	if err != nil {
 		t.Fatal(err)
@@ -51,6 +50,7 @@ func checkFacilityReservationPermitCommitFence(t *testing.T, ctx context.Context
 			loser.Generation, args[7], d.Domain.ID, d.Domain.Kind, d.Watts, digest, winner.AllocationID)
 		return err
 	}
+	checkFacilityReservationPermitConsumerRoleCandidate(t, ctx, admin, claim, args, demands, add)
 	state := func(err error, code, message string) bool {
 		var pg interface{ SQLState() string }
 		return errors.As(err, &pg) && pg.SQLState() == code && strings.Contains(err.Error(), message)
