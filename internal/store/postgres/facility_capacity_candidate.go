@@ -180,14 +180,14 @@ func lockFacilityAcceptedCreate(ctx context.Context, tx *sql.Tx, p facilityReser
 
 type facilityReceipt struct {
 	signedRequestDigest string
-	digest           string
-	validUntil       time.Time
-	qualification    facilityQualificationReceipt
-	topology         facilityTopologyReceipt
-	telemetry        facilityTelemetryPin
-	commitRevision   int64
-	commitDigest     string
-	commitValidUntil time.Time
+	digest              string
+	validUntil          time.Time
+	qualification       facilityQualificationReceipt
+	topology            facilityTopologyReceipt
+	telemetry           facilityTelemetryPin
+	commitRevision      int64
+	commitDigest        string
+	commitValidUntil    time.Time
 }
 
 func readFacilityReceipts(ctx context.Context, tx *sql.Tx, p facilityReserveRequest) ([]facilityDemand, map[facility.Domain]facilityReceipt, string, string, error) {
