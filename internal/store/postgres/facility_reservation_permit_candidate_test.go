@@ -12,8 +12,8 @@ import (
 )
 
 // This tests the staged lockdown and attestation storage only. The fixture
-// inserts an attestation directly as a verifier; there is no permit consumer
-// or production verifier service yet.
+// inserts an attestation directly as a verifier; there is no runtime permit
+// consumer or production verifier service yet.
 func checkFacilityReservationPermitCandidate(t *testing.T, ctx context.Context, admin, writer *sql.DB, facilityID string, winner, loser facilityReserveRequest, loserCreate, requestDigest, mappingDigest string) {
 	t.Helper()
 	demandDigest, err := facilityReservationDemandSetDigest(loser)
@@ -117,4 +117,5 @@ func checkFacilityReservationPermitCandidate(t *testing.T, ctx context.Context, 
 	// Even after a verifier attestation exists, raw SQL cannot admit a hold.
 	checkFacilityWriterRawInsertNegativeControl(t, ctx, admin, writer, facilityID, winner, loser, loserCreate, true)
 	t.Log("facility_reservation_permit_storage=PASS postgres=real verifier=restricted writer_issue=denied ledger_insert=denied exact_binding=persisted demand_tampering=distinct expiry=bounded mutation=denied consumption=unimplemented production=false")
+	checkFacilityReservationPermitClaimCandidate(t, ctx, admin, writer, verifier, insert, args)
 }

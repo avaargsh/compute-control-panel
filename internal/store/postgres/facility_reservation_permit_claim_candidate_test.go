@@ -1,0 +1,159 @@
+package postgres
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"os"
+	"slices"
+	"testing"
+
+	"github.com/avaargsh/compute-control-panel/internal/pgtest"
+)
+
+// Exercise the internal claim as the administrator of the disposable database.
+// The runtime roles must not be able to claim or burn permits themselves.
+func checkFacilityReservationPermitClaimCandidate(t *testing.T, ctx context.Context, admin, writer, verifier *sql.DB, issue string, issued []any) {
+	t.Helper()
+	ddl, err := os.ReadFile("../../../migrations/candidates/facility_reservation_permit_claim.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pgtest.ExecCatalog(ctx, admin, string(ddl)); err != nil {
+		t.Fatal(err)
+	}
+	const claim = `SELECT public.compute_facility_claim_reservation_permit($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`
+	args := slices.Clone(issued[:11])
+	state := func(err error, code string) bool {
+		var pg interface{ SQLState() string }
+		return errors.As(err, &pg) && pg.SQLState() == code
+	}
+	type executor interface {
+		ExecContext(context.Context, string, ...any) (sql.Result, error)
+	}
+	deny := func(db executor, code, query string, params ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, query, params...); !state(err, code) {
+			t.Fatalf("expected SQLSTATE %s for %s: %v", code, query, err)
+		}
+	}
+	for _, db := range []*sql.DB{writer, verifier} {
+		deny(db, "42501", claim, args...)
+		deny(db, "42501", "INSERT INTO public.compute_facility_reservation_permit_claims (permit_id,allocation_id) VALUES ($1,$2)", args[0], args[2])
+		deny(db, "42501", "SELECT * FROM public.compute_facility_reservation_permit_claims")
+		deny(db, "42501", "UPDATE public.compute_facility_reservation_permit_claims SET claimed_at=clock_timestamp() WHERE false")
+		deny(db, "42501", "DELETE FROM public.compute_facility_reservation_permit_claims WHERE false")
+	}
+	for i := range args {
+		wrong := slices.Clone(args)
+		if i == 6 {
+			wrong[i] = int64(999)
+		} else {
+			wrong[i] = "substituted"
+		}
+		deny(admin, "55000", claim, wrong...)
+	}
+
+	// Expiry is measured on PostgreSQL's clock, not on the caller's clock.
+	expiring := slices.Clone(issued)
+	expiring[0] = testDigest([]byte("expired-claim-" + issued[2].(string)))
+	expiring[11] = int64(2)
+	if _, err := verifier.ExecContext(ctx, issue, expiring...); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.ExecContext(ctx, "SELECT pg_sleep(2.1)"); err != nil {
+		t.Fatal(err)
+	}
+	deny(admin, "55000", claim, expiring[:11]...)
+
+	// Revoke in a rollback-only transaction, so the surrounding signature
+	// and replay regression can still exercise its own real revocation.
+	revoked, err := admin.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer revoked.Rollback()
+	if _, err := revoked.ExecContext(ctx, `UPDATE public.compute_facility_mapping_approvals
+		SET revoked_at=clock_timestamp() WHERE facility_id=$1`, args[1]); err != nil {
+		t.Fatal(err)
+	}
+	deny(revoked, "55000", claim, args...)
+	if err := revoked.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Rollback releases a claim; its eventual consumer must perform the
+	// ledger INSERT in this same transaction, not in a separate request.
+	tx, err := admin.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, claim, args...); err != nil {
+		t.Fatal(err)
+	}
+	// Revocation must serialize with the claim's approval share lock.
+	probe, err := admin.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer probe.Rollback()
+	if _, err := probe.ExecContext(ctx, "SET LOCAL lock_timeout='100ms'"); err != nil {
+		t.Fatal(err)
+	}
+	deny(probe, "55P03", `UPDATE public.compute_facility_mapping_approvals
+		SET revoked_at=clock_timestamp() WHERE facility_id=$1`, args[1])
+	if err := probe.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := admin.QueryRowContext(ctx, "SELECT count(*) FROM public.compute_facility_reservation_permit_claims").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("claim survived rollback: count=%d err=%v", count, err)
+	}
+
+	// Distinct verifier-issued IDs for the same exact allocation compete on
+	// the same unique allocation key, not merely the permit primary key.
+	another := slices.Clone(issued)
+	another[0] = testDigest([]byte("competing-claim-" + issued[2].(string)))
+	if _, err := verifier.ExecContext(ctx, issue, another...); err != nil {
+		t.Fatal(err)
+	}
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for _, attempt := range [][]any{args, another[:11]} {
+		go func(params []any) {
+			<-start
+			_, err := admin.ExecContext(ctx, claim, params...)
+			results <- err
+		}(attempt)
+	}
+	close(start)
+	winners := 0
+	for range 2 {
+		if err := <-results; err == nil {
+			winners++
+		} else if !state(err, "23505") {
+			t.Fatalf("unexpected competing claim outcome: %v", err)
+		}
+	}
+	if winners != 1 {
+		t.Fatalf("claim winners=%d", winners)
+	}
+	deny(admin, "23505", claim, args...)
+	deny(admin, "23505", claim, another[:11]...)
+	deny(admin, "23514", "UPDATE public.compute_facility_reservation_permit_claims SET claimed_at=clock_timestamp() WHERE false")
+	deny(admin, "23514", "DELETE FROM public.compute_facility_reservation_permit_claims WHERE false")
+	deny(admin, "23514", "TRUNCATE public.compute_facility_reservation_permit_claims")
+	if err := admin.QueryRowContext(ctx, `SELECT count(*) FROM public.compute_facility_reservation_permit_claims
+		WHERE allocation_id=$1 AND permit_id IN ($2,$3)`, args[2], args[0], another[0]).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("persisted exact claims=%d err=%v", count, err)
+	}
+	if err := admin.QueryRowContext(ctx, `SELECT count(*) FROM public.compute_facility_capacity_reservations
+		WHERE allocation_id=$1`, args[2]).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("internal claim actuated a reservation: rows=%d err=%v", count, err)
+	}
+	t.Log("facility_reservation_permit_claim=PASS postgres=real exact_binding=required expiry=denied revoked=denied revocation_lock=observed rollback=verified concurrent_claims=one_winner replay=denied runtime_execute=denied ledger_rows=0 production=false")
+}
