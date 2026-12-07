@@ -13,7 +13,7 @@ import (
 
 // Exercise the internal claim as the administrator of the disposable database.
 // The runtime roles must not be able to claim or burn permits themselves.
-func checkFacilityReservationPermitClaimCandidate(t *testing.T, ctx context.Context, admin, writer, verifier *sql.DB, issue string, issued []any) {
+func checkFacilityReservationPermitClaimCandidate(t *testing.T, ctx context.Context, admin, writer, verifier *sql.DB, issue string, issued []any, winner, loser facilityReserveRequest) {
 	t.Helper()
 	ddl, err := os.ReadFile("../../../migrations/candidates/facility_reservation_permit_claim.sql")
 	if err != nil {
@@ -24,6 +24,7 @@ func checkFacilityReservationPermitClaimCandidate(t *testing.T, ctx context.Cont
 	}
 	const claim = `SELECT public.compute_facility_claim_reservation_permit($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`
 	args := slices.Clone(issued[:11])
+	checkFacilityReservationPermitCommitFence(t, ctx, admin, claim, args, winner, loser)
 	state := func(err error, code string) bool {
 		var pg interface{ SQLState() string }
 		return errors.As(err, &pg) && pg.SQLState() == code
