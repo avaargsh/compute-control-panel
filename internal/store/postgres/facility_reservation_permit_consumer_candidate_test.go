@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -160,6 +161,81 @@ func checkFacilityReservationPermitConsumerRoleCandidate(t *testing.T, ctx conte
 			t.FailNow()
 		}
 	}
+
+	// The preceding failures prove that the restricted definer is reachable,
+	// not that it can validate a complete, admissible set. Temporarily raise
+	// fixture headroom via the independent administrator, then exercise the
+	// same exact verifier permit with the unmodified restricted login.
+	// Keep all reservation rows rollback-only: release authority for these
+	// candidate receipts is not implemented. Restore the original budgets
+	// before the surrounding negative-control and replay checks continue.
+	if !t.Run("restricted complete rollback", func(t *testing.T) {
+		setHeadroom := func(ctx context.Context, from, to int64) error {
+			tx, err := admin.BeginTx(ctx, nil)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			for _, d := range demands {
+				result, err := tx.ExecContext(ctx, `UPDATE public.compute_facility_capacity_domains
+					SET rated_watts=$4,qualified_watts=$4,operational_watts=$4
+					WHERE domain_id=$1 AND kind=$2
+					AND rated_watts=$3 AND qualified_watts=$3 AND operational_watts=$3`,
+					d.Domain.ID, d.Domain.Kind, from, to)
+				if err != nil {
+					return err
+				}
+				if n, err := result.RowsAffected(); err != nil || n != 1 {
+					return fmt.Errorf("fixture domain %s: changed rows=%d err=%v", d.Domain.ID, n, err)
+				}
+			}
+			return tx.Commit()
+		}
+		if err := setHeadroom(ctx, 12000, 20000); err != nil {
+			t.Fatalf("enable isolated fixture headroom: %v", err)
+		}
+		defer func() {
+			cleanup, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			if err := setHeadroom(cleanup, 20000, 12000); err != nil {
+				t.Errorf("restore original fixture headroom: %v", err)
+			}
+		}()
+		tx, err := consumer.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err := tx.ExecContext(ctx, claim, args...); err != nil {
+			t.Fatalf("restricted complete claim: %v", err)
+		}
+		for _, d := range demands {
+			if err := add(tx, d, args[8], false); err != nil {
+				t.Fatalf("restricted complete insert: %v", err)
+			}
+		}
+		if _, err := tx.ExecContext(ctx, "SET CONSTRAINTS ALL IMMEDIATE"); err != nil {
+			t.Fatalf("restricted complete fence rejected: %v", err)
+		}
+		var count int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM public.compute_facility_capacity_reservations
+			WHERE allocation_id=$1 AND state='RESERVED'`, args[2]).Scan(&count); err != nil || count != len(demands) {
+			t.Fatalf("restricted complete rows=%d want=%d err=%v", count, len(demands), err)
+		}
+		if err := tx.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		var claims, holds int
+		if err := admin.QueryRowContext(ctx, `SELECT
+			(SELECT count(*) FROM public.compute_facility_reservation_permit_claims WHERE allocation_id=$1),
+			(SELECT count(*) FROM public.compute_facility_capacity_reservations WHERE allocation_id=$1)`,
+			args[2]).Scan(&claims, &holds); err != nil || claims != 0 || holds != 0 {
+			t.Fatalf("restricted positive rollback leaked claims=%d holds=%d err=%v", claims, holds, err)
+		}
+	}) {
+		t.FailNow()
+	}
+	t.Log("facility_reservation_permit_consumer_complete=PASS postgres=real login=restricted exact_set=validated headroom=restored disposition=rollback_only production=false")
 
 	t.Log("facility_reservation_permit_consumer_role=PASS postgres=real login=restricted raw_insert=denied claim=only permit_read=denied claim_read=denied writer_authority=locked executor=nologin definer=restricted orphan=denied over_capacity=denied signer_tampering=denied rollback=verified production=false")
 }
