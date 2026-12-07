@@ -1,7 +1,9 @@
 -- Candidate only: execute in one administrative transaction on the isolated
 -- rehearsal schema. The verifier remains trusted to issue signed plans.
--- This first consumer intentionally accepts FIXTURE telemetry only; live
--- signed telemetry and production admission are not enabled.
+-- The trusted verifier validates Ed25519 before issuance. The consumer
+-- rechecks the exact pinned signed sample, active source and projection.
+-- FIXTURE remains available only in the isolated candidate schema. No
+-- physical telemetry acquisition or production admission is enabled.
 CREATE ROLE ccp_facility_consumer_owner_candidate
     NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 GRANT USAGE ON SCHEMA public TO ccp_facility_consumer_owner_candidate;
@@ -11,7 +13,8 @@ GRANT SELECT ON public.compute_workloads,public.compute_allocations,public.compu
     public.compute_facility_capacity_domains,public.compute_facility_capacity_accounting,
     public.compute_facility_capacity_reservations,public.compute_facility_reservation_permits,
     public.compute_facility_reservation_permit_claims,
-    public.compute_host_identity_bindings,public.compute_providers
+    public.compute_host_identity_bindings,public.compute_providers,
+    public.compute_facility_telemetry_sources,public.compute_facility_telemetry_samples
     TO ccp_facility_consumer_owner_candidate;
 GRANT UPDATE (workload_id) ON public.compute_workloads TO ccp_facility_consumer_owner_candidate;
 GRANT UPDATE (allocation_id) ON public.compute_allocations TO ccp_facility_consumer_owner_candidate;
@@ -20,6 +23,8 @@ GRANT UPDATE (facility_id) ON public.compute_facility_mapping_approvals TO ccp_f
 GRANT UPDATE (allocation_id) ON public.compute_facility_placement_envelopes TO ccp_facility_consumer_owner_candidate;
 GRANT UPDATE (facility_id) ON public.compute_facility_signer_keys TO ccp_facility_consumer_owner_candidate;
 GRANT UPDATE (domain_id) ON public.compute_facility_capacity_domains TO ccp_facility_consumer_owner_candidate;
+GRANT UPDATE (domain_id) ON public.compute_facility_telemetry_sources TO ccp_facility_consumer_owner_candidate;
+GRANT UPDATE (domain_id) ON public.compute_facility_telemetry_samples TO ccp_facility_consumer_owner_candidate;
 GRANT INSERT (permit_id,allocation_id,claimed_at) ON public.compute_facility_reservation_permit_claims
     TO ccp_facility_consumer_owner_candidate;
 GRANT INSERT (allocation_id,workload_id,tenant_id,provider_id,desired_generation,create_operation_id,
@@ -47,7 +52,8 @@ DECLARE rel TEXT;
 BEGIN
     FOREACH rel IN ARRAY ARRAY['compute_workloads','compute_allocations','compute_operations',
         'compute_facility_mapping_approvals','compute_facility_placement_envelopes',
-        'compute_facility_signer_keys','compute_facility_capacity_domains'] LOOP
+        'compute_facility_signer_keys','compute_facility_capacity_domains',
+        'compute_facility_telemetry_sources','compute_facility_telemetry_samples'] LOOP
         EXECUTE format('CREATE TRIGGER facility_consumer_lock_only BEFORE UPDATE ON public.%I FOR EACH STATEMENT EXECUTE FUNCTION public.compute_facility_consumer_lock_only()', rel);
     END LOOP;
 END;
@@ -73,6 +79,8 @@ DECLARE
     o public.compute_operations%ROWTYPE;
     e public.compute_facility_placement_envelopes%ROWTYPE;
     k public.compute_facility_signer_keys%ROWTYPE;
+    source public.compute_facility_telemetry_sources%ROWTYPE;
+    sample public.compute_facility_telemetry_samples%ROWTYPE;
     c TEXT;
     binding JSONB;
     scope JSONB;
@@ -169,13 +177,23 @@ BEGIN
         x.qualification_revision AS plan_qualification,x.qualification_evidence_digest AS plan_qualification_digest,
         x.qualification_valid_until AS plan_qualification_until,x.qualification_watts AS plan_qualification_watts,
         x.topology_revision AS plan_topology_revision,x.topology_evidence_digest AS plan_topology_evidence,
-        x.topology_valid_until AS plan_topology_until,x.telemetry_mode AS plan_mode
-        FROM jsonb_populate_recordset(NULL::public.compute_facility_capacity_reservations,p.receipt_plan->'domains') x
+        x.topology_valid_until AS plan_topology_until,x.telemetry_mode AS plan_mode,
+        x.telemetry_source_id AS plan_source,x.telemetry_key_digest AS plan_key,
+        x.telemetry_observed_at AS plan_observed_at,x.telemetry_signature_digest AS plan_signature,
+        x.rated_watts AS plan_rated,x.operational_watts AS plan_operational,
+        x.safety_margin_watts AS plan_margin,x.unmanaged_watts AS plan_unmanaged,x.actual_managed_watts AS plan_actual
+        FROM jsonb_to_recordset(p.receipt_plan->'domains') AS x(
+            domain_id TEXT,kind TEXT,watts BIGINT,domain_revision BIGINT,evidence_digest TEXT,evidence_valid_until TIMESTAMPTZ,
+            qualification_revision BIGINT,qualification_evidence_digest TEXT,qualification_valid_until TIMESTAMPTZ,qualification_watts BIGINT,
+            topology_revision BIGINT,topology_evidence_digest TEXT,topology_valid_until TIMESTAMPTZ,
+            telemetry_mode TEXT,telemetry_source_id TEXT,telemetry_key_digest TEXT,
+            telemetry_observed_at TIMESTAMPTZ,telemetry_signature_digest TEXT,
+            rated_watts BIGINT,operational_watts BIGINT,safety_margin_watts BIGINT,unmanaged_watts BIGINT,actual_managed_watts BIGINT)
         JOIN public.compute_facility_capacity_domains b USING(domain_id,kind)
         ORDER BY b.domain_id COLLATE "C",b.kind COLLATE "C" FOR NO KEY UPDATE OF b
     LOOP
         n := n+1;
-        IF d.telemetry_mode<>'FIXTURE' OR d.plan_mode IS DISTINCT FROM 'FIXTURE'
+        IF d.plan_mode IS DISTINCT FROM d.telemetry_mode
            OR d.qualification_state<>'QUALIFIED' OR d.qualification_evidence_type IS DISTINCT FROM 'REAL'
            OR ROW(d.revision,d.evidence_digest,d.valid_until,d.qualification_revision,d.qualification_evidence_digest,
                   d.qualification_valid_until,d.qualified_watts,e.topology_revision,e.evidence_digest,e.valid_until)
@@ -183,6 +201,37 @@ BEGIN
                   d.plan_qualification_until,d.plan_qualification_watts,d.plan_topology_revision,d.plan_topology_evidence,d.plan_topology_until)
            OR clock_timestamp()>=LEAST(d.valid_until,d.qualification_valid_until) THEN
             RAISE EXCEPTION 'facility consumer domain not current or unsupported telemetry' USING ERRCODE='55000';
+        END IF;
+        -- Pin the physical projection separately from aggregate holds. A
+        -- favorable same-revision rewrite must not reuse a valid signature.
+        IF ROW(d.rated_watts,d.operational_watts,d.safety_margin_watts,d.unmanaged_watts,d.actual_managed_watts)
+           IS DISTINCT FROM ROW(d.plan_rated,d.plan_operational,d.plan_margin,d.plan_unmanaged,d.plan_actual) THEN
+            RAISE EXCEPTION 'facility consumer telemetry projection changed' USING ERRCODE='55000';
+        END IF;
+        IF d.telemetry_mode='SIGNED' THEN
+            -- Domain -> active source -> exact sample. These share locks
+            -- serialize revocation and sample replacement until commit.
+            SELECT * INTO source FROM public.compute_facility_telemetry_sources
+                WHERE domain_id=d.domain_id AND kind=d.kind AND source_id=d.plan_source
+                AND state='ACTIVE' FOR SHARE;
+            IF NOT FOUND OR source.revoked_at IS NOT NULL
+               OR ('sha256:' || encode(sha256(source.public_key),'hex')) IS DISTINCT FROM d.plan_key THEN
+                RAISE EXCEPTION 'facility consumer telemetry source not current' USING ERRCODE='55000';
+            END IF;
+            SELECT * INTO sample FROM public.compute_facility_telemetry_samples
+                WHERE domain_id=d.domain_id AND kind=d.kind AND revision=d.revision FOR SHARE;
+            IF NOT FOUND OR ROW(sample.source_id,sample.evidence_digest,sample.valid_until,sample.observed_at)
+                IS DISTINCT FROM ROW(d.plan_source,d.plan_evidence,d.plan_until,d.plan_observed_at)
+               OR sample.observed_at<source.enrolled_at OR sample.observed_at>clock_timestamp()
+               OR clock_timestamp()>=sample.valid_until
+               OR ('sha256:' || encode(sha256(sample.payload),'hex')) IS DISTINCT FROM d.plan_evidence
+               OR ('sha256:' || encode(sha256(sample.signature),'hex')) IS DISTINCT FROM d.plan_signature THEN
+                RAISE EXCEPTION 'facility consumer telemetry sample not current' USING ERRCODE='55000';
+            END IF;
+        ELSIF d.telemetry_mode<>'FIXTURE' OR d.plan_source IS DISTINCT FROM ''::text
+           OR d.plan_key IS DISTINCT FROM ''::text OR d.plan_signature IS DISTINCT FROM ''::text
+           OR d.plan_observed_at IS NOT NULL THEN
+            RAISE EXCEPTION 'facility consumer unsupported telemetry plan' USING ERRCODE='55000';
         END IF;
         SELECT COALESCE(sum(watts) FILTER(WHERE accounting_state<>'RELEASED'),0),
             COALESCE(sum(watts) FILTER(WHERE accounting_state='COMMITTED'),0)

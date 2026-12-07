@@ -56,6 +56,9 @@ GRANT UPDATE (facility_id) ON public.compute_facility_signer_keys TO ccp_facilit
 CREATE TRIGGER facility_writer_lock_only BEFORE UPDATE ON public.compute_facility_telemetry_sources
     FOR EACH STATEMENT EXECUTE FUNCTION public.compute_facility_writer_lock_only();
 GRANT UPDATE (domain_id) ON public.compute_facility_telemetry_sources TO ccp_facility_writer_candidate;
+CREATE TRIGGER facility_writer_lock_only BEFORE UPDATE ON public.compute_facility_telemetry_samples
+    FOR EACH STATEMENT EXECUTE FUNCTION public.compute_facility_writer_lock_only();
+GRANT UPDATE (domain_id) ON public.compute_facility_telemetry_samples TO ccp_facility_writer_candidate;
 GRANT INSERT (allocation_id,workload_id,tenant_id,provider_id,desired_generation,create_operation_id,
     domain_id,kind,domain_revision,watts,evidence_digest,evidence_valid_until,
     qualification_evidence_type,qualification_revision,qualification_evidence_digest,qualification_valid_until,qualification_watts,

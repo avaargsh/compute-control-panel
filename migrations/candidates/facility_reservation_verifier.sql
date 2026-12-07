@@ -51,3 +51,6 @@ GRANT UPDATE (facility_id) ON public.compute_facility_signer_keys TO ccp_facilit
 CREATE TRIGGER facility_verifier_lock_only BEFORE UPDATE ON public.compute_facility_telemetry_sources
     FOR EACH STATEMENT EXECUTE FUNCTION public.compute_facility_verifier_lock_only();
 GRANT UPDATE (domain_id) ON public.compute_facility_telemetry_sources TO ccp_facility_verifier_candidate;
+CREATE TRIGGER facility_verifier_lock_only BEFORE UPDATE ON public.compute_facility_telemetry_samples
+    FOR EACH STATEMENT EXECUTE FUNCTION public.compute_facility_verifier_lock_only();
+GRANT UPDATE (domain_id) ON public.compute_facility_telemetry_samples TO ccp_facility_verifier_candidate;

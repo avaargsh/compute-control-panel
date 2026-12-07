@@ -31,6 +31,13 @@ type facilityPermitDomainPlanCandidate struct {
 	TelemetryMode               string                  `json:"telemetry_mode"`
 	TelemetrySourceID           string                  `json:"telemetry_source_id"`
 	TelemetryKeyDigest          string                  `json:"telemetry_key_digest"`
+	TelemetryObservedAt         *time.Time              `json:"telemetry_observed_at"`
+	TelemetrySignatureDigest    string                  `json:"telemetry_signature_digest"`
+	RatedWatts                  int64                   `json:"rated_watts"`
+	OperationalWatts            int64                   `json:"operational_watts"`
+	SafetyMarginWatts           int64                   `json:"safety_margin_watts"`
+	UnmanagedWatts              *int64                  `json:"unmanaged_watts"`
+	ActualManagedWatts          *int64                  `json:"actual_managed_watts"`
 }
 
 type facilityPermitReceiptPlanCandidate struct {
@@ -67,6 +74,14 @@ func facilityReservationReceiptPlanCandidate(p facilityReserveRequest, binding o
 			return "", errFacilityFence
 		}
 		pin := l.telemetry.pin()
+		var observedAt *time.Time
+		if pin.mode == "SIGNED" {
+			if l.telemetryObservedAt.IsZero() || !validSHA256Digest(l.telemetrySignatureDigest) {
+				return "", errFacilityFence
+			}
+			at := l.telemetryObservedAt.UTC()
+			observedAt = &at
+		}
 		plan.Domains[i] = facilityPermitDomainPlanCandidate{
 			DomainID: d.Domain.ID, Kind: d.Domain.Kind, DomainRevision: d.Revision, Watts: d.Watts,
 			EvidenceDigest: l.digest, EvidenceValidUntil: l.validUntil.UTC(),
@@ -76,6 +91,10 @@ func facilityReservationReceiptPlanCandidate(p facilityReserveRequest, binding o
 			TopologyRevision: topology.revision, TopologyEvidenceDigest: topology.digest,
 			TopologyValidUntil: topology.validUntil.UTC(), TopologyManifestDigest: topology.manifestDigest,
 			TelemetryMode: pin.mode, TelemetrySourceID: pin.id, TelemetryKeyDigest: pin.keyDigest,
+			TelemetryObservedAt: observedAt, TelemetrySignatureDigest: l.telemetrySignatureDigest,
+			RatedWatts: l.snapshot.RatedWatts, OperationalWatts: l.snapshot.OperationalWatts,
+			SafetyMarginWatts: l.snapshot.SafetyMarginWatts,
+			UnmanagedWatts: l.snapshot.UnmanagedWatts, ActualManagedWatts: l.snapshot.ActualManagedWatts,
 		}
 	}
 	raw, err := json.Marshal(plan)

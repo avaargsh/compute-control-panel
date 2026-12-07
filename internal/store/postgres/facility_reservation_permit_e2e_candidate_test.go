@@ -52,6 +52,13 @@ func checkFacilityReservationPermitE2ECandidate(t *testing.T, ctx context.Contex
 	if err != nil {
 		t.Fatal(err)
 	}
+	signedTelemetry := os.Getenv("CCP_FACILITY_PERMIT_SIGNED_TELEMETRY_TEST") == "1"
+	if signedTelemetry {
+		if os.Getenv("CCP_FACILITY_PERMIT_RUNTIME_TEST") != "1" {
+			t.Fatal("signed telemetry rehearsal requires restricted consumer")
+		}
+		prepareFacilitySignedConsumerTelemetryCandidate(t, ctx, admin, private, requests)
+	}
 	permits := make([]facilityIssuedPermitCandidate, len(requests))
 	for i, p := range requests {
 		permits[i], err = issueFacilityReservationPermitCandidate(ctx, verifier, p, mapping, evidence[i])
@@ -60,7 +67,7 @@ func checkFacilityReservationPermitE2ECandidate(t *testing.T, ctx context.Contex
 		}
 	}
 	if os.Getenv("CCP_FACILITY_PERMIT_RUNTIME_TEST") == "1" {
-		checkFacilityReservationConsumerCandidate(t, ctx, admin, writer.db, verifier, facilityID, requests, verified, mapping, permits, readDDL("facility_reservation_consumer"))
+		checkFacilityReservationConsumerCandidate(t, ctx, admin, writer.db, verifier, facilityID, requests, verified, mapping, permits, readDDL("facility_reservation_consumer"), signedTelemetry)
 		return
 	}
 	denyState := func(created bool, err error, code string) {

@@ -111,6 +111,8 @@ type facilityLockedDomain struct {
 	qualificationEvidenceType string
 	qualification             facilityQualificationReceipt
 	telemetry                 facilityTelemetrySource
+	telemetryObservedAt       time.Time
+	telemetrySignatureDigest  string
 }
 
 func lockFacilityDomain(ctx context.Context, tx *sql.Tx, d facilityDemand) (facilityLockedDomain, error) {

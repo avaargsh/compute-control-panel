@@ -147,7 +147,7 @@ func requireFacilityTelemetryCandidate(ctx context.Context, tx *sql.Tx, l *facil
 	var sourceID, digest string
 	var observedAt, validUntil time.Time
 	err := tx.QueryRowContext(ctx, `SELECT source_id,evidence_digest,observed_at,valid_until,payload,signature
-		FROM public.compute_facility_telemetry_samples WHERE domain_id=$1 AND kind=$2 AND revision=$3`,
+		FROM public.compute_facility_telemetry_samples WHERE domain_id=$1 AND kind=$2 AND revision=$3 FOR SHARE`,
 		l.snapshot.Domain.ID, l.snapshot.Domain.Kind, l.snapshot.Revision).Scan(&sourceID, &digest, &observedAt, &validUntil, &payload, &signature)
 	if errors.Is(err, sql.ErrNoRows) {
 		return errFacilityFence
@@ -171,5 +171,16 @@ func requireFacilityTelemetryCandidate(ctx context.Context, tx *sql.Tx, l *facil
 		!sameWatts(s.UnmanagedWatts, l.snapshot.UnmanagedWatts) || !sameWatts(s.ActualManagedWatts, l.snapshot.ActualManagedWatts) {
 		return errFacilityFence
 	}
+	var now time.Time
+	if err := tx.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
+		return err
+	}
+	if observedAt.After(now) || !now.Before(validUntil) {
+		return errFacilityFence
+	}
+	// The permit must attest to these exact verified bytes, rather than
+	// trusting whatever signature is later found at the same revision.
+	l.telemetryObservedAt = observedAt.UTC()
+	l.telemetrySignatureDigest = telemetryDigest(signature)
 	return nil
 }

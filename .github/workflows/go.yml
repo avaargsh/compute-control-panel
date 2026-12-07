@@ -472,6 +472,17 @@ jobs:
           grep -F 'facility_reservation_consumer=PASS postgres=real login=restricted owner=nologin raw_insert=denied private_claim=denied verifier_execute=denied admin_execute=denied foreign=denied demand_tampering=denied drift=denied deferred_fence=denied rollback=verified winners=1 power_held=8000 cooling_held=8000 revoked_new=denied historical_replay=no_write telemetry=fixture production=false' "$log"
           grep -Eq '^--- PASS: TestSignedFacilityGlobalReservationCandidatePostgres ' "$log"
           if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
+          # Same restricted path against actual signatures of synthetic samples.
+          dropdb --host=127.0.0.1 --username=postgres --force ccp_facility_cross_ledger_ci
+          createdb --host=127.0.0.1 --username=postgres ccp_facility_cross_ledger_ci
+          go run ./cmd/migrate
+          for ddl in facility_capacity_ledger thermal_shadow_reservation facility_mapping_approval facility_signer_registry; do
+            psql --host=127.0.0.1 --username=postgres --dbname=ccp_facility_cross_ledger_ci --set=ON_ERROR_STOP=1 --single-transaction --file="migrations/candidates/$ddl.sql"
+          done
+          CCP_FACILITY_PERMIT_E2E_TEST=1 CCP_FACILITY_PERMIT_RUNTIME_TEST=1 CCP_FACILITY_PERMIT_SIGNED_TELEMETRY_TEST=1 go test -race -count=1 -v -run '^TestSignedFacilityGlobalReservationCandidatePostgres$' ./internal/store/postgres | tee "$log"
+          grep -F 'facility_reservation_consumer_signed_telemetry=PASS postgres=real signatures=ed25519 sample=synthetic login=restricted source_lock=observed sample_lock=observed signature_tampering=denied payload_tampering=denied projection_drift=denied source_revocation=denied winners=1 power_held=8000 cooling_held=8000 replay=no_write production=false' "$log"
+          grep -Eq '^--- PASS: TestSignedFacilityGlobalReservationCandidatePostgres ' "$log"
+          if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
       - name: Require native NVML CPU stub fixture (no skip)
         shell: bash
         run: |
