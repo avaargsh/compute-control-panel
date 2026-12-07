@@ -73,6 +73,10 @@ BEGIN
     SELECT * INTO STRICT c FROM public.compute_facility_reservation_permit_claims
         WHERE allocation_id=NEW.allocation_id;
     SELECT * INTO STRICT p FROM public.compute_facility_reservation_permits WHERE permit_id=c.permit_id;
+    -- Locks exclude changes by other transactions, not mutations by this
+    -- transaction itself. Recheck the exact accepted authority at each
+    -- deferred fence execution, before taking approval/domain locks.
+    PERFORM public.compute_facility_lock_permit_authority(p);
     SELECT * INTO STRICT a FROM public.compute_facility_mapping_approvals WHERE facility_id=p.facility_id FOR SHARE;
 
     -- Go's v1 digest is compact JSON in struct-field order. The signed

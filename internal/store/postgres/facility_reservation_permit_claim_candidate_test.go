@@ -40,6 +40,7 @@ func checkFacilityReservationPermitClaimCandidate(t *testing.T, ctx context.Cont
 	}
 	for _, db := range []*sql.DB{writer, verifier} {
 		deny(db, "42501", claim, args...)
+		deny(db, "42501", "SELECT public.compute_facility_lock_permit_authority(NULL::public.compute_facility_reservation_permits)")
 		deny(db, "42501", "INSERT INTO public.compute_facility_reservation_permit_claims (permit_id,allocation_id) VALUES ($1,$2)", args[0], args[2])
 		deny(db, "42501", "SELECT * FROM public.compute_facility_reservation_permit_claims")
 		deny(db, "42501", "UPDATE public.compute_facility_reservation_permit_claims SET claimed_at=clock_timestamp() WHERE false")
