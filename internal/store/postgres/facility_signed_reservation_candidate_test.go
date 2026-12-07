@@ -203,7 +203,7 @@ func checkSignedFacilityReservation(t *testing.T, ctx context.Context, db *sql.D
 			t.Fatal(err)
 		}
 		checkFacilityReservationPermitCandidate(t, ctx, db, r.db, facilityID, requests[winner], requests[loser],
-			vs[loser].Allocation().CreateOperationID, requestDigest, m.Digest())
+			vs[loser].Allocation(), requestDigest, m.Digest())
 	}
 	// Equal watts/domain identities do not prove the same signed request.
 	changedRows := slices.Clone(rows)

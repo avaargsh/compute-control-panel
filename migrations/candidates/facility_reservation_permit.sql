@@ -26,6 +26,14 @@ CREATE TABLE public.compute_facility_reservation_permits (
     signed_request_digest TEXT NOT NULL CHECK (signed_request_digest ~ '^sha256:[a-f0-9]{64}$'),
     mapping_digest TEXT NOT NULL CHECK (mapping_digest ~ '^sha256:[a-f0-9]{64}$'),
     demand_set_digest TEXT NOT NULL CHECK (demand_set_digest ~ '^sha256:[a-f0-9]{64}$'),
+    -- Persist the versioned authority pin attested by the verifier. A
+    -- digest alone cannot be checked against mutable authority rows.
+    project_id TEXT NOT NULL CHECK (length(project_id) BETWEEN 1 AND 256 AND btrim(project_id)=project_id),
+    pool_id TEXT NOT NULL CHECK (length(pool_id) BETWEEN 1 AND 256 AND btrim(pool_id)=pool_id),
+    workload_version BIGINT NOT NULL CHECK (workload_version>0),
+    allocation_version BIGINT NOT NULL CHECK (allocation_version>0),
+    workload_request_digest TEXT NOT NULL CHECK (workload_request_digest ~ '^sha256:[a-f0-9]{64}$'),
+    create_request_digest TEXT NOT NULL CHECK (create_request_digest ~ '^sha256:[a-f0-9]{64}$'),
     issued_by NAME NOT NULL DEFAULT session_user,
     issued_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     valid_until TIMESTAMPTZ NOT NULL,
@@ -38,7 +46,8 @@ CREATE TABLE public.compute_facility_reservation_permits (
 );
 REVOKE ALL ON public.compute_facility_reservation_permits FROM PUBLIC;
 GRANT INSERT (permit_id,facility_id,allocation_id,workload_id,tenant_id,provider_id,
-    desired_generation,create_operation_id,signed_request_digest,mapping_digest,demand_set_digest,valid_until)
+    desired_generation,create_operation_id,signed_request_digest,mapping_digest,demand_set_digest,valid_until,
+    project_id,pool_id,workload_version,allocation_version,workload_request_digest,create_request_digest)
     ON public.compute_facility_reservation_permits TO ccp_facility_verifier_candidate;
 
 CREATE FUNCTION public.compute_facility_permit_immutable() RETURNS trigger
