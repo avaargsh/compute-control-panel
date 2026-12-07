@@ -93,6 +93,12 @@ func checkFacilityReservationPermitCommitFence(t *testing.T, ctx context.Context
 		{name: "post claim pool scope", claim: true, rows: len(demands), fits: true,
 			driftQuery: "UPDATE public.compute_allocations SET pool_id=pool_id || '-substituted' WHERE allocation_id=$1",
 			driftArg:   loser.AllocationID, message: "facility permit allocation not current"},
+		{name: "post claim accepted event", claim: true, rows: len(demands), fits: true,
+			driftQuery: `UPDATE public.compute_outbox_events
+				SET payload=jsonb_set(payload,'{operation_id}','"substituted"'::jsonb)
+				WHERE producer='compute-control-panel' AND aggregate_type='compute_workload'
+				AND aggregate_id=$1 AND aggregate_version=1 AND event_type='compute.workload.accepted.v1'`,
+			driftArg: loser.WorkloadID, message: "facility permit accepted event not current"},
 		{name: "complete fixture", claim: true, rows: len(demands), fits: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -196,7 +202,7 @@ func checkFacilityReservationPermitCommitFence(t *testing.T, ctx context.Context
 		}
 	}
 	if !t.Failed() {
-		t.Log("facility_reservation_permit_commit_authority=PASS postgres=real post_claim_drift=6 immediate_fence=denied deferred_commit=denied rollback=verified production=false")
+		t.Log("facility_reservation_permit_commit_authority=PASS postgres=real post_claim_drift=7 immediate_fence=denied deferred_commit=denied rollback=verified production=false")
+		t.Log("facility_reservation_permit_commit_fence=PASS postgres=real orphan=denied raw=denied partial=denied watts_tampering=denied digest_tampering=denied oversubscribed=denied complete_fixture=validated mutation=denied rollback=verified runtime_admission=false production=false")
 	}
-	t.Log("facility_reservation_permit_commit_fence=PASS postgres=real orphan=denied raw=denied partial=denied watts_tampering=denied digest_tampering=denied oversubscribed=denied complete_fixture=validated mutation=denied rollback=verified runtime_admission=false production=false")
 }

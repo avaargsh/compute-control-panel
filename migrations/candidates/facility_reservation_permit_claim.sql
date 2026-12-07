@@ -51,15 +51,25 @@ BEGIN
         AND o.provider_id=permit.provider_id AND o.desired_generation=permit.desired_generation
         AND o.operation_kind='CREATE' AND o.status='PENDING' AND o.version=1 AND o.fence_token=0
         AND o.provider_request_digest=permit.create_request_digest
-        AND o.compute_operation_id=(SELECT e.payload->>'operation_id' FROM public.compute_outbox_events e
-            WHERE e.producer='compute-control-panel' AND e.tenant_id=permit.tenant_id
-                AND e.aggregate_type='compute_workload' AND e.aggregate_id=permit.workload_id
-                AND e.aggregate_version=1 AND e.event_type='compute.workload.accepted.v1'
-                AND e.payload->>'allocation_id'=permit.allocation_id AND e.payload->>'workload_id'=permit.workload_id
-                AND e.payload->>'desired_generation'=permit.desired_generation::text)
     FOR UPDATE NOWAIT;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'facility permit CREATE not current' USING ERRCODE='55000';
+    END IF;
+
+    -- The accepted event is itself part of the authority pin. A plain
+    -- MVCC read can see the old binding while another transaction rewrites
+    -- it. Lock precisely that event after the operation; fail fast on
+    -- contention rather than waiting on the outbox delivery path.
+    PERFORM 1 FROM public.compute_outbox_events e
+    WHERE e.producer='compute-control-panel' AND e.tenant_id=permit.tenant_id
+        AND e.aggregate_type='compute_workload' AND e.aggregate_id=permit.workload_id
+        AND e.aggregate_version=1 AND e.event_type='compute.workload.accepted.v1'
+        AND e.payload->>'allocation_id'=permit.allocation_id AND e.payload->>'workload_id'=permit.workload_id
+        AND e.payload->>'desired_generation'=permit.desired_generation::text
+        AND e.payload->>'operation_id'=permit.create_operation_id
+    FOR SHARE NOWAIT;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'facility permit accepted event not current' USING ERRCODE='55000';
     END IF;
 END;
 $$;

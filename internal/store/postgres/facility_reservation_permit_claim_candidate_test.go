@@ -92,6 +92,91 @@ func checkFacilityReservationPermitClaimCandidate(t *testing.T, ctx context.Cont
 	}
 	t.Log("facility_reservation_permit_authority_pin=PASS postgres=real workload_version=exact allocation_version=exact workload_request=exact create_request=exact project_scope=exact pool_scope=exact rollback=true production=false")
 
+	// The accepted event, not just the operation it names, is authority.
+	// A concurrent outbox write must not change that binding under a claim.
+	t.Run("accepted event lock", func(t *testing.T) {
+		const mutate = `UPDATE public.compute_outbox_events
+			SET payload=jsonb_set(payload,'{operation_id}','"substituted"'::jsonb)
+			WHERE producer='compute-control-panel' AND tenant_id=$1
+			AND aggregate_type='compute_workload' AND aggregate_id=$2
+			AND aggregate_version=1 AND event_type='compute.workload.accepted.v1'`
+		owner, err := admin.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer owner.Rollback()
+		if _, err := owner.ExecContext(ctx, claim, args...); err != nil {
+			t.Fatal(err)
+		}
+		competing, err := admin.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer competing.Rollback()
+		if _, err := competing.ExecContext(ctx, "SET LOCAL lock_timeout='100ms'"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := competing.ExecContext(ctx, mutate, args[4], args[3]); !state(err, "55P03") {
+			t.Errorf("accepted event changed while claim held: %v", err)
+		}
+		if err := competing.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		if err := owner.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+
+		// Conversely an existing event writer must cause a bounded,
+		// fail-closed claim; releasing it allows an exact retry.
+		busy, err := admin.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer busy.Rollback()
+		result, err := busy.ExecContext(ctx, mutate, args[4], args[3])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, err := result.RowsAffected(); err != nil || n != 1 {
+			t.Fatalf("accepted event rows=%d err=%v", n, err)
+		}
+		retry, err := admin.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer retry.Rollback()
+		if _, err := retry.ExecContext(ctx, "SET LOCAL statement_timeout='2s'"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := retry.ExecContext(ctx, claim, args...); !state(err, "55P03") {
+			t.Errorf("claim accepted busy event or did not fail fast: %v", err)
+		}
+		if err := retry.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		if err := busy.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		clean, err := admin.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer clean.Rollback()
+		if _, err := clean.ExecContext(ctx, claim, args...); err != nil {
+			t.Fatalf("exact retry after releasing accepted event: %v", err)
+		}
+		if err := clean.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		var count int
+		if err := admin.QueryRowContext(ctx, "SELECT count(*) FROM public.compute_facility_reservation_permit_claims").Scan(&count); err != nil || count != 0 {
+			t.Fatalf("claim leaked after contention probe: count=%d err=%v", count, err)
+		}
+	})
+	if !t.Failed() {
+		t.Log("facility_reservation_permit_event_lock=PASS postgres=real claim_blocks_event_change=true busy_event_claim=denied exact_retry=verified rollback=verified production=false")
+	}
+
 	// Expiry is measured on PostgreSQL's clock, not on the caller's clock.
 	expiring := slices.Clone(issued)
 	expiring[0] = testDigest([]byte("expired-claim-" + issued[2].(string)))
