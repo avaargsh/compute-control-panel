@@ -816,6 +816,28 @@ func checkSignedFacilityMappingGate(t *testing.T, ctx context.Context, db *sql.D
 		t.Fatal(err)
 	}
 	check(p, m, true)
+	// Pre-placement accounting reserves the full independently signed
+	// workload bound on every possible domain of its own kind.
+	exact := p
+	exact.Demands = slices.Clone(p.Demands)
+	for i := range exact.Demands {
+		if exact.Demands[i].Domain.Kind == capacityfacility.Cooling {
+			exact.Demands[i].Watts = 7000
+		}
+	}
+	check(exact, m, true)
+	for i := range exact.Demands {
+		under := exact
+		under.Demands = slices.Clone(exact.Demands)
+		under.Demands[i].Watts--
+		check(under, m, false)
+	}
+	higher := exact
+	higher.Demands = slices.Clone(exact.Demands)
+	for i := range higher.Demands {
+		higher.Demands[i].Watts++
+	}
+	check(higher, m, true)
 	// Verify current durable versions and operation digests under the global
 	// lock order, rather than trusting the immutable signed read-side binding.
 	for _, change := range []func(*observation.ThermalAllocationBinding){
@@ -871,4 +893,5 @@ func checkSignedFacilityMappingGate(t *testing.T, ctx context.Context, db *sql.D
 	}
 	t.Log("facility_signed_mapping_gate=PASS postgres=real signed_roster=exact omission=denied foreign_scope=denied substitution=denied no_write=true production=false")
 	t.Log("facility_signed_current_binding=PASS postgres=real workload_version=exact allocation_version=exact accepted_create=exact request_digests=exact production=false")
+	t.Log("facility_signed_watt_floor=PASS postgres=real power=8000 cooling=7000 each_domain_underflow=denied conservative_overreserve=allowed no_write=true production=false")
 }

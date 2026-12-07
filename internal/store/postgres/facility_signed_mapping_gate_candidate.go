@@ -13,8 +13,10 @@ import (
 // lockSignedFacilityMappingCandidate joins a fresh signed scope roster to
 // independently stored mapping approval, and requires the exact same global
 // domains in the proposed reservation. It locks the exact accepted CREATE
-// and allocation versions in the existing global ledger order. It does not
-// authorize watts or write a hold. The eventual sole writer must also lock
+// and allocation versions in the existing global ledger order. Each domain
+// must cover the entire signed demand for its own dimension; this is a
+// conservative minimum, not independent physical watt qualification. It
+// does not write a hold. The eventual sole writer must also lock
 // the placement envelope and capacity domains, then revalidate evidence.
 func lockSignedFacilityMappingCandidate(ctx context.Context, tx *sql.Tx, p facilityReserveRequest, v observation.VerifiedFacilityAssessment, mapping *facility.CanonicalMapping) (facilityMappingApprovalReceipt, error) {
 	deny := func(err error) (facilityMappingApprovalReceipt, error) {
@@ -52,8 +54,19 @@ func lockSignedFacilityMappingCandidate(ctx context.Context, tx *sql.Tx, p facil
 	if len(domains) != len(demands) {
 		return deny(errFacilityFence)
 	}
+	power, cooling, err := signedFacilityWattFloor(v)
+	if err != nil {
+		return deny(err)
+	}
 	for i, domain := range domains {
 		if demands[i].Domain != domain {
+			return deny(errFacilityFence)
+		}
+		minimum := power
+		if domain.Kind == facility.Cooling {
+			minimum = cooling
+		}
+		if demands[i].Watts < minimum {
 			return deny(errFacilityFence)
 		}
 	}
@@ -65,6 +78,36 @@ func lockSignedFacilityMappingCandidate(ctx context.Context, tx *sql.Tx, p facil
 		return deny(errFacilityFence)
 	}
 	return receipt, nil
+}
+
+// signedFacilityWattFloor takes the facility-level total once per dimension,
+// not the sum of hierarchical rack/feed/CDU charges. The global pre-placement
+// ledger charges the complete workload upper bound on each possible domain.
+// A greater independently qualified envelope is allowed; this floor cannot
+// establish placement coverage or authorize a reservation by itself.
+func signedFacilityWattFloor(v observation.VerifiedFacilityAssessment) (int64, int64, error) {
+	a := v.Assessment()
+	var power, cooling int64
+	for _, c := range a.Power.Constraints {
+		if c.Scope.Kind == observation.PowerConstraintFacility {
+			if power != 0 || c.Scope.ID != "" || c.DemandWatts <= 0 {
+				return 0, 0, errFacilityFence
+			}
+			power = c.DemandWatts
+		}
+	}
+	for _, c := range a.Cooling.Constraints {
+		if c.Scope.Kind == observation.ThermalConstraintFacility {
+			if cooling != 0 || c.Scope.DomainID != "" || c.Scope.SourceID != "" || c.Scope.CDUID != "" || c.DemandWatts <= 0 {
+				return 0, 0, errFacilityFence
+			}
+			cooling = c.DemandWatts
+		}
+	}
+	if power <= 0 || cooling <= 0 {
+		return 0, 0, errFacilityFence
+	}
+	return power, cooling, nil
 }
 
 // lockSignedFacilityCurrentBindingCandidate follows the global ledger lock
