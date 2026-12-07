@@ -280,8 +280,7 @@ echo "pd_pg_kube_fault_matrix=$(jq -c . "$fault_receipt")"
 # can produce it, after all cleanup and staging fault receipts have passed.
 if [[ -n "${CCP_PD_CANDIDATE_OUTPUT:-}" ]]; then
   [[ "$CCP_PD_CANDIDATE_OUTPUT" == /* ]] || exit 2
-  test "$(sha256sum "$tmp/cleanup-image.tar" | cut -d ' ' -f1)" = "$image_archive_digest"
-  test "$(sha256sum "$chart" | cut -d ' ' -f1)" = "$chart_digest"
+  # The producer checks the actual copied payload against both pre-test digests.
   test "$(docker image inspect --format '{{.Id}}' "$cleanup_image")" = "$image_id"
   image_container="$(docker create "$cleanup_image")"
   docker cp "$image_container:/usr/local/bin/ccp-pd-cleanup" "$tmp/installed-cleanup-binary"
@@ -289,7 +288,8 @@ if [[ -n "${CCP_PD_CANDIDATE_OUTPUT:-}" ]]; then
   image_container=""
   python3 -B scripts/pd-cleanup-candidate.py create --source "$revision" \
     --image-id "$image_id" --arch "$(go env GOARCH)" --image "$tmp/cleanup-image.tar" \
-    --chart "$chart" --binary "$tmp/installed-cleanup-binary" --output "$CCP_PD_CANDIDATE_OUTPUT"
+    --chart "$chart" --binary "$tmp/installed-cleanup-binary" --output "$CCP_PD_CANDIDATE_OUTPUT" \
+    --expect-image-digest "$image_archive_digest" --expect-chart-digest "$chart_digest"
   # Bind the producer checksum to the subsequent independent reload gate.
   if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
     checksums_digest="$(sha256sum "$CCP_PD_CANDIDATE_OUTPUT/SHA256SUMS" | cut -d ' ' -f1)"

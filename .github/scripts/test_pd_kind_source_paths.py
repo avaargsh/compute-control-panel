@@ -154,6 +154,7 @@ class PDKueueKindSourceCoverageTests(unittest.TestCase):
             'helm package charts/ccp-pd-cleanup',
             'CCP_PD_KIND_CLEANUP_CHART="$chart"',
             'python3 -B scripts/pd-cleanup-candidate.py create',
+            '--expect-image-digest "$image_archive_digest" --expect-chart-digest "$chart_digest"',
             'CCP_PD_KIND_CLEANUP_IMAGE="$cleanup_image"',
             '.kubernetes_deployment==($mode=="delete")',
             'kubernetes_deployment=true',

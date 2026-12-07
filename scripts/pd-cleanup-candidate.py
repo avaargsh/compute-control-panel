@@ -49,8 +49,8 @@ def encoded(document):
     return (json.dumps(document, indent=2, sort_keys=True) + "\n").encode()
 
 
-def checksum_manifest(directory):
-    return "".join(f"{digest(directory / name)}  {name}\n" for name in sorted(PAYLOAD)).encode()
+def checksum_manifest(checksums):
+    return "".join(f"{checksums[name]}  {name}\n" for name in sorted(PAYLOAD)).encode()
 
 
 def regular(path):
@@ -111,34 +111,50 @@ def image_sbom(binary, revision, arch, image_id, image_digest, go_version):
             tree, revision, arch, set((ROOT / "go.sum").read_text().splitlines()), root,
             binary_names=("ccp-pd-cleanup",), source_archive=True,
             image_archive_sha256=image_digest, image_config_id=image_id)
-    return encoded(document), count
+        return encoded(document), count, digest(tree / "bin/ccp-pd-cleanup")
 
 
-def create(output, revision, image_id, arch, image, chart, binary):
+def create(output, revision, image_id, arch, image, chart, binary, *,
+           expected_image_digest, expected_chart_digest):
     for file in (image, chart, binary):
         regular(file)
     validate_identity(revision, image_id, arch)
-    verify_image(image, revision, image_id, arch)
-    verify_chart(chart)
+    require(re.fullmatch(DIGEST, expected_image_digest) and re.fullmatch(DIGEST, expected_chart_digest),
+            "invalid tested artifact digest")
     go_version = subprocess.check_output(["go", "env", "GOVERSION"], text=True).strip()
     require(go_version == "go1.27.4", "unexpected image inspection Go toolchain")
-    image_digest = digest(image)
-    document, count = image_sbom(binary, revision, arch, image_id, image_digest, go_version)
-    output.mkdir(mode=0o700)  # no overwrite, no existing/symlink destination
-    shutil.copyfile(image, output / IMAGE)
-    shutil.copyfile(chart, output / CHART)
-    for name, source in DOCS.items():
-        shutil.copyfile(ROOT / source, output / name)
-    (output / INVENTORY).write_bytes(document)
-    metadata = {"format": "ccp-pd-cleanup-candidate/v1", "source_sha": revision,
-                "image_tag": "ccp-pd-cleanup:ci-" + revision,
-                "image_config_id": image_id, "os": "linux", "arch": arch,
-                "go_version": go_version, "binary_sha256": digest(binary),
-                "image_archive_sha256": image_digest, "chart_sha256": digest(output / CHART),
-                "sbom_sha256": digest(output / INVENTORY), "linked_go_modules": count,
-                "sbom_scope": "linked_go_only", "production": False, "signed": False}
-    (output / INFO).write_bytes(encoded(metadata))
-    (output / SUMS).write_bytes(checksum_manifest(output))
+    # The destination parent is trusted. Only this invocation's newly created
+    # directory may be cleaned up, never a previous candidate.
+    output.mkdir(mode=0o700)
+    try:
+        shutil.copyfile(image, output / IMAGE)
+        shutil.copyfile(chart, output / CHART)
+        # Bind the delivered copies, not a prior check of the source paths,
+        # to the independently captured pre-test image and chart digests.
+        image_digest, chart_digest = digest(output / IMAGE), digest(output / CHART)
+        require(image_digest == expected_image_digest, "tested image digest mismatch")
+        require(chart_digest == expected_chart_digest, "tested chart digest mismatch")
+        verify_image(output / IMAGE, revision, image_id, arch)
+        verify_chart(output / CHART)
+        document, count, binary_digest = image_sbom(binary, revision, arch, image_id, image_digest, go_version)
+        for name, source in DOCS.items():
+            shutil.copyfile(ROOT / source, output / name)
+        (output / INVENTORY).write_bytes(document)
+        metadata = {"format": "ccp-pd-cleanup-candidate/v1", "source_sha": revision,
+                    "image_tag": "ccp-pd-cleanup:ci-" + revision,
+                    "image_config_id": image_id, "os": "linux", "arch": arch,
+                    "go_version": go_version, "binary_sha256": binary_digest,
+                    "image_archive_sha256": image_digest, "chart_sha256": chart_digest,
+                    "sbom_sha256": digest(output / INVENTORY), "linked_go_modules": count,
+                    "sbom_scope": "linked_go_only", "production": False, "signed": False}
+        (output / INFO).write_bytes(encoded(metadata))
+        checksums = {name: digest(output / name) for name in PAYLOAD - {IMAGE, CHART, INVENTORY}}
+        checksums.update({IMAGE: image_digest, CHART: chart_digest, INVENTORY: metadata["sbom_sha256"]})
+        # The manifest is the completion marker and is written last.
+        (output / SUMS).write_bytes(checksum_manifest(checksums))
+    except BaseException:
+        shutil.rmtree(output)
+        raise
     return metadata
 
 
@@ -154,19 +170,22 @@ def verify(directory, revision, expected_checksums, binary=None):
             "unexpected candidate file set")
     for name in PAYLOAD | {SUMS}:
         regular(directory / name)
+    # Verify and compare the same manifest bytes. Never check one read of
+    # the manifest against the trusted digest and then trust another read.
+    manifest = sbom.verify.read_metadata(directory / SUMS).encode("ascii")
     require(re.fullmatch(DIGEST, expected_checksums) and
-            digest(directory / SUMS) == expected_checksums, "trusted checksum manifest digest mismatch")
-    require((directory / SUMS).read_bytes() == checksum_manifest(directory),
-            "candidate file digest mismatch")
+            hashlib.sha256(manifest).hexdigest() == expected_checksums, "trusted checksum manifest digest mismatch")
+    checksums = {name: digest(directory / name) for name in PAYLOAD}
+    require(manifest == checksum_manifest(checksums), "candidate file digest mismatch")
     info = json.loads((directory / INFO).read_bytes())
     validate_identity(revision, info["image_config_id"], info["arch"])
     require(info["format"] == "ccp-pd-cleanup-candidate/v1" and
             info["source_sha"] == revision and info["image_tag"] == "ccp-pd-cleanup:ci-" + revision and
             info["os"] == "linux" and info["go_version"] == "go1.27.4" and
             info["sbom_scope"] == "linked_go_only" and info["production"] is False and info["signed"] is False and
-            info["image_archive_sha256"] == digest(directory / IMAGE) and
-            info["chart_sha256"] == digest(directory / CHART) and
-            info["sbom_sha256"] == digest(directory / INVENTORY) and
+            info["image_archive_sha256"] == checksums[IMAGE] and
+            info["chart_sha256"] == checksums[CHART] and
+            info["sbom_sha256"] == checksums[INVENTORY] and
             re.fullmatch(DIGEST, info["binary_sha256"]) and
             type(info["linked_go_modules"]) is int and info["linked_go_modules"] > 0,
             "candidate metadata identity mismatch")
@@ -185,9 +204,9 @@ def verify(directory, revision, expected_checksums, binary=None):
     verify_image(directory / IMAGE, revision, info["image_config_id"], info["arch"])
     verify_chart(directory / CHART)
     if binary is not None:
-        require(digest(binary) == info["binary_sha256"], "loaded image binary digest mismatch")
-        document, count = image_sbom(binary, revision, info["arch"], info["image_config_id"],
-                                     info["image_archive_sha256"], info["go_version"])
+        document, count, binary_digest = image_sbom(binary, revision, info["arch"], info["image_config_id"],
+                                                    info["image_archive_sha256"], info["go_version"])
+        require(binary_digest == info["binary_sha256"], "loaded image binary digest mismatch")
         require(document == (directory / INVENTORY).read_bytes() and count == info["linked_go_modules"],
                 "SBOM does not match loaded image binary evidence")
     return info
@@ -200,6 +219,8 @@ def main():
     pack.add_argument("--source", required=True)
     pack.add_argument("--image-id", required=True)
     pack.add_argument("--arch", required=True)
+    pack.add_argument("--expect-image-digest", required=True, help="SHA-256 of the tested Docker archive")
+    pack.add_argument("--expect-chart-digest", required=True, help="SHA-256 of the tested Helm package")
     for name in ("image", "chart", "binary", "output"):
         pack.add_argument("--" + name, type=Path, required=True)
     check = sub.add_parser("verify")
@@ -210,15 +231,17 @@ def main():
     args = parser.parse_args()
     try:
         if args.mode == "create":
-            info = create(args.output, args.source, args.image_id, args.arch, args.image, args.chart, args.binary)
-            directory = args.output
+            info = create(args.output, args.source, args.image_id, args.arch, args.image, args.chart, args.binary,
+                          expected_image_digest=args.expect_image_digest, expected_chart_digest=args.expect_chart_digest)
+            checksums_digest = digest(args.output / SUMS)
         else:
             info = verify(args.directory, args.source, args.expect_checksums, args.binary)
-            directory = args.directory
-    except (OSError, ValueError, KeyError, TypeError, tarfile.TarError, subprocess.SubprocessError) as exc:
+            checksums_digest = args.expect_checksums
+    except (OSError, ValueError, KeyError, TypeError, tarfile.TarError, subprocess.SubprocessError,
+            sbom.verify.InvalidCandidate) as exc:
         parser.exit(1, f"pd_cleanup_candidate_{args.mode}=FAIL reason={exc}\n")
     print(f"pd_cleanup_candidate_{args.mode}=PASS source_sha={args.source} "
-          f"checksums_sha256={digest(directory / SUMS)} image_config_id={info['image_config_id']} "
+          f"checksums_sha256={checksums_digest} image_config_id={info['image_config_id']} "
           f"image_archive_sha256={info['image_archive_sha256']} chart_sha256={info['chart_sha256']} "
           f"linked_go_modules={info['linked_go_modules']} production=false signed=false")
 

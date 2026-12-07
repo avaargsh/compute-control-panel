@@ -8,6 +8,7 @@ from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location("candidate", Path(__file__).with_name("pd-cleanup-candidate.py"))
 candidate = importlib.util.module_from_spec(spec)
@@ -65,11 +66,89 @@ class Contract(unittest.TestCase):
 
     def rehash(self):
         (self.directory / candidate.INFO).write_bytes(candidate.encoded(self.info))
-        (self.directory / candidate.SUMS).write_bytes(candidate.checksum_manifest(self.directory))
+        (self.directory / candidate.SUMS).write_bytes(candidate.checksum_manifest(
+            {name: candidate.digest(self.directory / name) for name in candidate.PAYLOAD}))
         self.expected = candidate.digest(self.directory / candidate.SUMS)
 
     def verify(self, revision=REV, expected=None):
         return candidate.verify(self.directory, revision, expected or self.expected)
+
+    def create(self, output):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        binary = Path(tmp.name) / "binary"
+        binary.write_bytes(b"fixture binary")
+        document = (self.directory / candidate.INVENTORY).read_bytes()
+        with mock.patch.object(candidate.subprocess, "check_output", return_value="go1.27.4"), \
+                mock.patch.object(candidate, "image_sbom", return_value=(document, 1, "b" * 64)):
+            return candidate.create(output, REV, self.image_id, "amd64", self.image,
+                                    self.directory / candidate.CHART, binary,
+                                    expected_image_digest=self.info["image_archive_sha256"],
+                                    expected_chart_digest=self.info["chart_sha256"])
+
+    def test_create_delivers_tested_bytes_and_preserves_existing_output(self):
+        output = self.directory / "output"
+        metadata = self.create(output)
+        self.assertEqual(metadata["image_archive_sha256"], self.info["image_archive_sha256"])
+        self.assertEqual(metadata["chart_sha256"], self.info["chart_sha256"])
+        self.assertEqual((output / candidate.IMAGE).read_bytes(), self.image.read_bytes())
+        self.assertEqual((output / candidate.CHART).read_bytes(), (self.directory / candidate.CHART).read_bytes())
+        expected = candidate.digest(output / candidate.SUMS)
+        self.assertEqual(candidate.verify(output, REV, expected), metadata)
+        with self.assertRaises(FileExistsError):
+            self.create(output)
+        self.assertEqual(candidate.verify(output, REV, expected), metadata)
+
+    def test_create_copy_failure_leaves_no_partial_directory(self):
+        output = self.directory / "output"
+        original = candidate.shutil.copyfile
+
+        def fail_chart(source, target, *args, **kwargs):
+            if Path(target) == output / candidate.CHART:
+                raise OSError("fixture chart copy failed")
+            return original(source, target, *args, **kwargs)
+
+        with mock.patch.object(candidate.shutil, "copyfile", side_effect=fail_chart):
+            with self.assertRaisesRegex(OSError, "fixture chart copy failed"):
+                self.create(output)
+        self.assertFalse(output.exists())
+
+    def test_create_rejects_changed_copies_of_tested_artifacts(self):
+        output = self.directory / "output"
+        original = candidate.shutil.copyfile
+
+        for artifact, reason in ((candidate.IMAGE, "tested image digest mismatch"),
+                                 (candidate.CHART, "tested chart digest mismatch")):
+            def replace_copy(source, target, *args, **kwargs):
+                result = original(source, target, *args, **kwargs)
+                if Path(target) == output / artifact:
+                    # A structurally valid archive can have different bytes.
+                    with Path(target).open("ab") as stream:
+                        stream.write(b"changed after acceptance")
+                return result
+
+            with self.subTest(artifact=artifact), mock.patch.object(candidate.shutil, "copyfile", side_effect=replace_copy):
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.create(output)
+                self.assertFalse(output.exists())
+
+    def test_image_sbom_digest_uses_the_same_staged_binary(self):
+        binary = self.directory / "binary"
+        original = b"original binary fixture"
+        binary.write_bytes(original)
+
+        def collect(tree, *args, **kwargs):
+            self.assertEqual((tree / "bin/ccp-pd-cleanup").read_bytes(), original)
+            binary.write_bytes(b"changed source")
+            return {"fixture": True}, 1
+
+        with mock.patch.object(candidate.sbom, "collect_tree", side_effect=collect):
+            document, count, digest = candidate.image_sbom(
+                binary, REV, "amd64", self.image_id, self.info["image_archive_sha256"], "go1.27.4")
+        self.assertEqual(json.loads(document), {"fixture": True})
+        self.assertEqual(count, 1)
+        self.assertEqual(digest, hashlib.sha256(original).hexdigest())
+        self.assertNotEqual(digest, candidate.digest(binary))
 
     def test_integrity_and_identity(self):
         self.assertEqual(self.verify(), self.info)

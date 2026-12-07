@@ -9,7 +9,8 @@ a registry publication, or a production readiness assertion.
 In the source revision's successful **Kueue real-controller kind smoke**
 workflow, download `ccp-pd-cleanup-candidate-<source-sha>-linux` from
 Artifacts. The retention window is seven days. Extract the GitHub artifact
-ZIP into an empty directory. Obtain the expected full source SHA and the
+ZIP into an empty, operator-owned directory not writable by other users.
+Keep those files unchanged between verification and installation. Obtain the expected full source SHA and the
 `checksums_sha256` value independently from the successful
 `pd_cleanup_candidate_delivery=PASS` CI log for that exact source revision.
 Use the reviewed verifier from that same source checkout:
@@ -42,6 +43,12 @@ Compare the image ID with `image_config_id` (Docker config SHA-256, **not**
 an OCI registry manifest digest) and the version with the full source SHA,
 build timestamp 1970-01-01T00:00:00Z. The archive SHA-256 covers the saved
 image bytes; the Helm package and inventory have their own digests.
+The producer binds the copied image and chart directly to the digests
+captured before disposable acceptance, rather than certifying a later
+rebuild or replacement. A failed copy or digest check does not leave a
+completed candidate; the manifest is written last. An interrupted process
+may leave an incomplete private directory, which must not be uploaded or
+installed.
 `SBOM.cdx.json` is CycloneDX 1.6, derived from linked modules and the exact
 Go binary extracted from this image, with checksums checked against go.sum.
 The workflow reloads the same image archive, independently regenerates the
