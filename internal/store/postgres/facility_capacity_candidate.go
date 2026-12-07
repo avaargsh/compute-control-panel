@@ -446,6 +446,9 @@ func (r *Repository) reserveOrCommitFacilityWithSignedCandidate(ctx context.Cont
 		return false, err
 	}
 	if signed != nil {
+		if err := lockFacilitySignerRegistryCandidate(ctx, tx, signedProof.pin.FacilityID, signed.evidence.SignerAttributions()); err != nil {
+			return false, err
+		}
 		approval := signedProof.storedApproval(signed.evidence)
 		if !approval.matches(signed) {
 			return false, errFacilityFence
@@ -469,7 +472,7 @@ func (r *Repository) reserveOrCommitFacilityWithSignedCandidate(ctx context.Cont
 		if !signedProof.same(current) {
 			return errFacilityFence
 		}
-		return nil
+		return lockFacilitySignerRegistryCandidate(ctx, tx, signedProof.pin.FacilityID, signed.evidence.SignerAttributions())
 	}
 	locked := make([]facilityLockedDomain, len(demands))
 	for i, d := range demands {

@@ -11,6 +11,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/avaargsh/compute-control-panel/internal/capacity/facility"
 	"github.com/avaargsh/compute-control-panel/internal/observation"
 )
@@ -117,6 +119,29 @@ func checkSignedFacilityReservation(t *testing.T, ctx context.Context, db *sql.D
 	if requests[0].TenantID == requests[1].TenantID {
 		t.Fatal("expected distinct tenants")
 	}
+	if created, err := r.reserveSignedFacilityCandidate(ctx, requests[0], a, m); created || !errors.Is(err, errFacilityFence) {
+		t.Fatalf("missing signer registry: %t %v", created, err)
+	}
+	// Administrative fixture provisions all four roles independently of the
+	// candidate writer; these are synthetic keys, not production trust.
+	registered := a.SignerAttributions()
+	for _, signer := range registered {
+		exec(`INSERT INTO public.compute_facility_signer_keys
+			(facility_id,role,authority_id,key_id,public_key_sha256,registration_evidence_digest,valid_from,valid_until)
+			VALUES($1,$2,$3,$4,$5,'sha256:' || repeat('c',64),clock_timestamp()-interval '1 minute',clock_timestamp()+interval '10 minutes')`,
+			facilityID, signer.Role, signer.AuthorityID, signer.KeyID, signer.PublicKeySHA256)
+	}
+	changedSigner := registered
+	changedSigner[0].PublicKeySHA256 = "sha256:" + fmt.Sprintf("%064x", 1)
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = lockFacilitySignerRegistryCandidate(ctx, tx, facilityID, changedSigner)
+	_ = tx.Rollback()
+	if !errors.Is(err, errFacilityFence) {
+		t.Fatalf("wrong registered fingerprint: %v", err)
+	}
 	under := requests[0]
 	under.Demands = slices.Clone(under.Demands)
 	under.Demands[0].Watts--
@@ -220,6 +245,52 @@ func checkSignedFacilityReservation(t *testing.T, ctx context.Context, db *sql.D
 		WHERE allocation_id=$1`, requests[winner].AllocationID); err == nil {
 		t.Fatal("approval attribution overwritten")
 	}
+	// Revocation cannot cross the transaction's shared registry lock.
+	holder, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback()
+	if err := lockFacilitySignerRegistryCandidate(ctx, holder, facilityID, registered); err != nil {
+		t.Fatal(err)
+	}
+	revoker, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer revoker.Rollback()
+	if _, err := revoker.ExecContext(ctx, "SET LOCAL lock_timeout='100ms'"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = revoker.ExecContext(ctx, `UPDATE public.compute_facility_signer_keys
+		SET revoked_at=clock_timestamp() WHERE facility_id=$1 AND role='power-budget'`, facilityID)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+		t.Fatalf("revocation bypassed share lock: %v", err)
+	}
+	if err := revoker.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := holder.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	exec(`UPDATE public.compute_facility_signer_keys SET revoked_at=clock_timestamp()
+		WHERE facility_id=$1 AND role='power-budget'`, facilityID)
+	if created, err := r.reserveSignedFacilityCandidate(ctx, requests[winner], vs[winner], m); created || err != nil {
+		t.Fatalf("historical replay after key revocation: %t %v", created, err)
+	}
+	if created, err := r.reserveSignedFacilityCandidate(ctx, requests[loser], vs[loser], m); created || !errors.Is(err, errFacilityFence) {
+		t.Fatalf("new hold after key revocation: %t %v", created, err)
+	}
+	for _, q := range []string{
+		"UPDATE public.compute_facility_signer_keys SET revoked_at=NULL WHERE facility_id=$1 AND role='power-budget'",
+		"UPDATE public.compute_facility_signer_keys SET public_key_sha256='sha256:' || repeat('f',64) WHERE facility_id=$1 AND role='power-demand'",
+		"DELETE FROM public.compute_facility_signer_keys WHERE facility_id=$1",
+	} {
+		if _, err := db.ExecContext(ctx, q, facilityID); !errors.As(err, &pgErr) || pgErr.Code != "23514" {
+			t.Fatalf("registry mutation accepted: %v", err)
+		}
+	}
 	exec(`UPDATE public.compute_facility_mapping_approvals SET revoked_at=clock_timestamp() WHERE facility_id=$1`, facilityID)
 	if created, err := r.reserveSignedFacilityCandidate(ctx, requests[winner], vs[winner], m); created || err != nil {
 		t.Fatalf("historical replay after approval revocation: %t %v", created, err)
@@ -254,4 +325,5 @@ func checkSignedFacilityReservation(t *testing.T, ctx context.Context, db *sql.D
 	t.Log("facility_signed_reservation_replay=PASS postgres=real provenance=persisted mapping_substitution=denied legacy_replay=denied legacy_commit=denied provenance_mutation=denied production=false")
 	t.Log("facility_signed_approval_lineage=PASS postgres=real exact_receipt=persisted mutation=denied revoked_replay=no_write revoked_new=denied production=false")
 	t.Log("facility_signed_signer_attribution=PASS postgres=real roles=4 exact_fingerprints=persisted mutation=denied production=false")
+	t.Log("facility_signer_registry=PASS postgres=real missing=denied fingerprint=exact revocation_lock=observed revoked_new=denied historical_replay=no_write mutation=denied production=false")
 }
