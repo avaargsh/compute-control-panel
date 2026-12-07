@@ -456,6 +456,7 @@ jobs:
             psql --host=127.0.0.1 --username=postgres --dbname=ccp_facility_cross_ledger_ci --set=ON_ERROR_STOP=1 --single-transaction --file="migrations/candidates/$ddl.sql"
           done
           CCP_FACILITY_PERMIT_E2E_TEST=1 go test -race -count=1 -v -run '^TestSignedFacilityGlobalReservationCandidatePostgres$' ./internal/store/postgres | tee "$log"
+          grep -F 'facility_reservation_permit_plan=PASS postgres=real plans=2 complete=verified missing=denied mutation=denied runtime_read=denied placement_drift=denied manifest_substitution=denied rollback=verified runtime_admission=false production=false' "$log"
           grep -F 'facility_reservation_permit_e2e=PASS postgres=real verifier=restricted consumer=private_fixture runtime_claim=denied foreign=denied unlinked=denied partial_rollback=verified tenants=2 winners=1 claims=1 power_held=8000 cooling_held=8000 revoked_new=denied historical_replay=no_write shadow_rows=0 production=false' "$log"
           grep -Eq '^--- PASS: TestSignedFacilityGlobalReservationCandidatePostgres ' "$log"
           if grep -F -- '--- SKIP:' "$log"; then exit 1; fi

@@ -92,7 +92,8 @@ func issueFacilityReservationPermitCandidate(ctx context.Context, db *sql.DB, p 
 			expires = deadline
 		}
 	}
-	for _, d := range demands {
+	locked := make([]facilityLockedDomain, len(demands))
+	for i, d := range demands {
 		l, err := lockFacilityDomain(ctx, tx, d)
 		if errors.Is(err, sql.ErrNoRows) {
 			return deny(errFacilityFence)
@@ -109,6 +110,7 @@ func issueFacilityReservationPermitCandidate(ctx context.Context, db *sql.DB, p 
 			l.qualification.watts < d.Watts {
 			return deny(errFacilityFence)
 		}
+		locked[i] = l
 		for _, deadline := range []time.Time{l.validUntil, l.qualification.validUntil} {
 			if deadline.Before(expires) {
 				expires = deadline
@@ -139,6 +141,10 @@ func issueFacilityReservationPermitCandidate(ctx context.Context, db *sql.DB, p 
 	if err != nil {
 		return deny(err)
 	}
+	plan, err := facilityReservationReceiptPlanCandidate(demands, locked, proof.topology, proof.storedApproval(verified))
+	if err != nil {
+		return deny(err)
+	}
 	var nonce [32]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return deny(err)
@@ -146,10 +152,10 @@ func issueFacilityReservationPermitCandidate(ctx context.Context, db *sql.DB, p 
 	permit := facilityIssuedPermitCandidate{id: telemetryDigest(nonce[:]), validUntil: expires}
 	if result, err := tx.ExecContext(ctx, `INSERT INTO public.compute_facility_reservation_permits
 		(permit_id,facility_id,allocation_id,workload_id,tenant_id,provider_id,desired_generation,
-		 create_operation_id,signed_request_digest,mapping_digest,demand_set_digest,valid_until)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+		 create_operation_id,signed_request_digest,mapping_digest,demand_set_digest,valid_until,receipt_plan)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb)`,
 		permit.id, proof.pin.FacilityID, p.AllocationID, p.WorkloadID, p.TenantID, p.ProviderID, p.Generation,
-		verified.Allocation().CreateOperationID, requestDigest, mapping.Digest(), demandDigest, permit.validUntil); err != nil {
+		verified.Allocation().CreateOperationID, requestDigest, mapping.Digest(), demandDigest, permit.validUntil, plan); err != nil {
 		return deny(err)
 	} else if n, err := result.RowsAffected(); err != nil || n != 1 {
 		if err != nil {

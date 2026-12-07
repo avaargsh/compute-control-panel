@@ -39,7 +39,7 @@ func checkFacilityReservationPermitE2ECandidate(t *testing.T, ctx context.Contex
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	for _, name := range []string{"facility_reservation_permit_claim", "facility_reservation_permit_commit"} {
+	for _, name := range []string{"facility_reservation_permit_claim", "facility_reservation_permit_commit", "facility_reservation_permit_plan"} {
 		if _, err := tx.ExecContext(ctx, readDDL(name)); err != nil {
 			t.Fatal(err)
 		}
@@ -89,6 +89,40 @@ func checkFacilityReservationPermitE2ECandidate(t *testing.T, ctx context.Contex
 	checkCounts(0, 0, 0)
 	checkCounts(1, 0, 0)
 
+	// The verifier issued complete plans, not just demand hashes. Neither
+	// runtime login can read, amend or replace these attestations.
+	var planned int
+	if err := admin.QueryRowContext(ctx, `SELECT count(*) FROM public.compute_facility_reservation_permits
+		WHERE receipt_plan->>'version'='ccp-facility-reservation-plan-v1'
+		AND jsonb_array_length(receipt_plan->'domains')=6
+		AND jsonb_array_length(receipt_plan->'approval'->'signers')=4`).Scan(&planned); err != nil || planned != len(requests) {
+		t.Fatalf("complete plans=%d err=%v", planned, err)
+	}
+	for _, db := range []*sql.DB{writer.db, verifier} {
+		for _, query := range []string{
+			"SELECT receipt_plan FROM public.compute_facility_reservation_permits",
+			"UPDATE public.compute_facility_reservation_permits SET receipt_plan='{}'::jsonb WHERE false",
+			"DELETE FROM public.compute_facility_reservation_permits WHERE false",
+		} {
+			_, err := db.ExecContext(ctx, query)
+			denyState(false, err, "42501")
+		}
+	}
+	if _, err := admin.ExecContext(ctx, "UPDATE public.compute_facility_reservation_permits SET receipt_plan='{}'::jsonb WHERE false"); !facilityCutoverError(err, "23514", "facility verifier attestation is immutable") {
+		t.Fatalf("plan mutation not fenced: %v", err)
+	}
+	if _, err := admin.ExecContext(ctx, `INSERT INTO public.compute_facility_reservation_permits
+		(permit_id,facility_id,allocation_id,workload_id,tenant_id,provider_id,desired_generation,
+		 create_operation_id,signed_request_digest,mapping_digest,demand_set_digest,valid_until)
+		SELECT $1,facility_id,allocation_id,workload_id,tenant_id,provider_id,desired_generation,
+		 create_operation_id,signed_request_digest,mapping_digest,demand_set_digest,valid_until
+		FROM public.compute_facility_reservation_permits WHERE permit_id=$2`,
+		testDigest([]byte("planless-permit")), permits[0].id); err == nil {
+		t.Fatal("planless permit accepted")
+	} else {
+		denyState(false, err, "23502")
+	}
+
 	// Inject a fixture-only failure after the first row is visible in this
 	// transaction, proving a partially written set and the earlier claim
 	// both roll back. Remove the injection before the actual capacity race.
@@ -98,6 +132,44 @@ func checkFacilityReservationPermitE2ECandidate(t *testing.T, ctx context.Contex
 			t.Fatal(err)
 		}
 	}
+	// An otherwise valid placement evidence revision may drift between
+	// issuance and consumption. Current evidence cannot silently replace
+	// the verifier's immutable receipt plan.
+	var placementDigest string
+	if err := admin.QueryRowContext(ctx, `SELECT evidence_digest FROM public.compute_facility_placement_envelopes
+		WHERE allocation_id=$1`, requests[0].AllocationID).Scan(&placementDigest); err != nil {
+		t.Fatal(err)
+	}
+	exec(`UPDATE public.compute_facility_placement_envelopes SET evidence_digest=$2 WHERE allocation_id=$1`,
+		requests[0].AllocationID, testDigest([]byte("replacement-placement-evidence")))
+	if created, err := private.reserveSignedFacilityPermitCandidate(ctx, requests[0], verified[0], mapping, permits[0].id); created || !errors.Is(err, errFacilityFence) {
+		t.Fatalf("placement drift accepted: %t %v", created, err)
+	}
+	checkCounts(0, 0, 0)
+	exec(`UPDATE public.compute_facility_placement_envelopes SET evidence_digest=$2 WHERE allocation_id=$1`,
+		requests[0].AllocationID, placementDigest)
+
+	// A structurally valid replacement manifest digest is not rejected by
+	// watt arithmetic alone. Tamper inside INSERT after all Go checks to
+	// prove the deferred SQL plan fence itself prevents commit.
+	exec(`CREATE FUNCTION public.facility_permit_fixture_replace_manifest() RETURNS trigger
+		LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+		BEGIN
+			NEW.topology_manifest_digest := 'sha256:' || repeat('9',64);
+			RETURN NEW;
+		END;
+		$$;
+		CREATE TRIGGER facility_permit_fixture_replace_manifest BEFORE INSERT
+			ON public.compute_facility_capacity_reservations FOR EACH ROW
+			EXECUTE FUNCTION public.facility_permit_fixture_replace_manifest()`)
+	created, err = private.reserveSignedFacilityPermitCandidate(ctx, requests[0], verified[0], mapping, permits[0].id)
+	if created || !facilityCutoverError(err, "55000", "facility permit receipt plan does not match complete reservation") {
+		t.Fatalf("manifest substitution escaped SQL fence: %t %v", created, err)
+	}
+	checkCounts(0, 0, 0)
+	exec(`DROP TRIGGER facility_permit_fixture_replace_manifest ON public.compute_facility_capacity_reservations;
+		DROP FUNCTION public.facility_permit_fixture_replace_manifest()`)
+
 	exec(`CREATE FUNCTION public.facility_permit_fixture_fail_second() RETURNS trigger
 		LANGUAGE plpgsql SET search_path=pg_catalog AS $$
 		BEGIN
@@ -190,5 +262,6 @@ func checkFacilityReservationPermitE2ECandidate(t *testing.T, ctx context.Contex
 	if err := admin.QueryRowContext(ctx, `SELECT count(*) FROM ccp_thermal_shadow_candidate.reservations WHERE facility_id=$1`, facilityID).Scan(&shadow); err != nil || shadow != 0 {
 		t.Fatalf("shadow rows=%d err=%v", shadow, err)
 	}
+	t.Log("facility_reservation_permit_plan=PASS postgres=real plans=2 complete=verified missing=denied mutation=denied runtime_read=denied placement_drift=denied manifest_substitution=denied rollback=verified runtime_admission=false production=false")
 	t.Log("facility_reservation_permit_e2e=PASS postgres=real verifier=restricted consumer=private_fixture runtime_claim=denied foreign=denied unlinked=denied partial_rollback=verified tenants=2 winners=1 claims=1 power_held=8000 cooling_held=8000 revoked_new=denied historical_replay=no_write shadow_rows=0 production=false")
 }

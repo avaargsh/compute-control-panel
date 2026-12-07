@@ -616,6 +616,18 @@ func (r *Repository) reserveOrCommitFacilityWithPermitCandidate(ctx context.Cont
 			p.Generation, create.ID, requestDigest, signed.mapping.Digest(), demandDigest); err != nil {
 			return false, err
 		}
+		plan, err := facilityReservationReceiptPlanCandidate(demands, locked, topology, signedProof.storedApproval(signed.evidence))
+		if err != nil {
+			return false, err
+		}
+		var exact bool
+		if err := tx.QueryRowContext(ctx, `SELECT receipt_plan IS NOT DISTINCT FROM $2::jsonb
+			FROM public.compute_facility_reservation_permits WHERE permit_id=$1`, permitID, plan).Scan(&exact); err != nil {
+			return false, err
+		}
+		if !exact {
+			return false, errFacilityFence
+		}
 	}
 	for i, d := range demands {
 		l := locked[i]

@@ -29,6 +29,9 @@ CREATE TABLE public.compute_facility_reservation_permits (
     issued_by NAME NOT NULL DEFAULT session_user,
     issued_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     valid_until TIMESTAMPTZ NOT NULL,
+    -- Legacy structural controls may omit the plan. The separate plan
+    -- fence requires it on a fresh candidate database before admission.
+    receipt_plan JSONB,
     CHECK (isfinite(issued_at) AND isfinite(valid_until)
         AND valid_until>issued_at AND valid_until<=issued_at+interval '5 minutes'),
     FOREIGN KEY (allocation_id, workload_id, tenant_id, provider_id, desired_generation)
@@ -38,7 +41,7 @@ CREATE TABLE public.compute_facility_reservation_permits (
 );
 REVOKE ALL ON public.compute_facility_reservation_permits FROM PUBLIC;
 GRANT INSERT (permit_id,facility_id,allocation_id,workload_id,tenant_id,provider_id,
-    desired_generation,create_operation_id,signed_request_digest,mapping_digest,demand_set_digest,valid_until)
+    desired_generation,create_operation_id,signed_request_digest,mapping_digest,demand_set_digest,valid_until,receipt_plan)
     ON public.compute_facility_reservation_permits TO ccp_facility_verifier_candidate;
 
 CREATE FUNCTION public.compute_facility_permit_immutable() RETURNS trigger
