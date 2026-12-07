@@ -67,12 +67,12 @@ class WorkflowTriggerTest(unittest.TestCase):
         self.assertNotIn("head.sha", group)
         self.assertIn("cancel-in-progress: true", source)
 
-    def test_stacked_targets_include_v01_v02_react_without_widening_push(self):
+    def test_stacked_targets_include_v01_v02_react_facility_without_widening_push(self):
         source = WORKFLOW.read_text(encoding="utf-8")
         pr = source.split("  pull_request:\n", 1)[1].split("  push:\n", 1)[0]
         push = source.split("  push:\n", 1)[1].split("  workflow_dispatch:", 1)[0]
         self.assertIn(
-            '    branches: [main, "feat/native-gpu-observation-20261201", "integration/product-stack-20261201", "integration/gpu-reference-session-20261201", "staging/pool-kind-acceptance-20261202", "integration/v0.1-delivery-20261203", "integration/v0.2-host-runtime-consolidated-20261203", "feat/react-console-vite-20261204"]\n', pr
+            '    branches: [main, "feat/native-gpu-observation-20261201", "integration/product-stack-20261201", "integration/gpu-reference-session-20261201", "staging/pool-kind-acceptance-20261202", "integration/v0.1-delivery-20261203", "integration/v0.2-host-runtime-consolidated-20261203", "feat/react-console-vite-20261204", "staging/v02-full-stack-convergence-20261207", "test/facility-cross-ledger-negative-control-20261207"]\n', pr
         )
         self.assertIn("    branches: [main]\n", push)
 
@@ -103,6 +103,27 @@ class WorkflowVerdictTest(unittest.TestCase):
                     check=False,
                 )
                 self.assertEqual(result.returncode, expected, result.stderr)
+
+
+class TargetAcceptanceWiringTest(unittest.TestCase):
+    def test_fresh_target_remains_in_required_disposable_job(self):
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        job = workflow.split("  disposable-kind:\n", 1)[1].split("  required-kind:\n", 1)[0]
+        self.assertIn("go install sigs.k8s.io/kind@v0.30.0", job)
+        self.assertIn("go install sigs.k8s.io/kind@v0.33.0", job)
+        self.assertLess(job.index("run: bash scripts/kueue_kind_smoke.sh"),
+                        job.index("run: bash scripts/kueue_v021_kind_smoke.sh"))
+        self.assertIn("bash -n scripts/kueue_v021_kind_smoke.sh", job)
+        self.assertIn("'scripts/kueue_v021_kind_smoke.sh'", workflow)
+
+    def test_target_script_refuses_without_explicit_opt_in(self):
+        script = WORKFLOW.parents[2] / "scripts" / "kueue_v021_kind_smoke.sh"
+        env = dict(os.environ)
+        env.pop("CCP_DISPOSABLE_KIND_SMOKE", None)
+        result = subprocess.run(["bash", str(script)], env=env, capture_output=True,
+                                text=True, check=False)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("explicit disposable opt-in required", result.stderr)
 
 
 if __name__ == "__main__":
