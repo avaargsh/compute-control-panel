@@ -18,7 +18,7 @@ class ReviewTests(unittest.TestCase):
         self.pr = {"number": 275, "state": "open", "base": {"repo": {"full_name": self.repo}},
                    "head": {"sha": self.head, "repo": {"full_name": self.source}}}
         self.main_seen = self.main
-        self.baseline = [{"path": "migrations/0001_init.sql", "type": "blob", "sha": "1" * 40}]
+        self.baseline = [{"path": "migrations/0001_init.sql", "type": "blob", "mode": "100644", "sha": "1" * 40}]
         self.candidate = copy.deepcopy(self.baseline)
 
     def get(self, route):
@@ -44,7 +44,7 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(result["assessment"], "manual_advisory_only")
 
     def test_legal_append_passes(self):
-        self.candidate.append({"path": "migrations/0002_extra.sql", "type": "blob", "sha": "2" * 40})
+        self.candidate.append({"path": "migrations/0002_extra.sql", "type": "blob", "mode": "100644", "sha": "2" * 40})
         self.assertEqual(self.run_review()["migration_versions_head"], 2)
 
     def test_applied_content_rewrite_rejected(self):
@@ -56,8 +56,46 @@ class ReviewTests(unittest.TestCase):
         self.assertIn("is missing", self.run_review()["problems"][0])
 
     def test_duplicate_rejected(self):
-        self.candidate.append({"path": "migrations/0001_duplicate.sql", "type": "blob", "sha": "2" * 40})
+        self.candidate.append({"path": "migrations/0001_duplicate.sql", "type": "blob", "mode": "100644", "sha": "2" * 40})
         self.assertEqual(self.run_review()["status"], "FAIL")
+
+    def test_mode_only_symlink_change_cannot_pass(self):
+        self.candidate[0]["mode"] = "120000"
+        self.assertEqual(self.run_review()["status"], "FAIL")
+
+    def test_new_numbered_symlink_rejected(self):
+        self.candidate.append({"path": "migrations/0002_link.sql", "type": "blob",
+                               "mode": "120000", "sha": "2" * 40})
+        self.assertEqual(self.run_review()["status"], "FAIL")
+
+    def test_missing_mode_or_invalid_sha_rejected(self):
+        for field, value in (("mode", None), ("sha", "not-a-git-object")):
+            with self.subTest(field=field):
+                self.candidate = copy.deepcopy(self.baseline)
+                self.candidate[0][field] = value
+                self.assertEqual(self.run_review()["status"], "FAIL")
+
+    def test_new_migration_with_invalid_git_object_rejected(self):
+        self.candidate.append({"path": "migrations/0002_new.sql", "type": "blob",
+                               "mode": "100644", "sha": "not-a-git-object"})
+        self.assertEqual(self.run_review()["status"], "FAIL")
+
+    def test_migration_gap_and_malformed_name_rejected(self):
+        for path in ("migrations/0003_gap.sql", "migrations/extra.sql"):
+            with self.subTest(path=path):
+                self.candidate = copy.deepcopy(self.baseline)
+                self.candidate.append({"path": path, "type": "blob", "mode": "100644",
+                                       "sha": "2" * 40})
+                self.assertEqual(self.run_review()["status"], "FAIL")
+
+    def test_candidate_and_fixture_sql_outside_top_level_ignored(self):
+        self.candidate.extend([
+            {"path": "migrations/candidates/extra.sql", "type": "blob",
+             "mode": "100644", "sha": "2" * 40},
+            {"path": "migrations/tests/0003_gap.sql", "type": "blob",
+             "mode": "100644", "sha": "3" * 40},
+        ])
+        self.assertEqual(self.run_review()["status"], "PASS")
 
     def test_branch_move_rejected_before_fetching_trees(self):
         self.main_seen = "0" * 40

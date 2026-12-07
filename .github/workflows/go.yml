@@ -895,10 +895,11 @@ jobs:
           DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
         run: |
           set -euo pipefail
-          go test -count=1 -v -run '^(TestGetPreDeleteDRASnapshotForReceiptDistinguishesUnusableStoreFromUncorrelatedEvent|TestGetPreDeleteDRASnapshotForReceiptIsTenantProviderAndIdentityScoped|TestPreDeleteReceiptSnapshotLookupRejectsAmbiguousIdentity|TestMemoryPreDeleteReceiptSnapshotLookupRejectsMalformedInput)$' ./internal/provider | tee dra-receipt-snapshot-lookup-pg.log
-          for test in TestGetPreDeleteDRASnapshotForReceiptDistinguishesUnusableStoreFromUncorrelatedEvent TestGetPreDeleteDRASnapshotForReceiptIsTenantProviderAndIdentityScoped TestPreDeleteReceiptSnapshotLookupRejectsAmbiguousIdentity TestMemoryPreDeleteReceiptSnapshotLookupRejectsMalformedInput; do
+          go test -count=1 -v -run '^(TestGetPreDeleteDRASnapshotForReceiptDistinguishesUnusableStoreFromUncorrelatedEvent|TestGetPreDeleteDRASnapshotForReceiptIsTenantProviderAndIdentityScoped|TestPreDeleteReceiptSnapshotLookupRejectsAmbiguousIdentity|TestMemoryPreDeleteReceiptSnapshotLookupRejectsMalformedInput|TestDRAHistoricalCandidateLookupContextPropagation|TestGetPreDeleteDRASnapshotForReceiptCancellationWhileBlockedPostgres)$' ./internal/provider | tee dra-receipt-snapshot-lookup-pg.log
+          for test in TestGetPreDeleteDRASnapshotForReceiptDistinguishesUnusableStoreFromUncorrelatedEvent TestGetPreDeleteDRASnapshotForReceiptIsTenantProviderAndIdentityScoped TestPreDeleteReceiptSnapshotLookupRejectsAmbiguousIdentity TestMemoryPreDeleteReceiptSnapshotLookupRejectsMalformedInput TestDRAHistoricalCandidateLookupContextPropagation TestGetPreDeleteDRASnapshotForReceiptCancellationWhileBlockedPostgres; do
             grep -F -- "--- PASS: $test " dra-receipt-snapshot-lookup-pg.log
           done
+          grep -F -- 'dra_receipt_lookup_cancel=PASS postgres=real lock_wait=observed caller_cancel=propagated history=preserved' dra-receipt-snapshot-lookup-pg.log
           for test in TestGetPreDeleteDRASnapshotForReceiptIsTenantProviderAndIdentityScoped TestPreDeleteReceiptSnapshotLookupRejectsAmbiguousIdentity; do
             grep -F -- "--- PASS: $test/postgres " dra-receipt-snapshot-lookup-pg.log
           done

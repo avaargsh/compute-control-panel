@@ -50,6 +50,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function isOptionalString(value: unknown): boolean {
+  return value === undefined || typeof value === "string";
+}
+
+function isReportedQuantity(value: unknown): value is ReportedQuantity {
+  return isRecord(value) &&
+    typeof value.resource_name === "string" &&
+    typeof value.capacity === "string" &&
+    typeof value.allocatable === "string";
+}
+
 const statuses = new Set<ObservationStatus>([
   "AVAILABLE",
   "DEGRADED",
@@ -78,6 +89,11 @@ export function validateSnapshot(value: unknown): ObservationSnapshot {
         typeof resource.cluster_id !== "string" || !resource.cluster_id ||
         (resource.kind !== "Node" && resource.kind !== "NodeGPUResource") ||
         typeof resource.name !== "string" || !resource.name ||
+        !isOptionalString(resource.namespace) ||
+        !isOptionalString(resource.uid) ||
+        !isOptionalString(resource.node_uid) ||
+        !isOptionalString(resource.resource_version) ||
+        (raw.reported_quantity !== undefined && !isReportedQuantity(raw.reported_quantity)) ||
         typeof raw.status !== "string" || !statuses.has(raw.status as ObservationStatus) ||
         typeof raw.source !== "string" ||
         typeof raw.observed_at !== "string" ||
@@ -87,7 +103,7 @@ export function validateSnapshot(value: unknown): ObservationSnapshot {
     const identity = JSON.stringify([
       raw.project_id,
       resource.cluster_id,
-      typeof resource.namespace === "string" ? resource.namespace : "",
+      resource.namespace ?? "",
       resource.kind,
       resource.name,
     ]);
@@ -130,7 +146,7 @@ export function formatQuantity(value: string | undefined): string {
 }
 
 export function deriveQuantityState(quantity: ReportedQuantity | undefined): QuantityState {
-  if (!quantity ||
+  if (!isReportedQuantity(quantity) ||
       !/^[A-Za-z0-9.-]+\/[A-Za-z0-9._-]+$/.test(quantity.resource_name) ||
       !/^[0-9]+$/.test(quantity.capacity) ||
       !/^[0-9]+$/.test(quantity.allocatable)) {

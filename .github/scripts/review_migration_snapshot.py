@@ -5,7 +5,7 @@ import re
 import subprocess
 import sys
 
-from check_migration_compat import _github_tree, _migration_index, find_conflicts
+from check_migration_compat import MIGRATION_PATH, _github_tree, _migration_index, find_conflicts
 
 SHA = re.compile(r"[0-9a-f]{40}")
 REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*")
@@ -17,6 +17,34 @@ def gh_get(path):
         ["gh", "api", "--method", "GET", path], text=True,
         check=True, capture_output=True, timeout=30,
     ).stdout)
+
+
+def migration_tree_problems(label, entries):
+    """Mirror the top-level migration loader without trusting checkout or symlinks."""
+    problems = []
+    versions = set()
+    for entry in entries:
+        path = entry.get("path")
+        if not isinstance(path, str) or not path.startswith("migrations/"):
+            continue
+        name = path.removeprefix("migrations/")
+        if "/" in name or not name.endswith(".sql"):
+            continue
+        match = MIGRATION_PATH.fullmatch(path)
+        if not match:
+            problems.append(f"{label}: invalid migration file name {path}")
+            continue
+        if entry.get("type") != "blob" or entry.get("mode") not in ("100644", "100755"):
+            problems.append(f"{label}: migration is not a regular Git file: {path}")
+            continue
+        sha = entry.get("sha")
+        if not isinstance(sha, str) or not SHA.fullmatch(sha):
+            problems.append(f"{label}: invalid migration blob SHA for {path}")
+            continue
+        versions.add(int(match.group(1)))
+    if sorted(versions) != list(range(1, len(versions) + 1)):
+        problems.append(f"{label}: migration versions must be contiguous from 0001")
+    return problems
 
 
 def review(repo, pr_number, expected_head, trusted_main, *, get=gh_get, tree=_github_tree):
@@ -48,7 +76,9 @@ def review(repo, pr_number, expected_head, trusted_main, *, get=gh_get, tree=_gi
     head_files = tree(source, expected_head)
     if not _migration_index(main_files):
         raise ValueError("trusted main has no recognized migrations")
-    problems = find_conflicts(main_files, head_files)
+    problems = migration_tree_problems("main", main_files)
+    problems.extend(migration_tree_problems("PR head", head_files))
+    problems.extend(find_conflicts(main_files, head_files))
     # The inherited compatibility check treats version intersections only;
     # a manual review must also flag deletion of an applied main version.
     removed = sorted(_migration_index(main_files).keys() - _migration_index(head_files).keys())
