@@ -65,6 +65,28 @@ func canonicalFacilityDemands(p facilityReserveRequest) ([]facilityDemand, error
 	return demands, nil
 }
 
+// facilityReservationDemandSetDigest binds all requested physical domain
+// identities, revisions and watts, independently of request ordering. It does
+// not confer authority to reserve capacity.
+func facilityReservationDemandSetDigest(p facilityReserveRequest) (string, error) {
+	demands, err := canonicalFacilityDemands(p)
+	if err != nil {
+		return "", err
+	}
+	payload, err := json.Marshal(struct {
+		Version string
+		Demands []facilityDemand
+	}{
+		Version: "ccp-facility-demand-set-v1",
+		Demands: demands,
+	})
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(payload)
+	return "sha256:" + hex.EncodeToString(sum[:]), nil
+}
+
 // Qualification is an independent, administrator-supplied candidate receipt.
 // Labels are not proof of actual facility readiness. The unmounted ledger
 // accepts only a qualified site receipt labeled REAL, never caller opt-ins
