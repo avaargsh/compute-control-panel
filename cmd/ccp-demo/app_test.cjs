@@ -132,6 +132,42 @@ test("an incomplete GPU report never becomes a misleading partial total", async 
   assert.equal(result.gpus.includes("bad"), false);
 });
 
+test("contradictory GPU counters cannot contribute a numeric aggregate", async () => {
+  const conflict = quantity("2", "3");
+  const valid = quantity("8", "4");
+  for (const records of [[valid, conflict], [conflict, valid]]) {
+    const ui = await preview(records);
+    assert.equal(metric(ui.dashboard, "GPU 资源上报容量"), "数据冲突");
+    assert.equal(metric(ui.gpus, "Node 上报 Capacity"), "数据冲突");
+    assert.equal(metric(ui.gpus, "Node 上报 Allocatable"), "数据冲突");
+    for (const reportRows of [ui.dashboardRows, ui.gpuRows]) {
+      assert.ok(reportRows.some(row => row.join("|") === "example.com/gpu|2|数据冲突|数据冲突|查看明细"));
+    }
+    assert.ok(ui.gpuRows.some(row => row.includes("2") && row.includes("3") &&
+      row.includes("不可比较（Allocatable 大于 Capacity）")), "raw conflicting values stay visible for diagnosis");
+  }
+  const heterogeneous = await preview([conflict, quantity("4", "3", "example.com/slice")]);
+  assert.equal(metric(heterogeneous.dashboard, "GPU 资源上报容量"), "按资源名查看");
+  assert.ok(heterogeneous.dashboardRows.some(row => row.join("|") === "example.com/slice|1|4|3|查看明细"));
+});
+
+test("a malformed observation response clears previous data instead of showing a false success", async () => {
+  const good = quantity("4", "3");
+  const ui = await preview([good]);
+  for (const malformed of [
+    { source: "synthetic/demo" },
+    { ...good, resource: { kind: "NodeGPUResource", name: { invalid: true } } },
+    { ...good, resource: { kind: "Unsupported", name: "node" } },
+    { ...good, observed_at: { toString: "invalid" } },
+  ]) {
+    await ui.replaceItems([malformed]);
+    assert.equal(ui.get("connection").textContent, "Demo 数据无法读取");
+    assert.ok(!ui.view().includes("Node 上报 Capacity"));
+    await ui.replaceItems([good]);
+    assert.equal(metric(ui.view(), "Node 上报 Capacity"), "4");
+  }
+});
+
 test("reported GPU quantities are summed without rounding", async () => {
   const result = await preview([quantity("9007199254740993"), quantity("2", "0")]);
   assert.equal(metric(result.dashboard, "GPU 资源上报容量"), "9007199254740995");
@@ -1478,8 +1514,8 @@ test("a failed read clears previous data, and only a fresh success restores it",
 test("explicit observation mode and live session fences never fall back", async () => {
   const { readSnapshot } = await preview([]);
   const session = { authenticated: true, project_id: "project-a", csrf_token: "session-a" };
-  const live = { data_mode: "live", items: [{ source: "kubernetes/core/v1/node.status", project_id: "project-a" }] };
-  const demo = { data_mode: "demo", items: [{ source: "synthetic/demo" }] };
+  const demo = { data_mode: "demo", generated_at: "2026-11-25T00:00:00Z", items: [nodeRecord("fixture")] };
+  const live = { ...demo, data_mode: "live", items: [{ ...demo.items[0], source: "kubernetes/core/v1/node.status" }] };
   const cases = [
     ["demo only", "demo", [demo], true, 1],
     ["live scoped", "live", [session, live, session], true, 3],
@@ -1494,7 +1530,10 @@ test("explicit observation mode and live session fences never fall back", async 
     ["same project session replaced", "live", [session, live, { ...session, csrf_token: "session-b" }], false, 3],
     ["missing session fence", "live", [{ authenticated: true, project_id: "project-a" }], false, 1],
     ["invalid mode", "unknown", [], false, 0],
-    ["null item", "demo", [{ data_mode: "demo", items: [null] }], false, 1],
+    ["null item", "demo", [{ ...demo, items: [null] }], false, 1],
+    ["missing response timestamp", "demo", [{ ...demo, generated_at: undefined }], false, 1],
+    ["invalid response timestamp", "demo", [{ ...demo, generated_at: "not-a-time" }], false, 1],
+    ["missing resource", "live", [session, { ...live, items: [{ ...live.items[0], resource: null }] }], false, 2],
   ];
   for (const [name, mode, replies, ok, count] of cases) {
     const paths = [];
@@ -1544,7 +1583,7 @@ test("Live source diagnosis is fenced to the same session as its read", async ()
 test("GPU reference reads are explicit, session-fenced and accept only bounded public summaries", async () => {
   const { readSnapshot } = await preview([]);
   const session = { authenticated: true, project_id: "project-a", csrf_token: "session-a" };
-  const snapshot = { data_mode: "live", items: [] };
+  const snapshot = { data_mode: "live", generated_at: "2026-11-25T00:00:00Z", items: [] };
   const summary = (a, b) => ({ state: "MATCHED_REFERENCES", counts: {
     same_resource_plugin_references: a, namespace_claim_references: b,
   } });
@@ -1735,6 +1774,26 @@ async function liveLifecycle(load, snapshot = (n, record) => record(n === 2 ? "i
     hide: () => { doc.visibilityState = "hidden"; doc.visibilitychange(); },
     show: () => { doc.visibilityState = "visible"; doc.visibilitychange(); } };
 }
+
+test("Live malformed inventory clears old evidence and a fresh valid read recovers", async () => {
+  const ui = await liveLifecycle(ctx => vm.runInNewContext(app, ctx, { filename: "app.js" }), (n, record) => {
+    const payload = record("current-node");
+    if (n === 2) payload.items[1].resource.name = { invalid: true };
+    return payload;
+  });
+  ui.selectGPUs();
+  assert.equal(metric(ui.view(), "Node 上报 Capacity"), "4");
+  const pending = ui.get("refresh").click();
+  ui.resolveRead();
+  await pending;
+  assert.equal(ui.get("connection").textContent, "Live 数据读取或验证失败，请刷新重试。");
+  assert.ok(!ui.view().includes("Node 上报 Capacity"));
+  assert.equal(ui.get("source").textContent, "未验证");
+  await ui.get("refresh").click();
+  assert.equal(metric(ui.view(), "Node 上报 Capacity"), "4");
+  assert.equal(ui.get("connection").textContent, "Live 数据已验证");
+  assert.equal(ui.reads(), 3);
+});
 
 test("GPU-node task and selected detail expire at the same observation boundary", async () => {
   const ui = await transitions({includeGPU: true});

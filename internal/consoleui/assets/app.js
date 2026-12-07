@@ -259,6 +259,14 @@ function reportedQuantity(item, key) {
   return typeof value === "string" && /^[0-9]+$/.test(value) ? value : null;
 }
 
+// A contradiction is meaningful only when both raw counters are valid.
+function reportedCounters(item) {
+  const capacity = reportedQuantity(item, "capacity");
+  const allocatable = reportedQuantity(item, "allocatable");
+  const difference = capacity === null || allocatable === null ? null : BigInt(capacity) - BigInt(allocatable);
+  return { capacity, allocatable, difference };
+}
+
 function reportedQuantityEvidence(label, item, key) {
   const raw = reportedQuantity(item, key);
   const field = evidenceField(label, raw ?? "未上报或无效");
@@ -287,10 +295,8 @@ function compareReported(item, now) {
   }
   const freshness = observationFreshness(item, now);
   if (freshness !== "CURRENT") return { kind: "UNVERIFIED", reason: freshness === "STALE" ? "观察已过期" : "观察时间未验证" };
-  const capacity = reportedQuantity(item, "capacity");
-  const allocatable = reportedQuantity(item, "allocatable");
-  if (capacity === null || allocatable === null) return { kind: "UNVERIFIED", reason: "上报数量缺失或无效" };
-  const difference = BigInt(capacity) - BigInt(allocatable);
+  const { difference } = reportedCounters(item);
+  if (difference === null) return { kind: "UNVERIFIED", reason: "上报数量缺失或无效" };
   if (difference < 0n) return { kind: "UNVERIFIED", reason: "Allocatable 大于 Capacity" };
   return difference === 0n ? { kind: "EQUAL" } : { kind: "LOWER", difference };
 }
@@ -362,9 +368,13 @@ function sumReported(items, key, now) {
   const freshness = items.map(item => observationFreshness(item, now));
   if (freshness.includes("STALE")) return "观察过期";
   if (freshness.some(value => value !== "CURRENT")) return "时间未验证";
+  const counters = items.map(reportedCounters);
+  // A contradictory current report invalidates both totals for this
+  // resource name; never hide the conflict by summing independent fields.
+  if (counters.some(({ difference }) => difference !== null && difference < 0n)) return "数据冲突";
   let sum = 0n;
-  for (const item of items) {
-    const value = reportedQuantity(item, key);
+  for (const counter of counters) {
+    const value = counter[key];
     if (value === null) return "数据不完整";
     sum += BigInt(value);
   }
@@ -414,7 +424,7 @@ function reportedGroupRows(groups, now) {
 
 function renderReportedGroups(root, groups, now) {
   if (groups.size > 0) {
-    root.append(panel("按资源名汇总", "不同资源单位不相加 · 查看对应明细 · 过期或无效记录不计为当前总量",
+    root.append(panel("按资源名汇总", "不同资源单位不相加 · 查看对应明细 · 过期、无效或冲突记录不计为当前总量",
       ["扩展资源名", "上报记录数", "Capacity", "Allocatable", "操作"], reportedGroupRows(groups, now), undefined, true));
   }
 }
@@ -1473,10 +1483,15 @@ async function readObservationSnapshot(mode, fetcher = fetch, onSession = null, 
     throw error;
   }
   if (payload?.data_mode !== mode || !Array.isArray(payload.items) ||
-      !payload.items.every((item) => item && (mode === "demo"
-        ? item.source === "synthetic/demo"
-        : item.source === "kubernetes/core/v1/node.status" && item.project_id === before.project))) {
-    throw new Error("unsafe source, mode or scope");
+      typeof payload.generated_at !== "string" || !Number.isFinite(Date.parse(payload.generated_at)) ||
+      !payload.items.every(item => item && typeof item === "object" && !Array.isArray(item) &&
+        item.resource && typeof item.resource === "object" && !Array.isArray(item.resource) &&
+        (item.resource.kind === "Node" || item.resource.kind === "NodeGPUResource") &&
+        typeof item.resource.name === "string" && item.resource.name.trim() !== "" &&
+        typeof item.observed_at === "string" && typeof item.expires_at === "string" &&
+        (mode === "demo" ? item.source === "synthetic/demo"
+          : item.source === "kubernetes/core/v1/node.status" && item.project_id === before.project))) {
+    throw new Error("unsafe observation shape, source, mode or scope");
   }
   if (mode === "live") {
     // An explicit reference read shares the before/after session fence with
