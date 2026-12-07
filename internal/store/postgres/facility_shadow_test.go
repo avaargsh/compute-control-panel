@@ -816,6 +816,27 @@ func checkSignedFacilityMappingGate(t *testing.T, ctx context.Context, db *sql.D
 		t.Fatal(err)
 	}
 	check(p, m, true)
+	// Verify current durable versions and operation digests under the global
+	// lock order, rather than trusting the immutable signed read-side binding.
+	for _, change := range []func(*observation.ThermalAllocationBinding){
+		func(b *observation.ThermalAllocationBinding) { b.WorkloadVersion++ },
+		func(b *observation.ThermalAllocationBinding) { b.AllocationVersion++ },
+		func(b *observation.ThermalAllocationBinding) { b.CreateOperationID += "-foreign" },
+		func(b *observation.ThermalAllocationBinding) { b.WorkloadRequestDigest = "sha256:" + strings.Repeat("a", 64) },
+		func(b *observation.ThermalAllocationBinding) { b.CreateRequestDigest = "sha256:" + strings.Repeat("b", 64) },
+	} {
+		stale := b
+		change(&stale)
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = lockSignedFacilityCurrentBindingCandidate(ctx, tx, p, stale)
+		_ = tx.Rollback()
+		if !errors.Is(err, errFacilityFence) {
+			t.Fatalf("stale current binding accepted: %+v %v", stale, err)
+		}
+	}
 	for i := range p.Demands {
 		partial := p
 		partial.Demands = append([]facilityDemand{}, p.Demands[:i]...)
@@ -844,4 +865,5 @@ func checkSignedFacilityMappingGate(t *testing.T, ctx context.Context, db *sql.D
 		t.Fatalf("identity gate wrote capacity: %d/%d %v", globalRows, shadowRows, err)
 	}
 	t.Log("facility_signed_mapping_gate=PASS postgres=real signed_roster=exact omission=denied foreign_scope=denied substitution=denied no_write=true production=false")
+	t.Log("facility_signed_current_binding=PASS postgres=real workload_version=exact allocation_version=exact accepted_create=exact request_digests=exact production=false")
 }
