@@ -228,3 +228,29 @@ stable quota, identity and PodSet assignment fields (not assuming resourceVersio
 stability across successive observations). This checks conversion/read parity
 on v0.19.6 only, not a v0.21.0 controller or storage migration. The preflight
 target remains HOLD pending full adapter and release/recovery acceptance.
+
+### Fresh v0.21.0 target controller acceptance (not an upgrade)
+
+The existing required Kind workflow also starts a separately named disposable
+Kubernetes 1.36.4 cluster using Kind v0.33.0. The
+[upstream Kind release](https://github.com/kubernetes-sigs/kind/releases/tag/v0.33.0)
+node image and
+[upstream Kueue v0.21.0 release](https://github.com/kubernetes-sigs/kueue/releases/tag/v0.21.0)
+manifest are digest-pinned. The old Kubernetes 1.34 / Kueue v0.19.6 regression
+still runs unchanged first. The new smoke requires:
+
+- Fresh CRD storage metadata CLEAR, current v1beta1 reader HOLD, target upgrade
+  HOLD, and API discovery confirming v1beta1 is absent.
+- A UID-pinned CPU Job observed through the actual v1beta2 API from a
+  namespace-restricted ServiceAccount, before and after Pod placement.
+- The v1beta1 observer fails at the removed endpoint, without falling back.
+- An independent administrator observation after test Job deletion confirms
+  Workload and Pod absence and zero admitted/reserving ClusterQueue counters.
+- Recreation of the same Job name rejects an observer using the old Job UID.
+
+The candidate still exposes no v1beta2 release authority or production writer.
+The deletion/recreation is a disposable test fixture operation, not a CCP
+Allocation RELEASED decision. The test is a **fresh install**, not migration of
+persisted v1beta1 objects, conversion-webhook recovery, or a rollback rehearsal.
+It does not claim DRA/GPU allocation, capacity sharing, or physical readiness.
+The target-wide preflight remains HOLD even if this smoke passes.
