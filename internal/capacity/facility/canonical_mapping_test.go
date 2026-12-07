@@ -77,3 +77,71 @@ func TestCanonicalMappingRejectsInvalidEntries(t *testing.T) {
 		t.Fatalf("nil mapping accepted: %+v %v", got, err)
 	}
 }
+
+func TestCanonicalMappingApprovedDigest(t *testing.T) {
+	pin := MappingPin{FacilityID: "site-a", TopologyRevision: "rev-1", TopologyDigest: "sha256:" + strings.Repeat("a", 64)}
+	feed := ConstraintScope{Kind: Power, Scope: ScopePowerDomain, ID: "feed"}
+	cdu := ConstraintScope{Kind: Cooling, Scope: ScopeCDU, ID: "cdu", SourceID: "source-a"}
+	rows := []MappingEntry{
+		{Scope: feed, Domain: Domain{ID: "site-a-feed", Kind: Power}},
+		{Scope: cdu, Domain: Domain{ID: "site-a-cdu", Kind: Cooling}},
+	}
+	build := func(p MappingPin, entries []MappingEntry) *CanonicalMapping {
+		t.Helper()
+		m, err := NewCanonicalMapping(p, entries)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	m := build(pin, rows)
+	digest := m.Digest()
+	if len(digest) != 71 || !strings.HasPrefix(digest, "sha256:") {
+		t.Fatalf("invalid digest %q", digest)
+	}
+	reordered := build(pin, []MappingEntry{rows[1], rows[0]})
+	if reordered.Digest() != digest {
+		t.Fatal("mapping digest depends on input order")
+	}
+	want, err := m.Resolve(pin, []ConstraintScope{feed, cdu})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := reordered.ResolveApproved(pin, digest, []ConstraintScope{cdu, feed})
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("approved mapping=%+v err=%v", got, err)
+	}
+	// Changing the destination alone must invalidate the approved mapping,
+	// even when the facility, revision and signed topology digest match.
+	rows[0].Domain.ID = "different-feed"
+	changed := build(pin, rows)
+	if m.Digest() != digest || changed.Digest() == digest {
+		t.Fatal("mapping content substitution not detected")
+	}
+	if got, err := changed.ResolveApproved(pin, digest, []ConstraintScope{feed, cdu}); got != nil || !errors.Is(err, ErrInvalidCanonicalMapping) {
+		t.Fatalf("substituted mapping accepted: %+v %v", got, err)
+	}
+	rows[0].Domain.ID = "site-a-feed"
+	rows[1].Scope.SourceID = "source-b"
+	changed = build(pin, rows)
+	if changed.Digest() == digest {
+		t.Fatal("CDU source substitution not detected")
+	}
+	otherPin := pin
+	otherPin.FacilityID = "site-b"
+	if build(otherPin, rows).Digest() == changed.Digest() {
+		t.Fatal("facility identity omitted from digest")
+	}
+	for _, approval := range []string{"", "sha256:" + strings.Repeat("0", 64)} {
+		if got, err := m.ResolveApproved(pin, approval, []ConstraintScope{feed, cdu}); got != nil || !errors.Is(err, ErrInvalidCanonicalMapping) {
+			t.Fatalf("missing or wrong approval accepted: %+v %v", got, err)
+		}
+	}
+	var zero CanonicalMapping
+	if zero.Digest() != "" {
+		t.Fatal("zero mapping has an approval digest")
+	}
+	if got, err := zero.ResolveApproved(pin, "", []ConstraintScope{feed, cdu}); got != nil || !errors.Is(err, ErrInvalidCanonicalMapping) {
+		t.Fatalf("zero mapping accepted: %+v %v", got, err)
+	}
+}

@@ -1,6 +1,9 @@
 package facility
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -43,6 +46,7 @@ var ErrInvalidCanonicalMapping = errors.New("facility canonical mapping unproven
 type CanonicalMapping struct {
 	pin     MappingPin
 	domains map[ConstraintScope]Domain
+	digest  string
 }
 
 func mappingID(s string) bool {
@@ -111,7 +115,53 @@ func NewCanonicalMapping(pin MappingPin, entries []MappingEntry) (*CanonicalMapp
 	if !power || !cooling {
 		return nil, ErrInvalidCanonicalMapping
 	}
+	// Canonical content is independent of caller order and immutable after
+	// construction. The explicit version separates this digest from other
+	// topology and budget receipt formats.
+	ordered := slices.Clone(entries)
+	slices.SortFunc(ordered, func(a, b MappingEntry) int {
+		for _, pair := range [][2]string{
+			{string(a.Scope.Kind), string(b.Scope.Kind)},
+			{string(a.Scope.Scope), string(b.Scope.Scope)},
+			{a.Scope.ID, b.Scope.ID},
+			{a.Scope.SourceID, b.Scope.SourceID},
+		} {
+			if n := strings.Compare(pair[0], pair[1]); n != 0 {
+				return n
+			}
+		}
+		return 0
+	})
+	payload, err := json.Marshal(struct {
+		Version string
+		Pin     MappingPin
+		Entries []MappingEntry
+	}{Version: "ccp-facility-mapping-v1", Pin: pin, Entries: ordered})
+	if err != nil {
+		return nil, ErrInvalidCanonicalMapping
+	}
+	sum := sha256.Sum256(payload)
+	m.digest = "sha256:" + hex.EncodeToString(sum[:])
 	return m, nil
+}
+
+// Digest identifies the exact mapping content; it is NOT an authorization.
+func (m *CanonicalMapping) Digest() string {
+	if m == nil {
+		return ""
+	}
+	return m.digest
+}
+
+// ResolveApproved requires a digest obtained from an independent reviewed
+// mapping authority. Passing a digest computed from the same untrusted
+// mapping would not establish trust. Persistence and revocation checks
+// belong to the authoritative transaction, not this pure helper.
+func (m *CanonicalMapping) ResolveApproved(pin MappingPin, approvedDigest string, scopes []ConstraintScope) ([]Domain, error) {
+	if approvedDigest == "" || m.Digest() != approvedDigest {
+		return nil, ErrInvalidCanonicalMapping
+	}
+	return m.Resolve(pin, scopes)
 }
 
 // Resolve translates a caller-verified constraint roster, never infers it.
