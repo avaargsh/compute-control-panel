@@ -18,6 +18,7 @@ class ReviewTests(unittest.TestCase):
         self.pr = {"number": 275, "state": "open", "base": {"repo": {"full_name": self.repo}, "ref": "main", "sha": self.main},
                    "head": {"sha": self.head, "repo": {"full_name": self.source}}}
         self.main_seen = self.main
+        self.target_heads = {"integration/staging": "c" * 40}
         self.baseline = [{"path": "migrations/0001_init.sql", "type": "blob", "mode": "100644", "sha": "1" * 40}]
         self.candidate = copy.deepcopy(self.baseline)
 
@@ -26,6 +27,11 @@ class ReviewTests(unittest.TestCase):
             return copy.deepcopy(self.pr)
         if route == f"repos/{self.repo}/branches/main":
             return {"commit": {"sha": self.main_seen}}
+        prefix = f"repos/{self.repo}/git/ref/heads/"
+        if route.startswith(prefix):
+            target = route.removeprefix(prefix)
+            return {"ref": "refs/heads/" + target,
+                    "object": {"type": "commit", "sha": self.target_heads[target]}}
         self.fail(f"unexpected route: {route}")
 
     def files(self, repo, sha):
@@ -77,6 +83,7 @@ class ReviewTests(unittest.TestCase):
             value = files(repo, sha)
             if sha == self.head:
                 self.pr["base"]["ref"] = "integration/staging"
+                self.target_heads["integration/staging"] = self.main
             return value
         self.files = retarget
         with self.assertRaisesRegex(ValueError, "PR target changed"):
@@ -89,9 +96,35 @@ class ReviewTests(unittest.TestCase):
             value = files(repo, sha)
             if sha == self.head:
                 self.pr["base"]["sha"] = "d" * 40
+                self.target_heads["integration/staging"] = "d" * 40
             return value
         self.files = advance
         with self.assertRaisesRegex(ValueError, "PR target changed"):
+            self.run_review()
+
+    def test_stale_stacked_target_ref_rejected_before_tree_reads(self):
+        self.pr["base"].update(ref="integration/staging", sha="c" * 40)
+        self.target_heads["integration/staging"] = "d" * 40
+        self.files = lambda *a: self.fail("must reject stale target before reading trees")
+        with self.assertRaisesRegex(ValueError, "live PR target"):
+            self.run_review()
+
+    def test_live_stacked_target_can_move_without_pr_metadata_change(self):
+        self.pr["base"].update(ref="integration/staging", sha="c" * 40)
+        files = self.files
+        def advance(repo, sha):
+            value = files(repo, sha)
+            if sha == self.head:
+                self.target_heads["integration/staging"] = "d" * 40
+            return value
+        self.files = advance
+        with self.assertRaisesRegex(ValueError, "live PR target"):
+            self.run_review()
+
+    def test_target_ref_path_cannot_traverse(self):
+        self.pr["base"].update(ref="integration/../main", sha=self.main)
+        self.files = lambda *a: self.fail("must reject invalid target before reading trees")
+        with self.assertRaisesRegex(ValueError, "invalid PR target"):
             self.run_review()
 
     def test_legal_append_passes(self):

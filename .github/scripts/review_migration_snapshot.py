@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 import sys
+from urllib.parse import quote
 
 from check_migration_compat import MIGRATION_PATH, _github_tree, _migration_index, find_conflicts
 
@@ -65,6 +66,7 @@ def review(repo, pr_number, expected_head, trusted_main, *, get=gh_get, tree=_gi
         target_ref, target_sha = base.get("ref"), base.get("sha")
         if (not isinstance(target_ref, str) or not target_ref
                 or target_ref != target_ref.strip()
+                or any(part in ("", ".", "..") for part in target_ref.split("/"))
                 or not isinstance(target_sha, str) or not SHA.fullmatch(target_sha)):
             raise ValueError("invalid PR target ref or SHA")
         if target_ref == "main" and target_sha != trusted_main:
@@ -77,6 +79,18 @@ def review(repo, pr_number, expected_head, trusted_main, *, get=gh_get, tree=_gi
             raise ValueError("PR source repository is invalid or unavailable")
         if get(main_path)["commit"]["sha"] != trusted_main:
             raise ValueError("main moved; dispatch again against current main")
+        if target_ref != "main":
+            # PR metadata can lag the actual target branch (including stacked
+            # candidates). Bind the live ref independently, on both reads.
+            # Encode branch-name characters without treating them as query
+            # strings or allowing relative path traversal.
+            target_path = f"repos/{repo}/git/ref/heads/{quote(target_ref, safe='/')}"
+            live = get(target_path)
+            obj = live.get("object")
+            if (live.get("ref") != f"refs/heads/{target_ref}"
+                    or not isinstance(obj, dict) or obj.get("type") != "commit"
+                    or obj.get("sha") != target_sha):
+                raise ValueError("live PR target does not match reported base; refresh the PR")
         return source, target_ref, target_sha
 
     source, target_ref, target_sha = require_snapshot()
