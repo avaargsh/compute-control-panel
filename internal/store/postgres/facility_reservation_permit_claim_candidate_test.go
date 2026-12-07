@@ -55,6 +55,42 @@ func checkFacilityReservationPermitClaimCandidate(t *testing.T, ctx context.Cont
 		deny(admin, "55000", claim, wrong...)
 	}
 
+	// A permit attests to the accepted request, not merely the existence of
+	// an allocation in PENDING. Simulate authority drift after issuance while
+	// preserving the earlier phase and generation.
+	for _, change := range []struct {
+		name, query string
+		param       any
+	}{
+		{"workload version", "UPDATE public.compute_workloads SET version=version+1 WHERE workload_id=$1", args[3]},
+		{"allocation version", "UPDATE public.compute_allocations SET version=version+1 WHERE allocation_id=$1", args[2]},
+		{"workload request", "UPDATE public.compute_workloads SET request_digest='sha256:' || repeat('f',64) WHERE workload_id=$1", args[3]},
+		{"CREATE request", "UPDATE public.compute_operations SET provider_request_digest='sha256:' || repeat('f',64) WHERE compute_operation_id=$1", args[7]},
+		{"project scope", "UPDATE public.compute_workloads SET project_id=project_id || '-substituted' WHERE workload_id=$1", args[3]},
+		{"pool scope", "UPDATE public.compute_allocations SET pool_id=pool_id || '-substituted' WHERE allocation_id=$1", args[2]},
+	} {
+		if !t.Run("stale permit "+change.name, func(t *testing.T) {
+			tx, err := admin.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			result, err := tx.ExecContext(ctx, change.query, change.param)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if count, err := result.RowsAffected(); err != nil || count != 1 {
+				t.Fatalf("changed authority rows=%d err=%v", count, err)
+			}
+			if _, err := tx.ExecContext(ctx, claim, args...); !state(err, "55000") {
+				t.Fatalf("stale permit accepted after %s: %v", change.name, err)
+			}
+		}) {
+			t.FailNow()
+		}
+	}
+	t.Log("facility_reservation_permit_authority_pin=PASS postgres=real workload_version=exact allocation_version=exact workload_request=exact create_request=exact project_scope=exact pool_scope=exact rollback=true production=false")
+
 	// Expiry is measured on PostgreSQL's clock, not on the caller's clock.
 	expiring := slices.Clone(issued)
 	expiring[0] = testDigest([]byte("expired-claim-" + issued[2].(string)))

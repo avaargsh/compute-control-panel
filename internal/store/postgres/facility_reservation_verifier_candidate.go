@@ -141,7 +141,8 @@ func issueFacilityReservationPermitCandidate(ctx context.Context, db *sql.DB, p 
 	if err != nil {
 		return deny(err)
 	}
-	plan, err := facilityReservationReceiptPlanCandidate(demands, locked, proof.topology, proof.storedApproval(verified))
+	binding := verified.Allocation()
+	plan, err := facilityReservationReceiptPlanCandidate(p, binding, demands, locked, proof.topology, proof.storedApproval(verified))
 	if err != nil {
 		return deny(err)
 	}
@@ -152,10 +153,13 @@ func issueFacilityReservationPermitCandidate(ctx context.Context, db *sql.DB, p 
 	permit := facilityIssuedPermitCandidate{id: telemetryDigest(nonce[:]), validUntil: expires}
 	if result, err := tx.ExecContext(ctx, `INSERT INTO public.compute_facility_reservation_permits
 		(permit_id,facility_id,allocation_id,workload_id,tenant_id,provider_id,desired_generation,
-		 create_operation_id,signed_request_digest,mapping_digest,demand_set_digest,valid_until,receipt_plan)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb)`,
+		 create_operation_id,signed_request_digest,mapping_digest,demand_set_digest,valid_until,
+		 project_id,pool_id,workload_version,allocation_version,workload_request_digest,create_request_digest,receipt_plan)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19::jsonb)`,
 		permit.id, proof.pin.FacilityID, p.AllocationID, p.WorkloadID, p.TenantID, p.ProviderID, p.Generation,
-		verified.Allocation().CreateOperationID, requestDigest, mapping.Digest(), demandDigest, permit.validUntil, plan); err != nil {
+		binding.CreateOperationID, requestDigest, mapping.Digest(), demandDigest, permit.validUntil,
+		binding.Scope.ProjectID, binding.Scope.PoolID, binding.WorkloadVersion, binding.AllocationVersion,
+		binding.WorkloadRequestDigest, binding.CreateRequestDigest, plan); err != nil {
 		return deny(err)
 	} else if n, err := result.RowsAffected(); err != nil || n != 1 {
 		if err != nil {

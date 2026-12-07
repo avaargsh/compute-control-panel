@@ -616,7 +616,7 @@ func (r *Repository) reserveOrCommitFacilityWithPermitCandidate(ctx context.Cont
 			p.Generation, create.ID, requestDigest, signed.mapping.Digest(), demandDigest); err != nil {
 			return false, err
 		}
-		plan, err := facilityReservationReceiptPlanCandidate(demands, locked, topology, signedProof.storedApproval(signed.evidence))
+		plan, err := facilityReservationReceiptPlanCandidate(p, signed.evidence.Allocation(), demands, locked, topology, signedProof.storedApproval(signed.evidence))
 		if err != nil {
 			return false, err
 		}

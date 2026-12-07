@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/avaargsh/compute-control-panel/internal/capacity/facility"
+	"github.com/avaargsh/compute-control-panel/internal/observation"
 )
 
 // An independently issued plan contains every immutable receipt field that
@@ -33,22 +34,32 @@ type facilityPermitDomainPlanCandidate struct {
 }
 
 type facilityPermitReceiptPlanCandidate struct {
-	Version  string                              `json:"version"`
-	Approval facilityStoredApproval              `json:"approval"`
-	Domains  []facilityPermitDomainPlanCandidate `json:"domains"`
+	Version      string                               `json:"version"`
+	Binding      observation.ThermalAllocationBinding `json:"binding"`
+	OwnerService string                               `json:"owner_service"`
+	ResourceType string                               `json:"resource_type"`
+	ResourceID   string                               `json:"resource_id"`
+	Placement    json.RawMessage                      `json:"placement"`
+	Approval     facilityStoredApproval               `json:"approval"`
+	Domains      []facilityPermitDomainPlanCandidate  `json:"domains"`
 }
 
 // Both the verifier and the private Go consumer construct this plan from
 // independently loaded, locked evidence, not input JSON supplied by a writer.
 // The plan is an attestation, not permission to bypass current capacity checks.
-func facilityReservationReceiptPlanCandidate(demands []facilityDemand, locked []facilityLockedDomain, topology facilityTopologyReceipt, approval facilityStoredApproval) (string, error) {
-	if len(demands) == 0 || len(demands) > 64 || len(demands) != len(locked) {
+func facilityReservationReceiptPlanCandidate(p facilityReserveRequest, binding observation.ThermalAllocationBinding, demands []facilityDemand, locked []facilityLockedDomain, topology facilityTopologyReceipt, approval facilityStoredApproval) (string, error) {
+	if len(demands) == 0 || len(demands) > 64 || len(demands) != len(locked) || !binding.Valid() || !json.Valid([]byte(topology.manifestJSON)) {
 		return "", errFacilityFence
 	}
 	plan := facilityPermitReceiptPlanCandidate{
-		Version:  "ccp-facility-reservation-plan-v1",
-		Approval: approval,
-		Domains:  make([]facilityPermitDomainPlanCandidate, len(demands)),
+		Version:      "ccp-facility-reservation-plan-v1",
+		Binding:      binding,
+		OwnerService: p.Service,
+		ResourceType: p.ResourceType,
+		ResourceID:   p.ResourceID,
+		Placement:    json.RawMessage(topology.manifestJSON),
+		Approval:     approval,
+		Domains:      make([]facilityPermitDomainPlanCandidate, len(demands)),
 	}
 	for i, d := range demands {
 		l := locked[i]

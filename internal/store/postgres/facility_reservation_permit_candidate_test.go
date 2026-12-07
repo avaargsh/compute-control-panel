@@ -9,14 +9,19 @@ import (
 	"testing"
 
 	"github.com/avaargsh/compute-control-panel/internal/capacity/facility"
+	"github.com/avaargsh/compute-control-panel/internal/observation"
 	"github.com/avaargsh/compute-control-panel/internal/pgtest"
 )
 
 // Rehearse staged lockdown and permit storage using a real Go-issued
 // attestation. Raw INSERT remains a trusted-credential negative control;
 // no runtime permit consumer or production verifier deployment exists.
-func checkFacilityReservationPermitCandidate(t *testing.T, ctx context.Context, admin, writer *sql.DB, facilityID string, winner, loser facilityReserveRequest, loserCreate, requestDigest string, mapping *facility.CanonicalMapping, evidence facilityPermitEvidenceCandidate) *sql.DB {
+func checkFacilityReservationPermitCandidate(t *testing.T, ctx context.Context, admin, writer *sql.DB, facilityID string, winner, loser facilityReserveRequest, binding observation.ThermalAllocationBinding, requestDigest string, mapping *facility.CanonicalMapping, evidence facilityPermitEvidenceCandidate) *sql.DB {
 	t.Helper()
+	if !binding.Valid() {
+		t.Fatal("expected valid signed allocation pin")
+	}
+	loserCreate := binding.CreateOperationID
 	demandDigest, err := facilityReservationDemandSetDigest(loser)
 	if err != nil || !validSHA256Digest(demandDigest) {
 		t.Fatalf("demand digest=%s err=%v", demandDigest, err)
@@ -62,11 +67,15 @@ func checkFacilityReservationPermitCandidate(t *testing.T, ctx context.Context, 
 
 	const insert = `INSERT INTO public.compute_facility_reservation_permits
 		(permit_id,facility_id,allocation_id,workload_id,tenant_id,provider_id,desired_generation,
-		 create_operation_id,signed_request_digest,mapping_digest,demand_set_digest,valid_until)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,clock_timestamp()+$12::bigint * interval '1 second')`
+		 create_operation_id,signed_request_digest,mapping_digest,demand_set_digest,valid_until,
+		 project_id,pool_id,workload_version,allocation_version,workload_request_digest,create_request_digest)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,clock_timestamp()+$12::bigint * interval '1 second',
+		 $13,$14,$15,$16,$17,$18)`
 	args := []any{testDigest([]byte("permit-fixture-" + loser.AllocationID)), facilityID,
 		loser.AllocationID, loser.WorkloadID, loser.TenantID, loser.ProviderID, loser.Generation,
-		loserCreate, requestDigest, mapping.Digest(), demandDigest, int64(60)}
+		loserCreate, requestDigest, mapping.Digest(), demandDigest, int64(60),
+		binding.Scope.ProjectID, binding.Scope.PoolID, binding.WorkloadVersion, binding.AllocationVersion,
+		binding.WorkloadRequestDigest, binding.CreateRequestDigest}
 	deny(writer, "42501", insert, args...)
 	deny(writer, "42501", "SET ROLE ccp_facility_verifier_candidate")
 	deny(verifier, "42501", "SET ROLE ccp_facility_writer_candidate")
@@ -88,12 +97,16 @@ func checkFacilityReservationPermitCandidate(t *testing.T, ctx context.Context, 
 		t.Fatal(err)
 	}
 	var exact int
+	exactArgs := append(slices.Clone(args[:11]), issuer)
+	exactArgs = append(exactArgs, args[12:]...)
 	if err := admin.QueryRowContext(ctx, `SELECT count(*) FROM public.compute_facility_reservation_permits
 		WHERE permit_id=$1 AND facility_id=$2 AND allocation_id=$3 AND workload_id=$4 AND tenant_id=$5
 		AND provider_id=$6 AND desired_generation=$7 AND create_operation_id=$8 AND signed_request_digest=$9
 		AND mapping_digest=$10 AND demand_set_digest=$11 AND issued_by=$12
-		AND valid_until>issued_at AND valid_until<=issued_at+interval '5 minutes'`,
-		append(args[:11:11], issuer)...).Scan(&exact); err != nil || exact != 1 {
+		AND valid_until>issued_at AND valid_until<=issued_at+interval '5 minutes'
+		AND project_id=$13 AND pool_id=$14 AND workload_version=$15 AND allocation_version=$16
+		AND workload_request_digest=$17 AND create_request_digest=$18`,
+		exactArgs...).Scan(&exact); err != nil || exact != 1 {
 		t.Fatalf("exact attestation rows=%d err=%v", exact, err)
 	}
 	for _, db := range []*sql.DB{writer, verifier} {

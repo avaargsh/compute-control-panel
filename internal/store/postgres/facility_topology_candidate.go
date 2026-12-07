@@ -38,6 +38,7 @@ type facilityTopologyManifest struct {
 type facilityTopologyReceipt struct {
 	revision               int64
 	digest, manifestDigest string
+	manifestJSON           string
 	validUntil             time.Time
 }
 
@@ -140,5 +141,6 @@ func lockFacilityTopologyWithCoverage(ctx context.Context, tx *sql.Tx, p facilit
 	}
 	hash := sha256.Sum256(canonical)
 	proof.manifestDigest = "sha256:" + hex.EncodeToString(hash[:])
+	proof.manifestJSON = string(canonical)
 	return proof, nil
 }

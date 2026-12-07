@@ -211,7 +211,7 @@ func checkSignedFacilityReservation(t *testing.T, ctx context.Context, db *sql.D
 			t.Fatal(err)
 		}
 		verifier = checkFacilityReservationPermitCandidate(t, ctx, db, r.db, facilityID, requests[winner], requests[loser],
-			vs[loser].Allocation().CreateOperationID, requestDigest, m, permitEvidence[loser])
+			vs[loser].Allocation(), requestDigest, m, permitEvidence[loser])
 	}
 	// Equal watts/domain identities do not prove the same signed request.
 	changedRows := slices.Clone(rows)

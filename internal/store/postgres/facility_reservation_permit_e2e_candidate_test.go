@@ -59,6 +59,10 @@ func checkFacilityReservationPermitE2ECandidate(t *testing.T, ctx context.Contex
 			t.Fatalf("issue tenant %d: %+v %v", i, permits[i], err)
 		}
 	}
+	if os.Getenv("CCP_FACILITY_PERMIT_RUNTIME_TEST") == "1" {
+		checkFacilityReservationConsumerCandidate(t, ctx, admin, writer.db, verifier, facilityID, requests, verified, mapping, permits, readDDL("facility_reservation_consumer"))
+		return
+	}
 	denyState := func(created bool, err error, code string) {
 		t.Helper()
 		var state interface{ SQLState() string }
@@ -113,9 +117,11 @@ func checkFacilityReservationPermitE2ECandidate(t *testing.T, ctx context.Contex
 	}
 	if _, err := admin.ExecContext(ctx, `INSERT INTO public.compute_facility_reservation_permits
 		(permit_id,facility_id,allocation_id,workload_id,tenant_id,provider_id,desired_generation,
-		 create_operation_id,signed_request_digest,mapping_digest,demand_set_digest,valid_until)
+		 create_operation_id,signed_request_digest,mapping_digest,demand_set_digest,valid_until,
+		 project_id,pool_id,workload_version,allocation_version,workload_request_digest,create_request_digest)
 		SELECT $1,facility_id,allocation_id,workload_id,tenant_id,provider_id,desired_generation,
-		 create_operation_id,signed_request_digest,mapping_digest,demand_set_digest,valid_until
+		 create_operation_id,signed_request_digest,mapping_digest,demand_set_digest,valid_until,
+		 project_id,pool_id,workload_version,allocation_version,workload_request_digest,create_request_digest
 		FROM public.compute_facility_reservation_permits WHERE permit_id=$2`,
 		testDigest([]byte("planless-permit")), permits[0].id); err == nil {
 		t.Fatal("planless permit accepted")

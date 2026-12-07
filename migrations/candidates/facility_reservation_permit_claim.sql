@@ -43,6 +43,8 @@ BEGIN
     WHERE w.workload_id=permit.workload_id AND w.tenant_id=permit.tenant_id
         AND w.desired_generation=permit.desired_generation AND w.desired_state='ACTIVE'
         AND w.observed_phase='ACCEPTED' AND w.latest_allocation_id=permit.allocation_id
+        AND w.project_id=permit.project_id AND w.version=permit.workload_version
+        AND w.request_digest=permit.workload_request_digest
     FOR UPDATE;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'facility permit workload not current' USING ERRCODE='55000';
@@ -51,6 +53,7 @@ BEGIN
     WHERE a.allocation_id=permit.allocation_id AND a.workload_id=permit.workload_id
         AND a.tenant_id=permit.tenant_id AND a.provider_id=permit.provider_id
         AND a.desired_generation=permit.desired_generation AND a.phase='PENDING'
+        AND a.pool_id=permit.pool_id AND a.version=permit.allocation_version
     FOR UPDATE;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'facility permit allocation not current' USING ERRCODE='55000';
@@ -60,6 +63,7 @@ BEGIN
         AND o.workload_id=permit.workload_id AND o.tenant_id=permit.tenant_id
         AND o.provider_id=permit.provider_id AND o.desired_generation=permit.desired_generation
         AND o.operation_kind='CREATE' AND o.status='PENDING' AND o.version=1 AND o.fence_token=0
+        AND o.provider_request_digest=permit.create_request_digest
         AND o.compute_operation_id=(SELECT e.payload->>'operation_id' FROM public.compute_outbox_events e
             WHERE e.producer='compute-control-panel' AND e.tenant_id=permit.tenant_id
                 AND e.aggregate_type='compute_workload' AND e.aggregate_id=permit.workload_id

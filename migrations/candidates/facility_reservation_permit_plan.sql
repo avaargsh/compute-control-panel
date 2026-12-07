@@ -18,6 +18,8 @@ ALTER TABLE public.compute_facility_reservation_permits
     ADD CHECK ((jsonb_typeof(receipt_plan)='object'
         AND receipt_plan->>'version'='ccp-facility-reservation-plan-v1'
         AND jsonb_typeof(receipt_plan->'approval')='object'
+        AND jsonb_typeof(receipt_plan->'binding')='object'
+        AND jsonb_typeof(receipt_plan->'placement')='object'
         AND CASE WHEN jsonb_typeof(receipt_plan->'domains')='array'
             THEN jsonb_array_length(receipt_plan->'domains') BETWEEN 1 AND 64 ELSE FALSE END
         AND octet_length(receipt_plan::text)<=262144) IS TRUE);
