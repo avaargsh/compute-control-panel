@@ -7,6 +7,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import tarfile
 import tempfile
+import subprocess
+import sys
 import unittest
 from unittest import mock
 
@@ -154,6 +156,23 @@ class CandidateTest(unittest.TestCase):
         self.assertEqual(list(self.out.iterdir()), [])
         self.assertEqual(verify.verify_candidate(self.archive, REVISION,
                          expected_archive_sha256=digest), (REVISION, "amd64", 1))
+
+    def test_cli_independently_trusted_archive_digest(self):
+        self.prepare()
+        expected = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        command = [sys.executable, str(Path(__file__).with_name("verify-candidate.py")),
+                   str(self.archive), "--expect-source", REVISION,
+                   "--extract-to", str(self.out), "--expect-archive-sha256"]
+        for invalid in ("0" * 64, "not-a-digest"):
+            with self.subTest(digest=invalid):
+                result = subprocess.run(command + [invalid], text=True, capture_output=True)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("archive_trusted_digest_mismatch", result.stderr)
+                self.assertEqual(list(self.out.iterdir()), [])
+        result = subprocess.run(command + [expected], text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("candidate_verify=PASS", result.stdout)
+        self.assertEqual((self.out / ROOT / MIGRATION).read_bytes(), b"SELECT 1;\n")
 
     def test_extra_payload(self):
         self.prepare(extra=[(ROOT + "/secret.txt", b"fake", tarfile.REGTYPE, "")])
