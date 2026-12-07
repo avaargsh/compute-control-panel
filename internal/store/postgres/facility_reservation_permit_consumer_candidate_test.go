@@ -14,7 +14,7 @@ import (
 	"github.com/avaargsh/compute-control-panel/internal/pgtest"
 )
 
-func checkFacilityReservationPermitConsumerRoleCandidate(t *testing.T, ctx context.Context, admin *sql.DB, claim string, args []any, demands []facilityDemand, add func(*sql.Tx, facilityDemand, any) error) {
+func checkFacilityReservationPermitConsumerRoleCandidate(t *testing.T, ctx context.Context, admin *sql.DB, claim string, args []any, demands []facilityDemand, add func(*sql.Tx, facilityDemand, any, bool) error) {
 	t.Helper()
 
 	consumerDDL, err := os.ReadFile("../../../migrations/candidates/facility_reservation_permit_consumer.sql")
@@ -59,7 +59,7 @@ func checkFacilityReservationPermitConsumerRoleCandidate(t *testing.T, ctx conte
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	if err := add(tx, demands[0], args[8]); !state(err, "55000", "same-transaction permit claim") {
+	if err := add(tx, demands[0], args[8], false); !state(err, "55000", "same-transaction permit claim") {
 		t.Fatalf("consumer raw insert without claim was not denied by the row fence: %v", err)
 	}
 	if err := tx.Rollback(); err != nil {
@@ -102,6 +102,7 @@ func checkFacilityReservationPermitConsumerRoleCandidate(t *testing.T, ctx conte
 	for _, query := range []string{
 		"SET ROLE ccp_facility_permit_executor_candidate",
 		"SET ROLE ccp_facility_verifier_candidate",
+		"SELECT public.compute_facility_lock_permit_signers(NULL::public.compute_facility_reservation_permits)",
 		"SET ROLE postgres",
 		"SELECT permit_id FROM public.compute_facility_reservation_permits",
 		"SELECT permit_id FROM public.compute_facility_reservation_permit_claims",
@@ -124,10 +125,12 @@ func checkFacilityReservationPermitConsumerRoleCandidate(t *testing.T, ctx conte
 	for _, tc := range []struct {
 		name    string
 		rows    []facilityDemand
+		signer  bool
 		message string
 	}{
 		{name: "restricted orphan", message: "exact complete reservation set"},
 		{name: "restricted over capacity", rows: demands, message: "exceeds current domain capacity"},
+		{name: "restricted changed signer", rows: demands, signer: true, message: "exact complete reservation set"},
 	} {
 		if !t.Run(tc.name, func(t *testing.T) {
 			tx, err := consumer.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
@@ -138,8 +141,8 @@ func checkFacilityReservationPermitConsumerRoleCandidate(t *testing.T, ctx conte
 			if _, err := tx.ExecContext(ctx, claim, args...); err != nil {
 				t.Fatalf("restricted consumer could not claim a verifier-issued permit: %v", err)
 			}
-			for _, d := range tc.rows {
-				if err := add(tx, d, args[8]); err != nil {
+			for i, d := range tc.rows {
+				if err := add(tx, d, args[8], tc.signer && i == 0); err != nil {
 					t.Fatalf("restricted consumer insert: %v", err)
 				}
 			}
@@ -158,5 +161,5 @@ func checkFacilityReservationPermitConsumerRoleCandidate(t *testing.T, ctx conte
 		}
 	}
 
-	t.Log("facility_reservation_permit_consumer_role=PASS postgres=real login=restricted raw_insert=denied claim=only permit_read=denied claim_read=denied writer_authority=locked executor=nologin definer=restricted orphan=denied over_capacity=denied rollback=verified production=false")
+	t.Log("facility_reservation_permit_consumer_role=PASS postgres=real login=restricted raw_insert=denied claim=only permit_read=denied claim_read=denied writer_authority=locked executor=nologin definer=restricted orphan=denied over_capacity=denied signer_tampering=denied rollback=verified production=false")
 }

@@ -15,7 +15,7 @@ import (
 // adversarial case then runs in its own rollback-only transaction. The later
 // claim rehearsal must also roll back claim-only transactions: a durable claim
 // is valid only when its complete reservation set is committed in the same tx.
-func checkFacilityReservationPermitCommitFence(t *testing.T, ctx context.Context, admin *sql.DB, claim string, args []any, winner, loser facilityReserveRequest) {
+func checkFacilityReservationPermitCommitFence(t *testing.T, ctx context.Context, admin *sql.DB, claim string, args []any, signers string, winner, loser facilityReserveRequest) {
 	t.Helper()
 	ddl, err := os.ReadFile("../../../migrations/candidates/facility_reservation_permit_commit.sql")
 	if err != nil {
@@ -40,14 +40,16 @@ func checkFacilityReservationPermitCommitFence(t *testing.T, ctx context.Context
 		SELECT $1,$2,$3,$4,$5,$6,d.domain_id,d.kind,d.revision,$9,d.evidence_digest,d.valid_until,
 		 'REAL',d.qualification_revision,d.qualification_evidence_digest,d.qualification_valid_until,d.qualified_watts,
 		 donor.topology_revision,donor.topology_evidence_digest,donor.topology_valid_until,donor.topology_manifest_digest,
-		 donor.telemetry_mode,donor.telemetry_source_id,donor.telemetry_key_digest,$10,donor.signed_approval_receipt,clock_timestamp()
+		 donor.telemetry_mode,donor.telemetry_source_id,donor.telemetry_key_digest,$10,
+			 jsonb_set(donor.signed_approval_receipt,'{signers}',CASE WHEN $13::boolean THEN
+			 jsonb_set($12::jsonb,'{0,signature_sha256}',to_jsonb('sha256:' || repeat('f',64))) ELSE $12::jsonb END),clock_timestamp()
 		FROM public.compute_facility_capacity_domains d CROSS JOIN LATERAL (
 		 SELECT r.* FROM public.compute_facility_capacity_reservations r WHERE r.allocation_id=$11 AND r.kind=d.kind
 		 ORDER BY r.domain_id LIMIT 1
 		) donor WHERE d.domain_id=$7 AND d.kind=$8`
-	add := func(tx *sql.Tx, d facilityDemand, digest any) error {
+	add := func(tx *sql.Tx, d facilityDemand, digest any, tamperSigner bool) error {
 		_, err := tx.ExecContext(ctx, insert, loser.AllocationID, loser.WorkloadID, loser.TenantID, loser.ProviderID,
-			loser.Generation, args[7], d.Domain.ID, d.Domain.Kind, d.Watts, digest, winner.AllocationID)
+			loser.Generation, args[7], d.Domain.ID, d.Domain.Kind, d.Watts, digest, winner.AllocationID, signers, tamperSigner)
 		return err
 	}
 	checkFacilityReservationPermitConsumerRoleCandidate(t, ctx, admin, claim, args, demands, add)
@@ -70,6 +72,7 @@ func checkFacilityReservationPermitCommitFence(t *testing.T, ctx context.Context
 		rows       int
 		tamper     bool
 		digest     bool
+		signer     bool
 		fits       bool
 		message    string
 		driftQuery string
@@ -81,6 +84,7 @@ func checkFacilityReservationPermitCommitFence(t *testing.T, ctx context.Context
 		{name: "partial", claim: true, rows: 1, message: "exact complete reservation set"},
 		{name: "changed watts", claim: true, rows: len(demands), tamper: true, message: "exact complete reservation set"},
 		{name: "changed digest", claim: true, rows: len(demands), digest: true, message: "exact complete reservation set"},
+		{name: "changed signer", claim: true, rows: len(demands), signer: true, message: "exact complete reservation set"},
 		{name: "over capacity", claim: true, rows: len(demands), message: "exceeds current domain capacity"},
 		{name: "post claim workload version", claim: true, rows: len(demands), fits: true,
 			driftQuery: "UPDATE public.compute_workloads SET version=version+1 WHERE workload_id=$1",
@@ -109,6 +113,9 @@ func checkFacilityReservationPermitCommitFence(t *testing.T, ctx context.Context
 		{name: "post claim approval", claim: true, rows: len(demands), fits: true,
 			driftQuery: "UPDATE public.compute_facility_mapping_approvals SET revoked_at=clock_timestamp() WHERE facility_id=$1",
 			driftArg:   args[1]},
+		{name: "post claim signer revocation", claim: true, rows: len(demands), fits: true,
+			driftQuery: "UPDATE public.compute_facility_signer_keys SET revoked_at=clock_timestamp() WHERE facility_id=$1 AND role='power-budget'",
+			driftArg:   args[1]},
 		{name: "post claim domain budget", claim: true, rows: len(demands), fits: true,
 			driftQuery: "UPDATE public.compute_facility_capacity_domains SET operational_watts=operational_watts-1 WHERE domain_id=$1",
 			driftArg:   demands[0].Domain.ID},
@@ -118,8 +125,8 @@ func checkFacilityReservationPermitCommitFence(t *testing.T, ctx context.Context
 		{name: "complete fixture", claim: true, rows: len(demands), fits: true},
 	}
 	// Exercise the exact same mutations before and after forcing the deferred
-	// fence early. Include the original seven identity drifts and three
-	// accounting/approval mutations that would invalidate an early check.
+	// fence early. Include the original seven identity drifts and four
+	// accounting/approval/signer mutations that would invalidate an early check.
 	for _, tc := range cases {
 		if tc.driftQuery != "" {
 			tc.name += " after immediate fence"
@@ -159,7 +166,7 @@ func checkFacilityReservationPermitCommitFence(t *testing.T, ctx context.Context
 				if tc.digest && i == 0 {
 					digest = testDigest([]byte("substituted-signed-request"))
 				}
-				err := add(tx, d, digest)
+				err := add(tx, d, digest, tc.signer && i == 0)
 				if !tc.claim {
 					if !state(err, "55000", tc.message) {
 						t.Fatalf("%s insert: %v", tc.name, err)
@@ -245,7 +252,7 @@ func checkFacilityReservationPermitCommitFence(t *testing.T, ctx context.Context
 
 	if !t.Failed() {
 		t.Log("facility_reservation_permit_txn_guard_privilege=PASS postgres=real private_claims=denied direct_execute=denied no_claim_update=allowed production=false")
-		t.Log("facility_reservation_permit_commit_authority=PASS postgres=real post_claim_drift=10 before_fence=denied after_early_fence=denied commit=denied rollback=verified production=false")
-		t.Log("facility_reservation_permit_commit_fence=PASS postgres=real orphan=denied raw=denied partial=denied watts_tampering=denied digest_tampering=denied oversubscribed=denied complete_fixture=validated mutation=denied rollback=verified runtime_admission=false production=false")
+		t.Log("facility_reservation_permit_commit_authority=PASS postgres=real post_claim_drift=11 before_fence=denied after_early_fence=denied commit=denied rollback=verified production=false")
+		t.Log("facility_reservation_permit_commit_fence=PASS postgres=real orphan=denied raw=denied partial=denied watts_tampering=denied digest_tampering=denied signer_tampering=denied oversubscribed=denied complete_fixture=validated mutation=denied rollback=verified runtime_admission=false production=false")
 	}
 }

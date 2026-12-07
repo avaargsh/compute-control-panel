@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"os"
 	"slices"
@@ -14,7 +15,7 @@ import (
 
 // Exercise the internal claim as the administrator of the disposable database.
 // The runtime roles must not be able to claim or burn permits themselves.
-func checkFacilityReservationPermitClaimCandidate(t *testing.T, ctx context.Context, admin, writer, verifier *sql.DB, issue string, issued []any, winner, loser facilityReserveRequest) {
+func checkFacilityReservationPermitClaimCandidate(t *testing.T, ctx context.Context, admin, writer, verifier *sql.DB, issue string, issued []any, signers string, winner, loser facilityReserveRequest) {
 	t.Helper()
 	ddl, err := os.ReadFile("../../../migrations/candidates/facility_reservation_permit_claim.sql")
 	if err != nil {
@@ -25,7 +26,7 @@ func checkFacilityReservationPermitClaimCandidate(t *testing.T, ctx context.Cont
 	}
 	const claim = `SELECT public.compute_facility_claim_reservation_permit($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`
 	args := slices.Clone(issued[:11])
-	checkFacilityReservationPermitCommitFence(t, ctx, admin, claim, args, winner, loser)
+	checkFacilityReservationPermitCommitFence(t, ctx, admin, claim, args, signers, winner, loser)
 	state := func(err error, code string) bool {
 		var pg interface{ SQLState() string }
 		return errors.As(err, &pg) && pg.SQLState() == code
@@ -42,6 +43,7 @@ func checkFacilityReservationPermitClaimCandidate(t *testing.T, ctx context.Cont
 	for _, db := range []*sql.DB{writer, verifier} {
 		deny(db, "42501", claim, args...)
 		deny(db, "42501", "SELECT public.compute_facility_lock_permit_authority(NULL::public.compute_facility_reservation_permits)")
+		deny(db, "42501", "SELECT public.compute_facility_lock_permit_signers(NULL::public.compute_facility_reservation_permits)")
 		deny(db, "42501", "INSERT INTO public.compute_facility_reservation_permit_claims (permit_id,allocation_id) VALUES ($1,$2)", args[0], args[2])
 		deny(db, "42501", "SELECT * FROM public.compute_facility_reservation_permit_claims")
 		deny(db, "42501", "UPDATE public.compute_facility_reservation_permit_claims SET claimed_at=clock_timestamp() WHERE false")
@@ -55,6 +57,67 @@ func checkFacilityReservationPermitClaimCandidate(t *testing.T, ctx context.Cont
 			wrong[i] = "substituted"
 		}
 		deny(admin, "55000", claim, wrong...)
+	}
+
+	// A verifier-issued permit must reference the independently registered
+	// key, not just contain a syntactically valid digest.
+	var wrongSigners []map[string]string
+	if err := json.Unmarshal([]byte(signers), &wrongSigners); err != nil {
+		t.Fatal(err)
+	}
+	wrongSigners[0]["public_key_sha256"] = testDigest([]byte("unregistered-permit-signer"))
+	wrongJSON, err := json.Marshal(wrongSigners)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongPermit := slices.Clone(issued)
+	wrongPermit[0] = testDigest([]byte("wrong-signer-" + issued[2].(string)))
+	wrongPermit[18] = string(wrongJSON)
+	if _, err := verifier.ExecContext(ctx, issue, wrongPermit...); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.ExecContext(ctx, claim, wrongPermit[:11]...); !state(err, "55000") || !strings.Contains(err.Error(), "facility permit signer not current") {
+		t.Fatalf("unregistered signer reached claim: %v", err)
+	}
+	const revokeSigner = `UPDATE public.compute_facility_signer_keys SET revoked_at=clock_timestamp()
+		WHERE facility_id=$1 AND role='power-budget'`
+	t.Run("permit signer revocation", func(t *testing.T) {
+		tx, err := admin.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err := tx.ExecContext(ctx, revokeSigner, args[1]); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.ExecContext(ctx, claim, args...); !state(err, "55000") || !strings.Contains(err.Error(), "facility permit signer not current") {
+			t.Fatalf("revoked signer reached claim: %v", err)
+		}
+	})
+	t.Run("permit signer revocation lock", func(t *testing.T) {
+		holder, err := admin.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer holder.Rollback()
+		if _, err := holder.ExecContext(ctx, claim, args...); err != nil {
+			t.Fatal(err)
+		}
+		revoker, err := admin.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer revoker.Rollback()
+		if _, err := revoker.ExecContext(ctx, "SET LOCAL lock_timeout='100ms'"); err != nil {
+			t.Fatal(err)
+		}
+		_, err = revoker.ExecContext(ctx, revokeSigner, args[1])
+		if !state(err, "55P03") {
+			t.Fatalf("signer revocation bypassed claim lock: %v", err)
+		}
+	})
+	if !t.Failed() {
+		t.Log("facility_reservation_permit_signer_pin=PASS postgres=real wrong_key=denied revoked=denied revocation_lock=observed production=false")
 	}
 
 	// A permit attests to the accepted request, not merely the existence of

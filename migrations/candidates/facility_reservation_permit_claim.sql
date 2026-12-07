@@ -87,6 +87,50 @@ $$;
 REVOKE ALL ON FUNCTION public.compute_facility_lock_permit_authority(
     public.compute_facility_reservation_permits) FROM PUBLIC;
 
+-- The verifier attests the exact signature fingerprints. PostgreSQL does
+-- not reverify the signatures, but it must independently pin all four
+-- registered keys and their live validity windows while holding SHARE locks.
+CREATE FUNCTION public.compute_facility_lock_permit_signers(
+    permit public.compute_facility_reservation_permits
+) RETURNS void
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
+DECLARE
+    roles CONSTANT TEXT[] := ARRAY['power-budget','power-demand','cooling-budget','cooling-demand'];
+    signer JSONB;
+    registered public.compute_facility_signer_keys%ROWTYPE;
+    earliest TIMESTAMPTZ := 'infinity';
+    latest TIMESTAMPTZ := '-infinity';
+    checked_at TIMESTAMPTZ;
+BEGIN
+    FOR i IN 1..4 LOOP
+        signer := permit.signer_attributions->(i-1);
+        IF jsonb_typeof(signer) IS DISTINCT FROM 'object'
+           OR signer->>'role' IS DISTINCT FROM roles[i]
+           OR COALESCE(signer->>'payload_sha256','') !~ '^sha256:[a-f0-9]{64}$'
+           OR COALESCE(signer->>'signature_sha256','') !~ '^sha256:[a-f0-9]{64}$' THEN
+            RAISE EXCEPTION 'facility permit signer attribution invalid' USING ERRCODE='55000';
+        END IF;
+
+        SELECT k.* INTO registered FROM public.compute_facility_signer_keys k
+        WHERE k.facility_id=permit.facility_id AND k.role=roles[i]
+            AND k.authority_id=signer->>'authority_id' AND k.key_id=signer->>'key_id'
+            AND k.public_key_sha256=signer->>'public_key_sha256'
+        FOR SHARE;
+        IF NOT FOUND OR registered.revoked_at IS NOT NULL THEN
+            RAISE EXCEPTION 'facility permit signer not current' USING ERRCODE='55000';
+        END IF;
+        earliest := LEAST(earliest,registered.valid_until);
+        latest := GREATEST(latest,registered.valid_from);
+    END LOOP;
+    checked_at := clock_timestamp();
+    IF checked_at<latest OR checked_at>=earliest THEN
+        RAISE EXCEPTION 'facility permit signer not current' USING ERRCODE='55000';
+    END IF;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.compute_facility_lock_permit_signers(
+    public.compute_facility_reservation_permits) FROM PUBLIC;
+
 CREATE FUNCTION public.compute_facility_claim_reservation_permit(
     p_permit_id TEXT, p_facility_id TEXT, p_allocation_id TEXT, p_workload_id TEXT,
     p_tenant_id TEXT, p_provider_id TEXT, p_generation BIGINT, p_create_operation_id TEXT,
@@ -114,6 +158,7 @@ BEGIN
     IF NOT FOUND OR approval.revoked_at IS NOT NULL THEN
         RAISE EXCEPTION 'facility permit approval not current' USING ERRCODE='55000';
     END IF;
+    PERFORM public.compute_facility_lock_permit_signers(permit);
     IF EXISTS (SELECT 1 FROM public.compute_facility_capacity_reservations r
                WHERE r.allocation_id=permit.allocation_id) THEN
         RAISE EXCEPTION 'facility permit allocation already reserved' USING ERRCODE='55000';

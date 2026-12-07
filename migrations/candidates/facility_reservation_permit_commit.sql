@@ -51,6 +51,8 @@ CREATE TRIGGER facility_permit_txn_guard BEFORE INSERT OR UPDATE OR DELETE OR TR
 CREATE TRIGGER facility_permit_txn_guard BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE
     ON public.compute_facility_mapping_approvals FOR EACH STATEMENT EXECUTE FUNCTION public.compute_facility_permit_txn_guard();
 CREATE TRIGGER facility_permit_txn_guard BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE
+    ON public.compute_facility_signer_keys FOR EACH STATEMENT EXECUTE FUNCTION public.compute_facility_permit_txn_guard();
+CREATE TRIGGER facility_permit_txn_guard BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE
     ON public.compute_facility_capacity_domains FOR EACH STATEMENT EXECUTE FUNCTION public.compute_facility_permit_txn_guard();
 CREATE TRIGGER facility_permit_txn_guard BEFORE UPDATE OR DELETE OR TRUNCATE
     ON public.compute_facility_capacity_reservations FOR EACH STATEMENT EXECUTE FUNCTION public.compute_facility_permit_txn_guard();
@@ -130,6 +132,7 @@ BEGIN
         OR ROW(r.workload_id,r.tenant_id,r.provider_id,r.desired_generation,r.create_operation_id,r.signed_request_digest)
             IS DISTINCT FROM ROW(p.workload_id,p.tenant_id,p.provider_id,p.desired_generation,p.create_operation_id,p.signed_request_digest)
         OR r.state<>'RESERVED' OR r.reserved_at<c.claimed_at OR r.reserved_at>=p.valid_until
+        OR r.signed_approval_receipt->'signers' IS DISTINCT FROM p.signer_attributions
         OR ROW(r.signed_approval_receipt->>'facility_id',r.signed_approval_receipt->>'mapping_digest',
                r.signed_approval_receipt->>'topology_revision',r.signed_approval_receipt->>'topology_digest',
                r.signed_approval_receipt->>'authority_id',r.signed_approval_receipt->>'evidence_digest')
@@ -181,6 +184,10 @@ BEGIN
             RAISE EXCEPTION 'facility permit domain evidence not current' USING ERRCODE='55000';
         END IF;
     END LOOP;
+    -- Recheck the four key windows after any domain-lock wait. The claim
+    -- already pinned the registry locks, and the transaction guard seals
+    -- same-transaction signer mutation even after an early constraint check.
+    PERFORM public.compute_facility_lock_permit_signers(p);
     checked_at := clock_timestamp();
     IF a.revoked_at IS NOT NULL OR a.mapping_digest<>p.mapping_digest
        OR checked_at< GREATEST(p.issued_at,a.approved_at)

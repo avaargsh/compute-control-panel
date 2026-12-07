@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"os"
 	"slices"
@@ -15,7 +16,7 @@ import (
 // This tests the staged lockdown and attestation storage only. The fixture
 // inserts an attestation directly as a verifier; there is no runtime permit
 // consumer or production verifier service yet.
-func checkFacilityReservationPermitCandidate(t *testing.T, ctx context.Context, admin, writer *sql.DB, facilityID string, winner, loser facilityReserveRequest, binding observation.ThermalAllocationBinding, requestDigest, mappingDigest string) {
+func checkFacilityReservationPermitCandidate(t *testing.T, ctx context.Context, admin, writer *sql.DB, facilityID string, winner, loser facilityReserveRequest, binding observation.ThermalAllocationBinding, requestDigest, mappingDigest string, signers [4]observation.FacilitySignerAttribution) {
 	t.Helper()
 	if !binding.Valid() {
 		t.Fatal("expected valid signed allocation pin")
@@ -64,17 +65,22 @@ func checkFacilityReservationPermitCandidate(t *testing.T, ctx context.Context, 
 		}
 	}
 
+	signerJSON, err := json.Marshal(signers)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	const insert = `INSERT INTO public.compute_facility_reservation_permits
 		(permit_id,facility_id,allocation_id,workload_id,tenant_id,provider_id,desired_generation,
 		 create_operation_id,signed_request_digest,mapping_digest,demand_set_digest,valid_until,
-		 project_id,pool_id,workload_version,allocation_version,workload_request_digest,create_request_digest)
+		 project_id,pool_id,workload_version,allocation_version,workload_request_digest,create_request_digest,signer_attributions)
 		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,clock_timestamp()+$12::bigint * interval '1 second',
-		 $13,$14,$15,$16,$17,$18)`
+		 $13,$14,$15,$16,$17,$18,$19::jsonb)`
 	args := []any{testDigest([]byte("permit-fixture-" + loser.AllocationID)), facilityID,
 		loser.AllocationID, loser.WorkloadID, loser.TenantID, loser.ProviderID, loser.Generation,
 		loserCreate, requestDigest, mappingDigest, demandDigest, int64(60),
 		binding.Scope.ProjectID, binding.Scope.PoolID, binding.WorkloadVersion, binding.AllocationVersion,
-		binding.WorkloadRequestDigest, binding.CreateRequestDigest}
+		binding.WorkloadRequestDigest, binding.CreateRequestDigest, string(signerJSON)}
 	deny(writer, "42501", insert, args...)
 	deny(writer, "42501", "SET ROLE ccp_facility_verifier_candidate")
 	deny(verifier, "42501", "SET ROLE ccp_facility_writer_candidate")
@@ -86,6 +92,9 @@ func checkFacilityReservationPermitCandidate(t *testing.T, ctx context.Context, 
 	invalid[11] = int64(-60)
 	deny(verifier, "23514", insert, invalid...)
 	invalid[11] = int64(360)
+	deny(verifier, "23514", insert, invalid...)
+	invalid = slices.Clone(args)
+	invalid[18] = `[]`
 	deny(verifier, "23514", insert, invalid...)
 	if result, err := verifier.ExecContext(ctx, insert, args...); err != nil {
 		t.Fatal(err)
@@ -107,7 +116,7 @@ func checkFacilityReservationPermitCandidate(t *testing.T, ctx context.Context, 
 		AND mapping_digest=$10 AND demand_set_digest=$11 AND issued_by=$12
 		AND valid_until>issued_at AND valid_until<=issued_at+interval '5 minutes'
 		AND project_id=$13 AND pool_id=$14 AND workload_version=$15 AND allocation_version=$16
-		AND workload_request_digest=$17 AND create_request_digest=$18`,
+		AND workload_request_digest=$17 AND create_request_digest=$18 AND signer_attributions=$19::jsonb`,
 		exactArgs...).Scan(&exact); err != nil || exact != 1 {
 		t.Fatalf("exact attestation rows=%d err=%v", exact, err)
 	}
@@ -129,6 +138,6 @@ func checkFacilityReservationPermitCandidate(t *testing.T, ctx context.Context, 
 
 	// Even after a verifier attestation exists, raw SQL cannot admit a hold.
 	checkFacilityWriterRawInsertNegativeControl(t, ctx, admin, writer, facilityID, winner, loser, loserCreate, true)
-	t.Log("facility_reservation_permit_storage=PASS postgres=real verifier=restricted writer_issue=denied ledger_insert=denied exact_binding=persisted demand_tampering=distinct expiry=bounded mutation=denied consumption=unimplemented production=false")
-	checkFacilityReservationPermitClaimCandidate(t, ctx, admin, writer, verifier, insert, args, winner, loser)
+	t.Log("facility_reservation_permit_storage=PASS postgres=real verifier=restricted writer_issue=denied ledger_insert=denied exact_binding=persisted signer_pin=persisted demand_tampering=distinct expiry=bounded mutation=denied consumption=unimplemented production=false")
+	checkFacilityReservationPermitClaimCandidate(t, ctx, admin, writer, verifier, insert, args, string(signerJSON), winner, loser)
 }

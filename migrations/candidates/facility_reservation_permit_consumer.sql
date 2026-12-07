@@ -28,6 +28,7 @@ CREATE TRIGGER facility_writer_lock_only BEFORE UPDATE ON public.compute_outbox_
     FOR EACH STATEMENT EXECUTE FUNCTION public.compute_facility_writer_lock_only();
 
 GRANT EXECUTE ON FUNCTION public.compute_facility_lock_permit_authority(
+    public.compute_facility_reservation_permits), public.compute_facility_lock_permit_signers(
     public.compute_facility_reservation_permits) TO ccp_facility_permit_executor_candidate;
 
 -- Move every privileged permit entry point off the migration administrator.
