@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/avaargsh/compute-control-panel/internal/pgtest"
@@ -91,6 +92,91 @@ func checkFacilityReservationPermitClaimCandidate(t *testing.T, ctx context.Cont
 		}
 	}
 	t.Log("facility_reservation_permit_authority_pin=PASS postgres=real workload_version=exact allocation_version=exact workload_request=exact create_request=exact project_scope=exact pool_scope=exact rollback=true production=false")
+
+	// The CREATE pin cannot authorize a generation with a second operation.
+	// Exercise valid database rows of every kind, not malformed INSERTs.
+	const insertSibling = `INSERT INTO public.compute_operations
+		(compute_operation_id,tenant_id,workload_id,allocation_id,provider_id,
+		 operation_kind,desired_generation,provider_request_digest,idempotency_key,status,
+		 target_resource_id,target_resource_uid)
+		SELECT compute_operation_id || '-permit-sibling-' || $2::text,tenant_id,workload_id,
+		       allocation_id,provider_id,$2,desired_generation,$3,idempotency_key || '-permit-sibling-' || $2::text,'PENDING',
+		       CASE WHEN $2::text='CREATE' THEN NULL ELSE 'fixture-target' END,
+		       CASE WHEN $2::text='CREATE' THEN NULL ELSE 'fixture-uid' END
+		FROM public.compute_operations WHERE compute_operation_id=$1`
+	for _, kind := range []string{"CREATE", "UPDATE", "DELETE"} {
+		t.Run("competing "+kind+" authority", func(t *testing.T) {
+			tx, err := admin.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			digest := testDigest([]byte("permit-competing-" + kind))
+			result, err := tx.ExecContext(ctx, insertSibling, args[7], kind, digest)
+			if err != nil {
+				t.Fatalf("insert valid competing operation: %v", err)
+			}
+			if n, err := result.RowsAffected(); err != nil || n != 1 {
+				t.Fatalf("competing operation rows=%d err=%v", n, err)
+			}
+			_, err = tx.ExecContext(ctx, claim, args...)
+			if !state(err, "55000") || !strings.Contains(err.Error(), "facility permit competing operation") {
+				t.Fatalf("competing %s accepted or rejected for unrelated reason: %v", kind, err)
+			}
+			if err := tx.Commit(); err == nil {
+				t.Fatal("transaction committed after competing operation rejection")
+			}
+		})
+	}
+	t.Run("competing operation foreign key lock", func(t *testing.T) {
+		holder, err := admin.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer holder.Rollback()
+		if _, err := holder.ExecContext(ctx, claim, args...); err != nil {
+			t.Fatal(err)
+		}
+		other, err := admin.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer other.Rollback()
+		if _, err := other.ExecContext(ctx, "SET LOCAL lock_timeout='100ms'"); err != nil {
+			t.Fatal(err)
+		}
+		_, err = other.ExecContext(ctx, insertSibling, args[7], "CREATE", testDigest([]byte("permit-concurrent-operation")))
+		if !state(err, "55P03") {
+			t.Fatalf("competing operation crossed authority lock: %v", err)
+		}
+		if err := other.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		if err := holder.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		retry, err := admin.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer retry.Rollback()
+		if _, err := retry.ExecContext(ctx, claim, args...); err != nil {
+			t.Fatalf("exact retry after competing operation rollback: %v", err)
+		}
+		if err := retry.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	var operationCount, claimCount int
+	if err := admin.QueryRowContext(ctx, `SELECT
+		(SELECT count(*) FROM public.compute_operations WHERE workload_id=$1 AND tenant_id=$2 AND desired_generation=$3),
+		(SELECT count(*) FROM public.compute_facility_reservation_permit_claims WHERE allocation_id=$4)`,
+		args[3], args[4], args[6], args[2]).Scan(&operationCount, &claimCount); err != nil || operationCount != 1 || claimCount != 0 {
+		t.Fatalf("competing operation probe leaked operations=%d claims=%d err=%v", operationCount, claimCount, err)
+	}
+	if !t.Failed() {
+		t.Log("facility_reservation_permit_operation_cardinality=PASS postgres=real create=denied update=denied delete=denied concurrent_insert=denied exact_retry=verified rollback=verified production=false")
+	}
 
 	// The accepted event, not just the operation it names, is authority.
 	// A concurrent outbox write must not change that binding under a claim.

@@ -55,6 +55,17 @@ BEGIN
     IF NOT FOUND THEN
         RAISE EXCEPTION 'facility permit CREATE not current' USING ERRCODE='55000';
     END IF;
+    -- Match the signed Go admission gate: the accepted CREATE must be
+    -- the only operation for this tenant/workload/generation, including
+    -- operations with a different kind, request digest or allocation.
+    -- The workload FOR UPDATE lock serializes new foreign-key references;
+    -- the deferred commit fence calls this same helper again.
+    IF EXISTS (SELECT 1 FROM public.compute_operations o
+               WHERE o.tenant_id=permit.tenant_id AND o.workload_id=permit.workload_id
+                 AND o.desired_generation=permit.desired_generation
+                 AND o.compute_operation_id<>permit.create_operation_id) THEN
+        RAISE EXCEPTION 'facility permit competing operation' USING ERRCODE='55000';
+    END IF;
 
     -- The accepted event is itself part of the authority pin. A plain
     -- MVCC read can see the old binding while another transaction rewrites
