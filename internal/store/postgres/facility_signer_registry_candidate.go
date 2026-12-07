@@ -16,8 +16,14 @@ import (
 // SHARE locks serialize new holds with administrative revocation until
 // commit. Always invoke again after downstream capacity waits and writes.
 func lockFacilitySignerRegistryCandidate(ctx context.Context, tx *sql.Tx, facilityID string, signers [4]observation.FacilitySignerAttribution) error {
+	_, err := lockFacilitySignerRegistryDeadlineCandidate(ctx, tx, facilityID, signers)
+	return err
+}
+
+// Return the earliest current registry expiry for short-lived permit issuance.
+func lockFacilitySignerRegistryDeadlineCandidate(ctx context.Context, tx *sql.Tx, facilityID string, signers [4]observation.FacilitySignerAttribution) (time.Time, error) {
 	if ctx == nil || tx == nil || !outboxLabel(facilityID) {
-		return errFacilityFence
+		return time.Time{}, errFacilityFence
 	}
 	roles := [4]string{"power-budget", "power-demand", "cooling-budget", "cooling-demand"}
 	type window struct {
@@ -27,7 +33,7 @@ func lockFacilitySignerRegistryCandidate(ctx context.Context, tx *sql.Tx, facili
 	for i, signer := range signers {
 		if signer.Role != roles[i] || !outboxLabel(signer.AuthorityID) || !outboxLabel(signer.KeyID) ||
 			!validSHA256Digest(signer.PublicKeySHA256) {
-			return errFacilityFence
+			return time.Time{}, errFacilityFence
 		}
 		var fingerprint, evidence string
 		var revoked sql.NullTime
@@ -37,23 +43,27 @@ func lockFacilitySignerRegistryCandidate(ctx context.Context, tx *sql.Tx, facili
 			facilityID, signer.Role, signer.AuthorityID, signer.KeyID).
 			Scan(&fingerprint, &evidence, &windows[i].from, &windows[i].until, &revoked)
 		if errors.Is(err, sql.ErrNoRows) {
-			return errFacilityFence
+			return time.Time{}, errFacilityFence
 		}
 		if err != nil {
-			return err
+			return time.Time{}, err
 		}
 		if revoked.Valid || fingerprint != signer.PublicKeySHA256 || !validSHA256Digest(evidence) {
-			return errFacilityFence
+			return time.Time{}, errFacilityFence
 		}
 	}
 	var now time.Time
 	if err := tx.QueryRowContext(ctx, "SELECT pg_catalog.clock_timestamp()").Scan(&now); err != nil {
-		return err
+		return time.Time{}, err
 	}
+	var deadline time.Time
 	for _, w := range windows {
 		if now.Before(w.from) || !now.Before(w.until) {
-			return errFacilityFence
+			return time.Time{}, errFacilityFence
+		}
+		if deadline.IsZero() || w.until.Before(deadline) {
+			deadline = w.until
 		}
 	}
-	return nil
+	return deadline, nil
 }

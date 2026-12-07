@@ -156,6 +156,7 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 		Snapshot: observation.ThermalBudgetSnapshot{TopologyRevision: "topology-1", FacilityID: facility, BudgetRevision: "cooling-1", AuthorityID: cbPolicy.AuthorityID, EvidenceID: "cooling-budget",
 			ObservedAt: now.Add(-time.Second), ExpiresAt: now.Add(4 * time.Minute), Limits: thermalLimits}}
 	longExpiry := now.Add(3 * time.Minute)
+	var permitEvidence [4]facilityPermitEvidenceCandidate
 	sign := func(i int, power, heat int64, powerExpires time.Time, pb observation.PowerBudgetClaim) observation.VerifiedFacilityAssessment {
 		t.Helper()
 		cbb, err := observation.ThermalBudgetSigningBytes(coolingBudget)
@@ -180,12 +181,15 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 		if err != nil {
 			t.Fatal(err)
 		}
-		v, err := topology.AssessSignedFacilityBudget(dbNow(),
-			observation.SignedPowerEvidence{Budget: pb, Demand: pd, BudgetSignature: ed25519.Sign(pbKey, pbb), DemandSignature: ed25519.Sign(pdKey, pdb)},
-			observation.PowerEvidencePolicy{TopologySHA256: topologyDigest, BudgetRevision: pb.Snapshot.BudgetRevision, Budget: pbPolicy, Demand: pdPolicy},
-			observation.SignedCoolingEvidence{Budget: coolingBudget, Demand: cd, BudgetSignature: ed25519.Sign(cbKey, cbb), DemandSignature: ed25519.Sign(cdKey, cdb)},
-			observation.ThermalEvidencePolicy{FacilityID: facility, TopologyRevision: "topology-1", BudgetRevision: coolingBudget.Snapshot.BudgetRevision, DemandRevision: cd.Demand.DemandRevision,
-				Allocation: plans[i].binding, Budget: cbPolicy, Demand: cdPolicy})
+		var input facilityPermitEvidenceCandidate
+		input.topology = topology
+		input.power = observation.SignedPowerEvidence{Budget: pb, Demand: pd, BudgetSignature: ed25519.Sign(pbKey, pbb), DemandSignature: ed25519.Sign(pdKey, pdb)}
+		input.powerPolicy = observation.PowerEvidencePolicy{TopologySHA256: topologyDigest, BudgetRevision: pb.Snapshot.BudgetRevision, Budget: pbPolicy, Demand: pdPolicy}
+		input.cooling = observation.SignedCoolingEvidence{Budget: coolingBudget, Demand: cd, BudgetSignature: ed25519.Sign(cbKey, cbb), DemandSignature: ed25519.Sign(cdKey, cdb)}
+		input.coolingPolicy = observation.ThermalEvidencePolicy{FacilityID: facility, TopologyRevision: "topology-1", BudgetRevision: coolingBudget.Snapshot.BudgetRevision, DemandRevision: cd.Demand.DemandRevision,
+			Allocation: plans[i].binding, Budget: cbPolicy, Demand: cdPolicy}
+		permitEvidence[i] = input
+		v, err := permitEvidence[i].verify(dbNow())
 		if err != nil {
 			t.Fatalf("signed fixture: %v", err)
 		}
@@ -264,7 +268,7 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 			}
 			checkFacilityCutoverFrozenTables(t, ctx, db)
 		}
-		checkSignedFacilityReservation(t, ctx, db, r, facility, v0, v1)
+		checkSignedFacilityReservation(t, ctx, db, r, facility, v0, v1, [2]facilityPermitEvidenceCandidate{permitEvidence[0], permitEvidence[1]})
 		return
 	}
 	deny(v0, ErrThermalShadowUnproven)

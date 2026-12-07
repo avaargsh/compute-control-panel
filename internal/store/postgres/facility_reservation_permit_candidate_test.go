@@ -8,13 +8,14 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/avaargsh/compute-control-panel/internal/capacity/facility"
 	"github.com/avaargsh/compute-control-panel/internal/pgtest"
 )
 
-// This tests the staged lockdown and attestation storage only. The fixture
-// inserts an attestation directly as a verifier; there is no runtime permit
-// consumer or production verifier service yet.
-func checkFacilityReservationPermitCandidate(t *testing.T, ctx context.Context, admin, writer *sql.DB, facilityID string, winner, loser facilityReserveRequest, loserCreate, requestDigest, mappingDigest string) {
+// Rehearse staged lockdown and permit storage using a real Go-issued
+// attestation. Raw INSERT remains a trusted-credential negative control;
+// no runtime permit consumer or production verifier deployment exists.
+func checkFacilityReservationPermitCandidate(t *testing.T, ctx context.Context, admin, writer *sql.DB, facilityID string, winner, loser facilityReserveRequest, loserCreate, requestDigest string, mapping *facility.CanonicalMapping, evidence facilityPermitEvidenceCandidate) *sql.DB {
 	t.Helper()
 	demandDigest, err := facilityReservationDemandSetDigest(loser)
 	if err != nil || !validSHA256Digest(demandDigest) {
@@ -65,7 +66,7 @@ func checkFacilityReservationPermitCandidate(t *testing.T, ctx context.Context, 
 		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,clock_timestamp()+$12::bigint * interval '1 second')`
 	args := []any{testDigest([]byte("permit-fixture-" + loser.AllocationID)), facilityID,
 		loser.AllocationID, loser.WorkloadID, loser.TenantID, loser.ProviderID, loser.Generation,
-		loserCreate, requestDigest, mappingDigest, demandDigest, int64(60)}
+		loserCreate, requestDigest, mapping.Digest(), demandDigest, int64(60)}
 	deny(writer, "42501", insert, args...)
 	deny(writer, "42501", "SET ROLE ccp_facility_verifier_candidate")
 	deny(verifier, "42501", "SET ROLE ccp_facility_writer_candidate")
@@ -78,11 +79,8 @@ func checkFacilityReservationPermitCandidate(t *testing.T, ctx context.Context, 
 	deny(verifier, "23514", insert, invalid...)
 	invalid[11] = int64(360)
 	deny(verifier, "23514", insert, invalid...)
-	if result, err := verifier.ExecContext(ctx, insert, args...); err != nil {
-		t.Fatal(err)
-	} else if n, err := result.RowsAffected(); err != nil || n != 1 {
-		t.Fatalf("permit rows=%d err=%v", n, err)
-	}
+	permit := checkFacilityReservationVerifierCandidate(t, ctx, admin, writer, verifier, loser, mapping, evidence)
+	args[0] = permit.id
 	deny(verifier, "23505", insert, args...)
 
 	var issuer string
@@ -118,4 +116,5 @@ func checkFacilityReservationPermitCandidate(t *testing.T, ctx context.Context, 
 	checkFacilityWriterRawInsertNegativeControl(t, ctx, admin, writer, facilityID, winner, loser, loserCreate, true)
 	t.Log("facility_reservation_permit_storage=PASS postgres=real verifier=restricted writer_issue=denied ledger_insert=denied exact_binding=persisted demand_tampering=distinct expiry=bounded mutation=denied consumption=unimplemented production=false")
 	checkFacilityReservationPermitClaimCandidate(t, ctx, admin, writer, verifier, insert, args, winner, loser)
+	return verifier
 }

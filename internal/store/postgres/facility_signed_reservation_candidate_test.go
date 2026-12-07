@@ -37,7 +37,7 @@ func TestSignedFacilityGlobalReservationCandidatePostgres(t *testing.T) {
 	checkFacilityShadowReservation(t, db, r, "signed-reservation")
 }
 
-func checkSignedFacilityReservation(t *testing.T, ctx context.Context, db *sql.DB, r *Repository, facilityID string, a, b observation.VerifiedFacilityAssessment) {
+func checkSignedFacilityReservation(t *testing.T, ctx context.Context, db *sql.DB, r *Repository, facilityID string, a, b observation.VerifiedFacilityAssessment, permitEvidence [2]facilityPermitEvidenceCandidate) {
 	t.Helper()
 	pin := facility.MappingPin{FacilityID: facilityID, TopologyRevision: "topology-1", TopologyDigest: a.Digests().TopologySHA256}
 	rows := []facility.MappingEntry{
@@ -196,14 +196,15 @@ func checkSignedFacilityReservation(t *testing.T, ctx context.Context, db *sql.D
 	if created, err := r.reserveSignedFacilityCandidate(ctx, requests[winner], vs[winner], m); created || err != nil {
 		t.Fatalf("exact replay: %t %v", created, err)
 	}
+	var verifier *sql.DB
 	if os.Getenv("CCP_FACILITY_SINGLE_WRITER_TEST") == "1" {
 		checkFacilityWriterRawInsertNegativeControl(t, ctx, db, r.db, facilityID, requests[winner], requests[loser], vs[loser].Allocation().CreateOperationID, false)
 		requestDigest, err := signedFacilityRequestDigest(&facilitySignedReservation{evidence: vs[loser], mapping: m})
 		if err != nil {
 			t.Fatal(err)
 		}
-		checkFacilityReservationPermitCandidate(t, ctx, db, r.db, facilityID, requests[winner], requests[loser],
-			vs[loser].Allocation().CreateOperationID, requestDigest, m.Digest())
+		verifier = checkFacilityReservationPermitCandidate(t, ctx, db, r.db, facilityID, requests[winner], requests[loser],
+			vs[loser].Allocation().CreateOperationID, requestDigest, m, permitEvidence[loser])
 	}
 	// Equal watts/domain identities do not prove the same signed request.
 	changedRows := slices.Clone(rows)
@@ -294,6 +295,12 @@ func checkSignedFacilityReservation(t *testing.T, ctx context.Context, db *sql.D
 	}
 	exec(`UPDATE public.compute_facility_signer_keys SET revoked_at=clock_timestamp()
 		WHERE facility_id=$1 AND role='power-budget'`, facilityID)
+	if verifier != nil {
+		if permit, err := issueFacilityReservationPermitCandidate(ctx, verifier, requests[loser], m, permitEvidence[loser]); permit.id != "" || !errors.Is(err, errFacilityFence) {
+			t.Fatalf("permit issued after signer revocation: %s %v", permit.id, err)
+		}
+		t.Log("facility_reservation_verifier_revoked=PASS postgres=real signer_revocation=denied production=false")
+	}
 	if created, err := r.reserveSignedFacilityCandidate(ctx, requests[winner], vs[winner], m); created || err != nil {
 		t.Fatalf("historical replay after key revocation: %t %v", created, err)
 	}
