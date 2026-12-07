@@ -141,3 +141,90 @@ The method first uses the existing Job/Workload/Pod observation and then GETs th
 **Additional narrow RBAC required only by clients that invoke this optional library method:** extend that client's namespace Role with `get` on `workloads` and `localqueues` in `kueue.x-k8s.io`; separately grant `get` on `clusterqueues` through a cluster-scoped ClusterRole restricted to the expected `resourceNames` and bind it only to the observer's dedicated ServiceAccount. Do not grant mutating verbs or apply these permissions to other tenants indiscriminately. The existing `kueue-observe` command and its three-read Role remain unchanged.
 
 The method does **not** authenticate the cluster independently, resolve a server-owned Tenant/Project/Pool QuotaBinding, verify ResourceFlavor object identities, provide a single transactional Kubernetes snapshot, or attest DRA/device-plugin allocation or release. It cannot mark Allocation READY/RELEASED or UsageInterval FINAL. CI TLS-mock tests and disposable CPU-only kind tests do not constitute real GPU evidence.
+
+## Kueue v0.21.0 CRD migration preflight (read-only)
+
+Kueue [v0.21.0 release notes](https://github.com/kubernetes-sigs/kueue/releases/tag/v0.21.0)
+remove the v1beta1 API. The upstream
+[migration script at v0.21.0](https://github.com/kubernetes-sigs/kueue/blob/v0.21.0/hack/migrate-to-v1beta2.sh)
+identifies eleven affected resource kinds; a CRD update is rejected if its
+storedVersions still references the removed version. This CCP preflight
+does **not** invoke the migration script, patch CRDs, or establish that all
+stored objects have been rewritten.
+
+From an independently approved cluster context, have an operator with existing
+CRD list access capture a complete JSON snapshot. The checker never contacts
+Kubernetes and must not be used to expand the namespace-scoped observer's RBAC.
+
+~~~bash
+# Set CCP_REVIEWED_CONTEXT to the independently verified source.
+set -o pipefail
+: "${CCP_REVIEWED_CONTEXT:?set the reviewed context}"
+kubectl --context "$CCP_REVIEWED_CONTEXT" --request-timeout=30s get crds -o json \
+  | python3 -B .github/scripts/kueue_crd_preflight.py --check storage-metadata
+~~~
+
+The report is deliberately split into three checks. The mandatory `--check`
+option selects the exit-status scope (0 = CLEAR, 1 = HOLD, 2 = invalid/incomplete
+input). No CLEAR means upgrade approval.
+
+| Check | CLEAR means only |
+| --- | --- |
+| `storage-metadata` | All eleven pinned migration CRDs exist and are established, with v1beta2 as the served storage version and v1beta2 as the sole storedVersions entry; no additional Kueue CRD references v1beta1. |
+| `current-reader-crd-served` | Workload, LocalQueue and ClusterQueue CRDs are established and declare v1beta1 as served. Not a live API request or RBAC test. |
+| `target-ccp-api` | Intentionally HOLD in this candidate: CCP's default observer and queue binding, quota clearance, JobSet readers still require v1beta1. A clean CRD metadata report is not client compatibility. |
+
+The snapshot records CRD UIDs and resourceVersions but is not authenticated,
+freshness-attested, or proof of API discovery, conversion-webhook health,
+or object migration. Missing CRDs (including optional kinds absent from this
+full pinned inventory) hold the storage check rather than silently passing.
+Malformed, duplicate or paginated snapshots produce no verdict. Neither a
+clean storedVersions field nor a successful synthetic fixture establishes
+that migration is safe.
+
+Remaining v1beta1 dependency audit for the pinned v0.1 delivery candidate:
+
+- `internal/provider/kueue_reader.go`: default Workload observation still uses v1beta1; explicit v1beta2 candidate is read-only.
+- `internal/provider/kueue_queue_binding.go` and
+  `internal/provider/kueue_quota_cleared.go`: three v1beta1 object endpoints.
+- `internal/provider/pd_jobset.go`: Workload identity query.
+- `cmd/kueue-provider-smoke/{preemption,relist,journal}.go`: v1beta1 provenance.
+- `scripts/kueue_*kind_smoke.sh`: manifests, raw list and recovery receipts;
+  `scripts/pd_jobset_dra_kind_smoke.sh`: v1beta1 test manifests.
+- Existing real-controller CI remains pinned to Kueue v0.19.6 / Kubernetes 1.34.
+
+Before any upgrade, migrate these reader paths together, compare v1beta1 and
+v1beta2 admission/release semantics on pinned real controllers, and prove
+restart/reconciliation without treating an unsupported endpoint as object
+deletion. Do not silently retry on another API version. Preserve original
+receipt provenance. Keep production upgrade HOLD until a separately reviewed
+migration, rollback and exact-head integration acceptance succeeds.
+
+The existing disposable Kind smoke checks metadata against the installed
+legacy release using its isolated admin context. It requires the legacy
+reader declaration to be CLEAR and v0.21.0 compatibility to remain HOLD.
+Fixture tests check legacy, migrated, v1beta2-only and invalid snapshots.
+
+### Explicit v1beta2 single-Job observation candidate
+
+`kueue-observe --kueue-api-version v1beta2` selects the opt-in pinned API
+for the same UID-pinned Job observation. The default remains v1beta1.
+Only the two exact version strings are accepted; the reader never retries the
+other API on 404, denial or malformed response. The v1beta2 WorkloadList must
+carry the expected group/version/kind, a nonempty resourceVersion and a complete
+items array. Optional item type metadata must agree. A missing list endpoint
+does not prove any Workload deletion.
+
+The public versioned constructor exposes only a dedicated Collector wrapper,
+not the complete reader with DRA, release and queue methods. The candidate records its own `kueue-v1beta2-single-pod-v1` provenance, still
+unattested. It cannot perform queue binding, quota clearance or paired JobSet
+admission through this version pin; those methods reject it before any read.
+Existing CREATE/DELETE and recovery constructors still select v1beta1.
+No production provider wiring or Allocation authority is changed.
+
+The same legacy Kueue v0.19.6 disposable Kind smoke now requires both served API
+versions to observe the same UID-pinned admitted and placed CPU Job, comparing
+stable quota, identity and PodSet assignment fields (not assuming resourceVersion
+stability across successive observations). This checks conversion/read parity
+on v0.19.6 only, not a v0.21.0 controller or storage migration. The preflight
+target remains HOLD pending full adapter and release/recovery acceptance.
