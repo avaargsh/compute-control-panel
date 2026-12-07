@@ -13,6 +13,8 @@ on:
       - 'scripts/kueue_relist_kind_smoke.sh'
       - 'scripts/kueue_relist_quota_snapshot.jq'
       - '.github/scripts/test_kueue_relist_quota.py'
+      - '.github/scripts/kueue_crd_preflight.py'
+      - '.github/scripts/test_kueue_crd_preflight.py'
       - 'migrations/candidates/delete_worker_role.sql'
       - 'migrations/candidates/pd_cleanup_worker_role.sql'
       - 'scripts/dra_example_kind_smoke.sh'
@@ -88,6 +90,8 @@ jobs:
           persist-credentials: false
       - name: Verify scope and verdict contract
         run: python3 .github/scripts/test_kueue_kind_gate.py
+      - name: Verify Kueue CRD migration preflight fixtures (no cluster)
+        run: python3 -B .github/scripts/test_kueue_crd_preflight.py
       - name: Classify exact source change
         id: classify
         env:

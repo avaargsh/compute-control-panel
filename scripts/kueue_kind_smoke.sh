@@ -4,7 +4,7 @@ set -Eeuo pipefail
 if [[ "$CCP_DISPOSABLE_KIND_SMOKE" != "1" ]]; then
   echo "Explicit CCP_DISPOSABLE_KIND_SMOKE=1 required" >&2; exit 2
 fi
-for tool in kind kubectl jq go docker curl git; do
+for tool in kind kubectl jq go docker curl git python3; do
   command -v "$tool" >/dev/null || { echo "missing $tool" >&2; exit 2; }
 done
 
@@ -134,6 +134,14 @@ curl -fLSs --retry 3 --retry-delay 2 -o "$dir/kueue.yaml" \
 printf 'kueue_release=%s manifest_sha256=%s\n' "$kueue_release" "$(sha256sum "$dir/kueue.yaml" | cut -d' ' -f1)"
 kubectl apply --server-side -f "$dir/kueue.yaml"
 kubectl wait -n kueue-system deploy/kueue-controller-manager --for=condition=Available --timeout=300s
+# Observe the installed CRD metadata using the disposable cluster's existing
+# admin context, not the tenant reader ServiceAccount. This is not migration.
+kubectl --request-timeout=30s get crds -o json > "$dir/kueue-crds.json"
+python3 -B .github/scripts/kueue_crd_preflight.py --check current-reader-crd-served \
+  < "$dir/kueue-crds.json" > "$dir/kueue-crd-preflight.json"
+jq -e '.upgrade_approved == false and .checks.current_reader_crd_served.status == "CLEAR" and
+       .checks.target_ccp_api.status == "HOLD"' "$dir/kueue-crd-preflight.json" >/dev/null
+echo "PASS: legacy Kueue CRD metadata observation; v0.21.0 CCP upgrade remains HOLD"
 # Kueue v0.19 charges template-based DRA only through an explicit
 # DeviceClass -> logical-resource mapping loaded at manager startup.
 # This is an isolated kind cluster; never mutate an existing user cluster.
