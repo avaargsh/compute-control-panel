@@ -10,7 +10,7 @@
 # Go 1.27.0 or newer. Local targets use the SDK already selected on PATH.
 override export GOTOOLCHAIN := local
 
-.PHONY: help build build-react package lint test demo clean
+.PHONY: help build build-candidate build-react package lint test demo clean
 
 # Keep build and clean inside the documented repository-local output directory.
 override BIN_DIR := bin
@@ -33,13 +33,13 @@ help:
 	@echo "  make test   - go test -race -count=1 ./... (PostgreSQL tests skip without DATABASE_URL)"
 	@echo "  make demo   - synthetic Demo Console on 127.0.0.1:8081 (loopback only, not authenticated)"
 	@echo "  make clean  - delete $(BIN_DIR)/ only; does not clear the Go build cache"
-
-build:
+# build-candidate is internal to packaging; the cleanup worker ships separately.
+build build-candidate:
 	@set -e; \
 	  build_date=$$(sh scripts/build-date.sh); \
 	  mkdir -p $(BIN_DIR); \
 	  flags='$(LDFLAGS) -X github.com/avaargsh/compute-control-panel/internal/buildinfo.Date='"$$build_date"; \
-	  for binary in ccp-demo ccp-console compute-control-panel migrate kueue-observe ccp-pd-cleanup; do \
+	  for binary in ccp-demo ccp-console compute-control-panel migrate kueue-observe $(if $(filter build,$@),ccp-pd-cleanup); do \
 	    go build -ldflags "$$flags" -o "$(BIN_DIR)/$$binary" "./cmd/$$binary"; \
 	  done
 

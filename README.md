@@ -80,7 +80,7 @@ dist/ccp-candidate-<full SHA>-linux-<arch>.tar.gz
 dist/ccp-candidate-<full SHA>-linux-<arch>.tar.gz.sha256
 ```
 
-`<full SHA>` is `git rev-parse HEAD`. `production=false` means the archive is not a production release. The same run leaves `bin/ccp-demo`, `bin/ccp-console`, `bin/compute-control-panel`, `bin/migrate`, and `bin/kueue-observe` in place for the migration steps below.
+`<full SHA>` is `git rev-parse HEAD`. `production=false` means the archive is not a production release. The same run builds and leaves only `bin/ccp-demo`, `bin/ccp-console`, `bin/compute-control-panel`, `bin/migrate`, and `bin/kueue-observe` in place for the migration steps below. Use `make build` for the separate source-built PD cleanup worker.
 
 Verify the checksum and the migrate binary. The checksum file names the archive basename, so `sha256sum -c` runs in `dist/`:
 

@@ -35,6 +35,9 @@ commit_epoch="$(git show -s --format=%ct "$revision")"
 [[ "$commit_epoch" =~ ^[1-9][0-9]*$ ]]
 expected_build_date="$(date -u -d "@$commit_epoch" '+%Y-%m-%dT%H:%M:%SZ')"
 make package
+# Packaging must not build the independently delivered PD cleanup worker.
+test "$(find bin -mindepth 1 -maxdepth 1 | wc -l)" -eq 5
+test ! -e bin/ccp-pd-cleanup && test ! -L bin/ccp-pd-cleanup
 os="$(go env GOOS)"
 arch="$(go env GOARCH)"
 root="ccp-candidate-$revision-$os-$arch"

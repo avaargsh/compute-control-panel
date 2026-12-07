@@ -20,8 +20,10 @@ If the generated `bin/` directory already exists, use `make clean` first.
 make package
 ```
 
-The build uses the existing Make target with CGO disabled, no Go workspace,
-read-only module mode and the source SHA as the candidate version. The output
+The package builds only its five shipped binaries with the shared Make recipe,
+with CGO disabled, no Go workspace, read-only module mode and the source SHA
+as the candidate version. The separately delivered PD cleanup worker is built
+by `make build` from source, not by this package. The output
 is `dist/ccp-candidate-<source SHA>-linux-<arch>.tar.gz` plus the adjacent
 `.sha256` file. The build date defaults to the source commit timestamp (or the
 explicit valid `SOURCE_DATE_EPOCH`). This does not promise byte-for-byte

@@ -51,8 +51,9 @@ fi
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git show -s --format=%ct HEAD)}"
 build_date="$(sh scripts/build-date.sh)"
 
-# Reuse the existing build target. Do not package a caller-supplied binary.
-make build VERSION="$version" CGO_ENABLED=0 GOWORK=off GOFLAGS="$GOFLAGS" GOTOOLCHAIN=local
+# Build only the five shipped binaries with the shared Make recipe.
+# Do not package a caller-supplied binary.
+make build-candidate VERSION="$version" CGO_ENABLED=0 GOWORK=off GOFLAGS="$GOFLAGS" GOTOOLCHAIN=local
 GOFLAGS= go mod verify
 mkdir -p dist
 work="$(mktemp -d dist/.candidate.XXXXXX)"

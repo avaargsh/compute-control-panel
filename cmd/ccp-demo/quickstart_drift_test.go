@@ -25,7 +25,7 @@ func TestDocumentedQuickstartDoesNotDrift(t *testing.T) {
 	gitignore := readRepoFile(t, root, ".gitignore")
 
 	phony := phonyTargets(t, makefile)
-	for _, target := range []string{"help", "build", "package", "lint", "test", "demo", "clean"} {
+	for _, target := range []string{"help", "build", "build-candidate", "package", "lint", "test", "demo", "clean"} {
 		if _, ok := phony[target]; !ok {
 			t.Fatalf("Makefile is missing .PHONY target %q", target)
 		}
@@ -64,10 +64,14 @@ func TestDocumentedQuickstartDoesNotDrift(t *testing.T) {
 		}
 	}
 
-	binaries := buildBinaries(t, makefile)
+	binaries := buildBinaries(t, root, "build")
 	wantBins := []string{"ccp-demo", "ccp-console", "compute-control-panel", "migrate", "kueue-observe", "ccp-pd-cleanup"}
 	if strings.Join(binaries, " ") != strings.Join(wantBins, " ") {
 		t.Fatalf("make build binaries = %v, want %v", binaries, wantBins)
+	}
+	candidateBins := buildBinaries(t, root, "build-candidate")
+	if want := wantBins[:len(wantBins)-1]; strings.Join(candidateBins, " ") != strings.Join(want, " ") {
+		t.Fatalf("make build-candidate binaries = %v, want %v", candidateBins, want)
 	}
 	if !strings.Contains(readme, "bin/"+strings.Join(wantBins, ", bin/")) {
 		t.Fatalf("README build line does not list %s", wantBins)
@@ -242,11 +246,17 @@ func makeTargetsIn(text string) []string {
 	return targets
 }
 
-func buildBinaries(t *testing.T, makefile string) []string {
+func buildBinaries(t *testing.T, root, target string) []string {
 	t.Helper()
-	m := regexp.MustCompile(`for binary in ([^;]+); do`).FindStringSubmatch(makefile)
+	cmd := exec.Command("make", "--no-print-directory", "-n", target)
+	cmd.Dir = root
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("make -n %s: %v: %s", target, err, out)
+	}
+	m := regexp.MustCompile(`for binary in ([^;]+); do`).FindStringSubmatch(string(out))
 	if m == nil {
-		t.Fatal("Makefile build loop is missing")
+		t.Fatalf("Makefile %s build loop is missing", target)
 	}
 	return strings.Fields(m[1])
 }

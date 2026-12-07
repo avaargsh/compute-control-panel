@@ -4,7 +4,6 @@ import hashlib
 import importlib.util
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tarfile
@@ -24,9 +23,9 @@ class ReleaseBundleTest(unittest.TestCase):
         self.root = Path(self.work.name)
         self.repo = self.root / "repo"
         self.repo.mkdir()
-        for name in ("package-candidate.sh", "check-release-identity.sh"):
+        for name in ("package-candidate.sh", "check-release-identity.sh", "build-date.sh"):
             self.write("scripts/" + name, (HERE / name).read_text())
-        self.write("scripts/build-date.sh", "echo 2026-12-02T00:00:00Z\n")
+        self.write("Makefile", (HERE.parent / "Makefile").read_text())
         # Fixture build output is shell scripts, not Go binaries. Actual collector
         # behavior is covered separately and by the real Go release rehearsal.
         self.write("scripts/collect-release-licenses.py", "import pathlib, sys\npathlib.Path(sys.argv[-1]).write_text('third-party fixture only\\n')\n")
@@ -42,27 +41,40 @@ class ReleaseBundleTest(unittest.TestCase):
         self.pin()
         tools = self.root / "tools"
         tools.mkdir()
-        self.stub(tools / "go", '''#!/bin/bash
-case "$*" in
-'env GOOS'|'env GOHOSTOS') echo linux;;
-'env GOARCH'|'env GOHOSTARCH') echo amd64;;
-'env GOVERSION') echo go1.27.4;;
-'mod verify') echo fixture-only;;
-*) exit 99;;
-esac
-''')
-        self.stub(tools / "make", '''#!/bin/bash
+        # Exercise the actual Make recipes and build-date helper. Only the Go
+        # compiler/linker is replaced by a fixture which records every build
+        # and echoes the identity supplied in the real ldflags.
+        self.build_log = self.root / "build.log"
+        self.stub(tools / "go", r'''#!/bin/bash
 set -eu
-[[ "$1" == build && "$2" == VERSION=* ]]
-version="${2#VERSION=}"
-revision="$(git rev-parse HEAD)"
-mkdir bin
-for b in ccp-demo ccp-console compute-control-panel migrate kueue-observe; do
-  printf '#!/bin/sh\\nprintf "%%s\\\\n" "%s %s (commit %s, built 2026-12-02T00:00:00Z)"\\n' "$b" "$version" "$revision" > "bin/$b"
-  chmod +x "bin/$b"
-done
+case "$*" in
+'env GOOS'|'env GOHOSTOS') echo linux; exit;;
+'env GOARCH'|'env GOHOSTARCH') echo amd64; exit;;
+'env GOVERSION') echo go1.27.4; exit;;
+'mod verify') echo fixture-only; exit;;
+esac
+[[ $# == 6 && "$1" == build && "$2" == -ldflags && "$4" == -o ]]
+out="$5"
+binary="${out##*/}"
+[[ "$out" == "bin/$binary" && "$6" == "./cmd/$binary" ]]
+prefix=github.com/avaargsh/compute-control-panel/internal/buildinfo
+read -r x version y commit z built <<< "$3"
+[[ "$x" == -X && "$y" == -X && "$z" == -X ]]
+[[ "$version" == "$prefix.Version="* && "$commit" == "$prefix.Commit="* && "$built" == "$prefix.Date="* ]]
+printf '%s\n' "$binary" >> "$CCP_FIXTURE_BUILD_LOG"
+printf '#!/bin/sh\nprintf "%%s\\n" "%s %s (commit %s, built %s)"\n' "$binary" "${version#*=}" "${commit#*=}" "${built#*=}" > "$out"
+chmod +x "$out"
 ''')
-        self.env = dict(os.environ, PATH=str(tools) + ":" + os.environ["PATH"])
+        self.env = dict(os.environ, PATH=str(tools) + ":" + os.environ["PATH"],
+                        CCP_FIXTURE_BUILD_LOG=str(self.build_log), SOURCE_DATE_EPOCH="1796169600")
+
+    def assert_builds(self, expected):
+        self.assertEqual(self.build_log.read_text().splitlines(), expected)
+        self.assertEqual(sorted(p.name for p in (self.repo / "bin").iterdir()), sorted(expected))
+
+    def source_build(self, target="build", **env):
+        return subprocess.run(["make", "--no-print-directory", target, "VERSION=fixture"],
+                              cwd=self.repo, env=dict(self.env, **env), text=True, capture_output=True)
 
     def write(self, name, data):
         path = self.repo / name
@@ -96,6 +108,7 @@ done
 
     def test_release_explicit_version_and_license(self):
         archive = self.release()
+        self.assert_builds(["ccp-demo", "ccp-console", "compute-control-panel", "migrate", "kueue-observe"])
         out = self.root / "out"
         out.mkdir()
         self.assertEqual(verify.verify_candidate(archive, self.sha, out, expected_version="v0.1.0"), (self.sha, "amd64", 1))
@@ -191,14 +204,31 @@ done
         self.assertTrue((installed / "bin/ccp-console").is_file())
         self.assertEqual((installed / "THIRD-PARTY-LICENSES.txt").read_text(), "third-party fixture only\n")
 
-    def test_candidate_mode_unchanged(self):
+    def test_candidate_mode_builds_only_shipped_binaries(self):
         result = self.package()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("candidate_bundle=PASS", result.stdout)
+        self.assert_builds(["ccp-demo", "ccp-console", "compute-control-panel", "migrate", "kueue-observe"])
         archive = self.repo / "dist" / f"ccp-candidate-{self.sha}-linux-amd64.tar.gz"
         self.assertEqual(verify.verify_candidate(archive, self.sha), (self.sha, "amd64", 1))
         with self.assertRaises(verify.InvalidCandidate):
             verify.verify_candidate(archive, self.sha, expected_version="v0.1.0")
+
+    def test_source_build_preserves_separate_pd_worker(self):
+        result = self.source_build()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_builds(["ccp-demo", "ccp-console", "compute-control-panel", "migrate", "kueue-observe", "ccp-pd-cleanup"])
+        actual = subprocess.check_output([self.repo / "bin/ccp-pd-cleanup", "--version"], text=True)
+        self.assertIn(f"ccp-pd-cleanup fixture (commit {self.sha}, built ", actual)
+
+    def test_invalid_epoch_rejects_before_build(self):
+        for target in ("build", "build-candidate"):
+            with self.subTest(target=target):
+                result = self.source_build(target, SOURCE_DATE_EPOCH="invalid")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("SOURCE_DATE_EPOCH must be a non-negative integer", result.stderr)
+                self.assertFalse(self.build_log.exists())
+                self.assertFalse((self.repo / "bin").exists())
 
     def test_missing_license_rejects_before_build(self):
         (self.repo / "LICENSE").unlink()
