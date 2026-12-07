@@ -448,6 +448,7 @@ jobs:
           grep -F 'facility_reservation_permit_commit_authority=PASS postgres=real post_claim_drift=10 before_fence=denied after_early_fence=denied commit=denied rollback=verified production=false' "$log"
           grep -F 'facility_reservation_permit_txn_guard_privilege=PASS postgres=real private_claims=denied direct_execute=denied no_claim_update=allowed production=false' "$log"
           grep -F 'facility_reservation_permit_commit_fence=PASS postgres=real orphan=denied raw=denied partial=denied watts_tampering=denied digest_tampering=denied oversubscribed=denied complete_fixture=validated mutation=denied rollback=verified runtime_admission=false production=false' "$log"
+          grep -F 'facility_reservation_permit_consumer_role=PASS postgres=real login=restricted raw_insert=denied claim=only permit_read=denied claim_read=denied writer_authority=locked production=false' "$log"
           grep -Eq '^--- PASS: TestSignedFacilityGlobalReservationCandidatePostgres ' "$log"
           if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
       - name: Require native NVML CPU stub fixture (no skip)
