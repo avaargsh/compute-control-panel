@@ -838,6 +838,75 @@ func checkSignedFacilityMappingGate(t *testing.T, ctx context.Context, db *sql.D
 		higher.Demands[i].Watts++
 	}
 	check(higher, m, true)
+
+	// The signed host must match the enrolled node and the exact locked
+	// placement envelope, not merely the same union of capacity domains.
+	host := v.Assessment().Cooling.HostCharges[0].Host
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO public.compute_host_identity_bindings (host_id,provider_id,cluster_scope,node_uid,subject)
+		VALUES($1,$2,$3,$4,$5)`, host.HostID, host.ProviderID, host.ClusterScope, host.NodeUID, "spiffe://ccp.example/host/"+host.HostID)
+	otherHost := "coverage-extra-" + randomSuffix(t)
+	exec(`INSERT INTO public.compute_host_identity_bindings (host_id,provider_id,cluster_scope,node_uid,subject)
+		VALUES($1,$2,$3,$4,$5)`, otherHost, host.ProviderID, host.ClusterScope, "node-"+randomSuffix(t), "spiffe://ccp.example/host/"+otherHost)
+	manifestHost := facilityTopologyHost{HostID: host.HostID, RackID: "rack-0"}
+	for _, row := range rows {
+		manifestHost.Domains = append(manifestHost.Domains, facilityTopologyDomain{ID: row.Domain.ID, Kind: row.Domain.Kind})
+	}
+	encodeHosts := func(hosts []facilityTopologyHost) string {
+		t.Helper()
+		raw, err := json.Marshal(hosts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	checkCoverage := func(want bool) {
+		t.Helper()
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		_, err = lockSignedFacilityPlacementCandidate(ctx, tx, exact, v, m)
+		if want && err != nil || !want && !errors.Is(err, errFacilityFence) {
+			t.Fatalf("signed placement coverage want=%t err=%v", want, err)
+		}
+	}
+	checkCoverage(false)
+	exec(`INSERT INTO public.compute_facility_placement_envelopes
+		(allocation_id,workload_id,tenant_id,provider_id,pool_id,desired_generation,create_operation_id,request_digest,
+		 topology_revision,evidence_digest,valid_until,state,power_watts,cooling_watts,hosts)
+		SELECT $1,workload_id,tenant_id,$2,$3,desired_generation,$4,request_digest,
+		 1,'sha256:' || repeat('e',64),clock_timestamp()+interval '10 minutes','ACTIVE',8000,7000,$5::jsonb
+		FROM public.compute_workloads WHERE workload_id=$6 AND tenant_id=$7`,
+		p.AllocationID, p.ProviderID, p.PoolID, b.CreateOperationID, encodeHosts([]facilityTopologyHost{manifestHost}), p.WorkloadID, p.TenantID)
+	checkCoverage(true)
+	changedHost := manifestHost
+	changedHost.HostID = otherHost
+	exec(`UPDATE public.compute_facility_placement_envelopes SET hosts=$2::jsonb WHERE allocation_id=$1`,
+		p.AllocationID, encodeHosts([]facilityTopologyHost{manifestHost, changedHost}))
+	checkCoverage(false)
+	exec(`UPDATE public.compute_facility_placement_envelopes SET hosts=$2::jsonb WHERE allocation_id=$1`,
+		p.AllocationID, encodeHosts([]facilityTopologyHost{changedHost}))
+	checkCoverage(false)
+	changedHost = manifestHost
+	changedHost.RackID = "wrong-rack"
+	exec(`UPDATE public.compute_facility_placement_envelopes SET hosts=$2::jsonb WHERE allocation_id=$1`,
+		p.AllocationID, encodeHosts([]facilityTopologyHost{changedHost}))
+	checkCoverage(false)
+	changedHost = manifestHost
+	changedHost.Domains = slices.Clone(manifestHost.Domains[1:])
+	exec(`UPDATE public.compute_facility_placement_envelopes SET hosts=$2::jsonb WHERE allocation_id=$1`,
+		p.AllocationID, encodeHosts([]facilityTopologyHost{changedHost}))
+	checkCoverage(false)
+	exec(`UPDATE public.compute_facility_placement_envelopes SET hosts=$2::jsonb,valid_until=clock_timestamp()-interval '1 second' WHERE allocation_id=$1`,
+		p.AllocationID, encodeHosts([]facilityTopologyHost{manifestHost}))
+	checkCoverage(false)
 	// Verify current durable versions and operation digests under the global
 	// lock order, rather than trusting the immutable signed read-side binding.
 	for _, change := range []func(*observation.ThermalAllocationBinding){
@@ -894,4 +963,5 @@ func checkSignedFacilityMappingGate(t *testing.T, ctx context.Context, db *sql.D
 	t.Log("facility_signed_mapping_gate=PASS postgres=real signed_roster=exact omission=denied foreign_scope=denied substitution=denied no_write=true production=false")
 	t.Log("facility_signed_current_binding=PASS postgres=real workload_version=exact allocation_version=exact accepted_create=exact request_digests=exact production=false")
 	t.Log("facility_signed_watt_floor=PASS postgres=real power=8000 cooling=7000 each_domain_underflow=denied conservative_overreserve=allowed no_write=true production=false")
+	t.Log("facility_signed_placement_coverage=PASS postgres=real missing=denied extra_host=denied substituted_host=denied wrong_rack=denied missing_domain=denied expired=denied no_write=true production=false")
 }

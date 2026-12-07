@@ -47,6 +47,12 @@ func (r facilityTopologyReceipt) same(other facilityTopologyReceipt) bool {
 }
 
 func lockFacilityTopology(ctx context.Context, tx *sql.Tx, p facilityReserveRequest, createID string, demands []facilityDemand) (facilityTopologyReceipt, error) {
+	return lockFacilityTopologyWithCoverage(ctx, tx, p, createID, demands, nil)
+}
+
+// The optional validator receives the exact typed manifest while its row
+// remains locked. Existing global ledger callers retain their behavior.
+func lockFacilityTopologyWithCoverage(ctx context.Context, tx *sql.Tx, p facilityReserveRequest, createID string, demands []facilityDemand, validate func(facilityTopologyManifest) error) (facilityTopologyReceipt, error) {
 	var proof facilityTopologyReceipt
 	var manifest facilityTopologyManifest
 	var raw []byte
@@ -119,6 +125,11 @@ func lockFacilityTopology(ctx context.Context, tx *sql.Tx, p facilityReserveRequ
 	for _, d := range demands {
 		if union[d.Domain] != d.Watts {
 			return facilityTopologyReceipt{}, errFacilityFence
+		}
+	}
+	if validate != nil {
+		if err := validate(manifest); err != nil {
+			return facilityTopologyReceipt{}, err
 		}
 	}
 	// Hash the decoded, typed snapshot, including order, rack/host membership

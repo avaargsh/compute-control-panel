@@ -400,6 +400,8 @@ jobs:
           go test -race -count=1 -v -run '^TestSignedFacilityMappingGateCandidatePostgres$' ./internal/store/postgres | tee "$log"
           grep -F 'facility_signed_mapping_gate=PASS postgres=real signed_roster=exact omission=denied foreign_scope=denied substitution=denied no_write=true production=false' "$log"
           grep -F 'facility_signed_current_binding=PASS postgres=real workload_version=exact allocation_version=exact accepted_create=exact request_digests=exact production=false' "$log"
+          grep -F 'facility_signed_watt_floor=PASS postgres=real power=8000 cooling=7000 each_domain_underflow=denied conservative_overreserve=allowed no_write=true production=false' "$log"
+          grep -F 'facility_signed_placement_coverage=PASS postgres=real missing=denied extra_host=denied substituted_host=denied wrong_rack=denied missing_domain=denied expired=denied no_write=true production=false' "$log"
           grep -Eq '^--- PASS: TestSignedFacilityMappingGateCandidatePostgres ' "$log"
           if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
       - name: Require native NVML CPU stub fixture (no skip)
