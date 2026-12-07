@@ -373,6 +373,24 @@ jobs:
           grep -Eq '^--- PASS: TestFacilityShadowReservationPostgres ' "$log"
           grep -Eq '^--- PASS: TestThermalShadowReservationPostgres ' "$log"
           if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
+      - name: Reproduce independent facility candidate accounting (disposable database, negative control)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/ccp_facility_cross_ledger_ci?sslmode=disable
+          PGPASSWORD: compute-ci
+          CCP_FACILITY_CROSS_LEDGER_DB_TEST: '1'
+        run: |
+          set -euo pipefail
+          createdb --host=127.0.0.1 --username=postgres ccp_facility_cross_ledger_ci
+          log="$(mktemp)"
+          trap 'rm -f "$log"; dropdb --host=127.0.0.1 --username=postgres --force ccp_facility_cross_ledger_ci' EXIT
+          go run ./cmd/migrate
+          psql --host=127.0.0.1 --username=postgres --dbname=ccp_facility_cross_ledger_ci --set=ON_ERROR_STOP=1 --single-transaction --file=migrations/candidates/facility_capacity_ledger.sql
+          psql --host=127.0.0.1 --username=postgres --dbname=ccp_facility_cross_ledger_ci --set=ON_ERROR_STOP=1 --single-transaction --file=migrations/candidates/thermal_shadow_reservation.sql
+          go test -race -count=1 -v -run '^TestFacilityCrossLedgerNegativeControlPostgres$' ./internal/store/postgres | tee "$log"
+          grep -F 'facility_cross_ledger_negative_control=REPRODUCED postgres=real effective_budget=12000 independent_global=8000 independent_shadow=8000 combined=16000 unified_capacity=false production=false' "$log"
+          grep -Eq '^--- PASS: TestFacilityCrossLedgerNegativeControlPostgres ' "$log"
+          if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
       - name: Require native NVML CPU stub fixture (no skip)
         shell: bash
         run: |
