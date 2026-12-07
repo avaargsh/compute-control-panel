@@ -59,8 +59,16 @@ def review(repo, pr_number, expected_head, trusted_main, *, get=gh_get, tree=_gi
         pr = get(path)
         if pr["number"] != int(pr_number) or pr["state"] != "open":
             raise ValueError("expected an open PR")
-        if pr["base"]["repo"]["full_name"].lower() != repo.lower():
+        base = pr["base"]
+        if base["repo"]["full_name"].lower() != repo.lower():
             raise ValueError("PR base repository mismatch")
+        target_ref, target_sha = base.get("ref"), base.get("sha")
+        if (not isinstance(target_ref, str) or not target_ref
+                or target_ref != target_ref.strip()
+                or not isinstance(target_sha, str) or not SHA.fullmatch(target_sha)):
+            raise ValueError("invalid PR target ref or SHA")
+        if target_ref == "main" and target_sha != trusted_main:
+            raise ValueError("PR main base does not match trusted main")
         head = pr["head"]
         if head["sha"] != expected_head:
             raise ValueError("PR head does not match the requested SHA")
@@ -69,9 +77,9 @@ def review(repo, pr_number, expected_head, trusted_main, *, get=gh_get, tree=_gi
             raise ValueError("PR source repository is invalid or unavailable")
         if get(main_path)["commit"]["sha"] != trusted_main:
             raise ValueError("main moved; dispatch again against current main")
-        return source
+        return source, target_ref, target_sha
 
-    source = require_snapshot()
+    source, target_ref, target_sha = require_snapshot()
     main_files = tree(repo, trusted_main)
     head_files = tree(source, expected_head)
     if not _migration_index(main_files):
@@ -83,11 +91,15 @@ def review(repo, pr_number, expected_head, trusted_main, *, get=gh_get, tree=_gi
     # a manual review must also flag deletion of an applied main version.
     removed = sorted(_migration_index(main_files).keys() - _migration_index(head_files).keys())
     problems.extend(f"applied main migration version {v} is missing from PR head" for v in removed)
-    if require_snapshot() != source:
+    final_source, final_ref, final_sha = require_snapshot()
+    if final_source != source:
         raise ValueError("PR source repository changed")
+    if (final_ref, final_sha) != (target_ref, target_sha):
+        raise ValueError("PR target changed; review the new snapshot")
     return {
         "assessment": "manual_advisory_only",
         "pr": int(pr_number), "main_sha": trusted_main, "head_sha": expected_head,
+        "source_repository": source, "target_ref": target_ref, "target_sha": target_sha,
         "migration_versions_main": len(_migration_index(main_files)),
         "migration_versions_head": len(_migration_index(head_files)),
         "status": "FAIL" if problems else "PASS", "problems": problems,
