@@ -125,6 +125,9 @@ func checkSignedFacilityReservation(t *testing.T, ctx context.Context, db *sql.D
 			t.Fatalf("unsigned global writer not fenced: %t %v", created, err)
 		}
 	}
+	if os.Getenv("CCP_FACILITY_SINGLE_WRITER_TEST") == "1" {
+		r = testFacilityTrustedWriter(t, ctx, db)
+	}
 	if created, err := r.reserveSignedFacilityCandidate(ctx, requests[0], a, m); created || !errors.Is(err, errFacilityFence) {
 		t.Fatalf("missing signer registry: %t %v", created, err)
 	}
@@ -334,6 +337,7 @@ func checkSignedFacilityReservation(t *testing.T, ctx context.Context, db *sql.D
 	t.Log("facility_signer_registry=PASS postgres=real missing=denied fingerprint=exact revocation_lock=observed revoked_new=denied historical_replay=no_write mutation=denied production=false")
 	if os.Getenv("CCP_FACILITY_SINGLE_WRITER_TEST") == "1" {
 		checkFacilityCapacityAuditorCandidate(t, ctx, db, facilityID)
+		t.Log("facility_trusted_writer=PASS postgres=real login=restricted signed_global=one_winner authority_mutation=denied receipt_mutation=denied shadow_write=denied trigger_bypass=denied production=false")
 		t.Log("facility_cutover_empty=PASS postgres=real shadow_write=denied unsigned_global=denied signed_global=one_winner shadow_rows=0 preview=readable production=false")
 	}
 }
