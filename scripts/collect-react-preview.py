@@ -4,7 +4,6 @@ import argparse
 import json
 from pathlib import Path
 import re
-import subprocess
 from urllib.parse import quote
 
 from importlib.util import spec_from_file_location, module_from_spec
@@ -75,21 +74,17 @@ def npm_evidence(web):
     return entries
 
 def collect(payload, web, source):
-    info = dict(line.split("=", 1) for line in (payload / "BUILD-INFO.txt").read_text().splitlines())
+    info = sbom.verify.read_build_info(payload / "BUILD-INFO.txt")
     if not re.fullmatch(r"[0-9a-f]{40}", source) or info["source_sha"] != source:
         raise ValueError("invalid source identity")
     lock_digest = sbom.sha256(web / "package-lock.json")
     if info["npm_lock_sha256"] != lock_digest:
         raise ValueError("npm lock digest mismatch")
     entries = npm_evidence(web)
-    for name in NAMES:
-        raw = subprocess.check_output(["go", "version", "-m", str(payload / "bin" / name)], text=True)
-        if not re.search(r"(?m)^\s*build\s+-tags=ccp_react$", raw):
-            raise ValueError("missing React build tag: " + name)
     root = {"type": "application", "bom-ref": "react-preview:" + source,
             "name": "ccp-react-preview", "version": "react-preview-" + source}
     bom, count = sbom.collect_tree(payload, source, info["arch"], set(Path("go.sum").read_text().splitlines()), root,
-        binary_names=NAMES, scope="linked Go modules, Vite-observed locked npm packages and asset hashes",
+        binary_names=NAMES, expected_tags="ccp_react", scope="linked Go modules, Vite-observed locked npm packages and asset hashes",
         npm_lock_sha256=lock_digest, legal_approval="false", signature_verified="false")
     refs = []
     notices = ["CCP React preview npm attribution evidence",
@@ -105,7 +100,8 @@ def collect(payload, web, source):
             "licenses": [{"license": {"id": meta["license"]}}],
             "properties": sbom.properties(scope=scope, npm_integrity=meta["integrity"])})
         notices.extend(["=" * 72, name + "@" + version + " — " + scope, legal, ""])
-    (payload / "THIRD-PARTY-NPM-LICENSES.txt").open("x", encoding="utf-8").write("\n".join(notices))
+    with (payload / "THIRD-PARTY-NPM-LICENSES.txt").open("x", encoding="utf-8") as output:
+        output.write("\n".join(notices))
     dist = web / "dist"
     files = [dist / "index.html", dist / "live.html", *sorted((dist / "assets").iterdir())]
     for path in files:

@@ -3,6 +3,8 @@
 import importlib.util
 from pathlib import Path
 import unittest
+import tempfile
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location("sbom", Path(__file__).with_name("collect-candidate-sbom.py"))
 sbom = importlib.util.module_from_spec(spec)
@@ -52,6 +54,21 @@ class Contract(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "VCS metadata"):
             sbom.linked_binary(info(), "ccp-console", REVISION, "amd64",
                                "go1.27.4", SUMS, source_archive=True)
+
+    def test_ambiguous_build_info_rejected_before_inspection(self):
+        with tempfile.TemporaryDirectory() as td:
+            installed = Path(td)
+            metadata = installed / "BUILD-INFO.txt"
+            root = {"version": "candidate-" + REVISION}
+            valid = (f"source_sha={REVISION}\nversion={root['version']}\nos=linux\narch=amd64\n"
+                     "cgo_enabled=0\nproduction=false\ngo_version=go1.27.4\n")
+            for bad in (valid + "source_sha=" + REVISION + "\n", valid + "missing_separator\n", valid + "=empty_key\n"):
+                with self.subTest(bad=bad):
+                    metadata.write_text(bad)
+                    with mock.patch.object(sbom.subprocess, "check_output") as inspect:
+                        with self.assertRaisesRegex(sbom.verify.InvalidCandidate, "invalid_build_info"):
+                            sbom.collect_tree(installed, REVISION, "amd64", SUMS, root)
+                        inspect.assert_not_called()
 
     def test_duplicate_build_setting(self):
         with self.assertRaisesRegex(ValueError, "invalid binary setting"):

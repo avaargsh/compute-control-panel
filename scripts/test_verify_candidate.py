@@ -125,6 +125,16 @@ class CandidateTest(unittest.TestCase):
                 self.prepare(self.files(**info))
                 self.denied("build_identity_mismatch")
 
+    def test_duplicate_build_info_even_with_consistent_checksums(self):
+        files = self.files()
+        files["BUILD-INFO.txt"] += f"source_sha={REVISION}\n".encode()
+        files["SHA256SUMS"] = "".join(
+            f"{hashlib.sha256(data).hexdigest()}  ./{name}\n"
+            for name, data in sorted(files.items()) if name != "SHA256SUMS"
+        ).encode()
+        self.prepare(files)
+        self.denied("invalid_build_info")
+
     def test_missing_required_binary(self):
         files = self.files()
         del files["bin/ccp-console"]

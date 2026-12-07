@@ -101,14 +101,19 @@ def verify_manifest(staged, hashes):
         reject("manifest_mismatch")
 
 
-def verify_metadata(staged, hashes, revision, arch, version):
-    verify_manifest(staged, hashes)
+def read_build_info(path):
     info = {}
-    for line in read_metadata(staged / "BUILD-INFO.txt").splitlines():
+    for line in read_metadata(path).splitlines():
         key, sep, value = line.partition("=")
-        if not sep or key in info:
+        if not key or not sep or key in info:
             reject("invalid_build_info")
         info[key] = value
+    return info
+
+
+def verify_metadata(staged, hashes, revision, arch, version):
+    verify_manifest(staged, hashes)
+    info = read_build_info(staged / "BUILD-INFO.txt")
     # Match internal/migrate.Load: valid filenames and a contiguous sequence
     # starting at 0001. A checksummed but un-installable bundle is not valid.
     versions = sorted(int(match[1]) for name in hashes if (match := MIGRATION.fullmatch(name)))

@@ -36,7 +36,8 @@ def properties(**values):
 def digest_field(value):
     return [{"alg": "SHA-256", "content": value}]
 
-def linked_binary(build_info, name, revision, arch, go_version, sums, *, source_archive=False):
+def linked_binary(build_info, name, revision, arch, go_version, sums, *,
+                  source_archive=False, expected_tags=None):
     modules = licenses.dependencies(build_info, go_version)
     settings = {}
     command = None
@@ -63,6 +64,8 @@ def linked_binary(build_info, name, revision, arch, go_version, sums, *, source_
             raise ValueError("unexpected VCS metadata in source-archive image")
     else:
         expected.update({"vcs.revision": revision, "vcs.modified": "false"})
+    if expected_tags is not None:
+        expected["-tags"] = expected_tags
     if any(settings.get(key) != value for key, value in expected.items()):
         raise ValueError("binary build identity mismatch")
     for (module, version), checksum in modules.items():
@@ -90,7 +93,7 @@ def collect(archive, revision, digest, artifact_id, sums):
 def collect_release(installed, revision, version, sums):
     if not re.fullmatch(r"[0-9a-f]{40}", revision) or not re.fullmatch(verify.SEMVER, version):
         raise ValueError("invalid release identity")
-    info = dict(line.split("=", 1) for line in (installed / "BUILD-INFO.txt").read_text().splitlines())
+    info = verify.read_build_info(installed / "BUILD-INFO.txt")
     arch = info["arch"]
     if not re.fullmatch(r"[a-z0-9]+", arch):
         raise ValueError("invalid release architecture")
@@ -102,10 +105,10 @@ def collect_release(installed, revision, version, sums):
 
 
 def collect_tree(installed, revision, arch, sums, root, *,
-                 binary_names=licenses.BINARIES, source_archive=False,
+                 binary_names=licenses.BINARIES, source_archive=False, expected_tags=None,
                  scope="linked Go binaries only", **binding):
     components, edges, linked = [], [], {}
-    info = dict(line.split("=", 1) for line in (installed / "BUILD-INFO.txt").read_text().splitlines())
+    info = verify.read_build_info(installed / "BUILD-INFO.txt")
     if any(info.get(key) != value for key, value in {
             "source_sha": revision, "version": root["version"], "os": "linux",
             "arch": arch, "cgo_enabled": "0", "production": "false"}.items()):
@@ -122,7 +125,8 @@ def collect_tree(installed, revision, arch, sums, root, *,
         if file.is_symlink() or not file.is_file():
             raise ValueError("missing built binary: " + name)
         raw = subprocess.check_output(["go", "version", "-m", str(file)], text=True)
-        modules = linked_binary(raw, name, revision, arch, go_version, sums, source_archive=source_archive)
+        modules = linked_binary(raw, name, revision, arch, go_version, sums,
+                                source_archive=source_archive, expected_tags=expected_tags)
         binary_ref = "binary:" + name
         binaries.append(binary_ref)
         components.append({"type": "application", "bom-ref": binary_ref, "name": name,

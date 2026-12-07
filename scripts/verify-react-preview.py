@@ -19,12 +19,7 @@ ARCHIVE = re.compile(r"ccp-react-preview-([0-9a-f]{40})-linux-([a-z0-9]+)\.tar\.
 
 def check_info(staged, hashes, revision, arch):
     base.verify_manifest(staged, hashes)
-    info = {}
-    for line in base.read_metadata(staged / "BUILD-INFO.txt").splitlines():
-        key, sep, value = line.partition("=")
-        if not sep or key in info:
-            base.reject("invalid_build_info")
-        info[key] = value
+    info = base.read_build_info(staged / "BUILD-INFO.txt")
     version = "react-preview-" + revision
     fixed = {"source_sha": revision, "version": version, "os": "linux", "arch": arch,
              "cgo_enabled": "0", "production": "false", "legal_approval": "false"}

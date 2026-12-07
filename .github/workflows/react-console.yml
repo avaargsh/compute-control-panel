@@ -6,6 +6,16 @@ on:
     branches: ["staging/facility-trusted-writer-20261207"]
     paths:
       - 'web/**'
+      - 'scripts/package-react-preview.sh'
+      - 'scripts/package-react-container.sh'
+      - 'scripts/collect-react-preview.py'
+      - 'scripts/verify-react-preview.py'
+      - 'scripts/test-react-preview.py'
+      - 'scripts/collect-release-licenses.py'
+      - 'scripts/collect-candidate-sbom.py'
+      - 'scripts/test-collect-candidate-sbom.py'
+      - 'scripts/verify-candidate.py'
+      - 'scripts/test_verify_candidate.py'
       - '.github/workflows/react-console.yml'
   pull_request:
     paths:
@@ -30,6 +40,7 @@ on:
       - 'scripts/test-react-preview.py'
       - 'scripts/collect-release-licenses.py'
       - 'scripts/collect-candidate-sbom.py'
+      - 'scripts/test-collect-candidate-sbom.py'
       - 'scripts/verify-candidate.py'
       - 'scripts/release-sbom-schema-ci.sh'
       - 'scripts/validate-sbom-schema.py'
