@@ -92,3 +92,47 @@ describe("observation freshness and display semantics", () => {
     expect(() => validateSnapshot(snapshot([duplicate, { ...duplicate, resource: { ...duplicate.resource, resource_version: "43" } }]))).toThrow(ObservationConflictError);
   });
 });
+
+
+describe("observation wire boundary", () => {
+  it.each([
+    { namespace: 1 },
+    { uid: { invalid: "uid" } },
+    { node_uid: [] },
+    { resource_version: null },
+  ])("rejects non-string optional resource identity %o", (fields) => {
+    const value = item();
+    expect(() => validateSnapshot({
+      ...snapshot([]),
+      items: [{ ...value, resource: { ...value.resource, ...fields } }],
+    })).toThrow("invalid observation item");
+  });
+
+  it.each([
+    [null],
+    [[]],
+    [{ resource_name: { invalid: "resource" }, capacity: "8", allocatable: "7" }],
+    [{ resource_name: "nvidia.com/gpu", capacity: 8, allocatable: 7 }],
+    [{ resource_name: "nvidia.com/gpu", capacity: "8" }],
+  ])("rejects malformed quantity wire shape %o", (reported_quantity) => {
+    expect(() => validateSnapshot({
+      ...snapshot([]),
+      items: [{ ...item(), reported_quantity }],
+    })).toThrow("invalid observation item");
+  });
+
+  it("preserves string-based unverified quantities and optional evidence", () => {
+    const quantity = { resource_name: "nvidia.com/gpu", capacity: "", allocatable: "0" };
+    const value = item({ reported_quantity: quantity });
+    expect(validateSnapshot(snapshot([value]))).toEqual(snapshot([value]));
+    expect(deriveQuantityState(quantity).kind).toBe("UNVERIFIED");
+    expect(validateSnapshot(snapshot([item()]))).toEqual(snapshot([item()]));
+  });
+
+  it("does not coerce non-string quantity values into valid reported counts", () => {
+    const malformed = {
+      resource_name: "nvidia.com/gpu", capacity: 8, allocatable: 7,
+    } as unknown as NonNullable<ObservationItem["reported_quantity"]>;
+    expect(deriveQuantityState(malformed).kind).toBe("UNVERIFIED");
+  });
+});

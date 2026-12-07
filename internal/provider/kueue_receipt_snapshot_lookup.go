@@ -69,16 +69,22 @@ func preDeleteSnapshotMatchesDRAReceipt(snapshot KueuePreDeleteDRASnapshot, tena
 // this method does not establish receipt provenance, physical release,
 // Allocation RELEASED, or cost finality.
 func (s *MemoryKueueJobBindingStore) GetPreDeleteDRASnapshotForReceipt(
-	tenantID, providerID string, event DRAUnprepareEvent,
+	ctx context.Context, tenantID, providerID string, event DRAUnprepareEvent,
 ) (KueuePreDeleteDRASnapshot, bool, error) {
 	if err := s.usable(); err != nil {
 		return KueuePreDeleteDRASnapshot{}, false, err
 	}
-	if !validDRAReceiptSnapshotLookup(tenantID, providerID, event) {
+	if ctx == nil || !validDRAReceiptSnapshotLookup(tenantID, providerID, event) {
 		return KueuePreDeleteDRASnapshot{}, false, ErrUncorrelatedDRAUnprepare
+	}
+	if err := ctx.Err(); err != nil {
+		return KueuePreDeleteDRASnapshot{}, false, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return KueuePreDeleteDRASnapshot{}, false, err
+	}
 
 	var found KueuePreDeleteDRASnapshot
 	matched := false
@@ -93,6 +99,9 @@ func (s *MemoryKueueJobBindingStore) GetPreDeleteDRASnapshotForReceipt(
 		}
 		found, matched = snapshot, true
 	}
+	if err := ctx.Err(); err != nil {
+		return KueuePreDeleteDRASnapshot{}, false, err
+	}
 	if !matched || !preDeleteSnapshotMatchesDRAReceipt(found, tenantID, providerID, event) {
 		return KueuePreDeleteDRASnapshot{}, false, nil
 	}
@@ -102,16 +111,20 @@ func (s *MemoryKueueJobBindingStore) GetPreDeleteDRASnapshotForReceipt(
 // GetPreDeleteDRASnapshotForReceipt is the durable counterpart of the memory
 // lookup. LIMIT 2 is deliberate: a duplicate historical Claim/Pod identity is
 // ambiguous and must not be resolved by choosing an arbitrary operation row.
+// The query inherits the caller deadline and is independently bounded.
 func (s *PostgresKueueJobBindingStore) GetPreDeleteDRASnapshotForReceipt(
-	tenantID, providerID string, event DRAUnprepareEvent,
+	ctx context.Context, tenantID, providerID string, event DRAUnprepareEvent,
 ) (KueuePreDeleteDRASnapshot, bool, error) {
 	if err := s.usable(); err != nil {
 		return KueuePreDeleteDRASnapshot{}, false, err
 	}
-	if !validDRAReceiptSnapshotLookup(tenantID, providerID, event) {
+	if ctx == nil || !validDRAReceiptSnapshotLookup(tenantID, providerID, event) {
 		return KueuePreDeleteDRASnapshot{}, false, ErrUncorrelatedDRAUnprepare
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), kueueBindingQueryTimeout)
+	if err := ctx.Err(); err != nil {
+		return KueuePreDeleteDRASnapshot{}, false, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, kueueBindingQueryTimeout)
 	defer cancel()
 
 	query := "SELECT " + kueuePreDeleteSnapshotColumns +
@@ -139,6 +152,9 @@ func (s *PostgresKueueJobBindingStore) GetPreDeleteDRASnapshotForReceipt(
 	}
 	if err := rows.Err(); err != nil {
 		return KueuePreDeleteDRASnapshot{}, false, fmt.Errorf("iterate pre-delete DRA receipt snapshots: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return KueuePreDeleteDRASnapshot{}, false, err
 	}
 	if !matched || !preDeleteSnapshotMatchesDRAReceipt(found, tenantID, providerID, event) {
 		return KueuePreDeleteDRASnapshot{}, false, nil
