@@ -273,6 +273,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path, help="candidate .tar.gz with adjacent .sha256")
     parser.add_argument("--expect-source", required=True, help="40-character SHA from the trusted CI run")
+    parser.add_argument("--expect-archive-sha256",
+                        help="independently trusted lowercase SHA-256 of the archive, not its sidecar")
     parser.add_argument("--extract-to", type=Path, help="existing trusted directory; creates a new candidate subdirectory")
     parser.add_argument("--expect-version", help="explicit trusted stable release version; default verifies candidates only")
     parser.add_argument("--release-public-key", type=Path, help="independently trusted Ed25519 public key PEM")
@@ -283,7 +285,8 @@ def main():
     try:
         revision, arch, migrations = verify_candidate(args.archive, args.expect_source, args.extract_to,
             expected_version=args.expect_version, public_key=args.release_public_key,
-            signature=args.release_signature, key_fingerprint=args.release_key_fingerprint)
+            signature=args.release_signature, key_fingerprint=args.release_key_fingerprint,
+            expected_archive_sha256=args.expect_archive_sha256)
     except InvalidCandidate as error:
         parser.exit(1, f"{marker}=FAIL reason={error}\n")
     except FileExistsError:
