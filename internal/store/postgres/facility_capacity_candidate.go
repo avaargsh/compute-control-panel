@@ -383,8 +383,22 @@ func (r *Repository) reserveSignedFacilityCandidate(ctx context.Context, p facil
 	return r.reserveOrCommitFacilityWithSignedCandidate(ctx, p, false, &facilitySignedReservation{evidence: v, mapping: mapping})
 }
 
+// reserveSignedFacilityPermitCandidate is a private integration rehearsal.
+// It does not grant the runtime writer access to the claim or ledger tables.
+// The same transaction consumes the exact permit and writes all domain rows.
+func (r *Repository) reserveSignedFacilityPermitCandidate(ctx context.Context, p facilityReserveRequest, v observation.VerifiedFacilityAssessment, mapping *facility.CanonicalMapping, permitID string) (bool, error) {
+	if !validSHA256Digest(permitID) || !v.Allocation().Valid() || mapping.Digest() == "" {
+		return false, errFacilityFence
+	}
+	return r.reserveOrCommitFacilityWithPermitCandidate(ctx, p, false, &facilitySignedReservation{evidence: v, mapping: mapping}, permitID)
+}
+
 func (r *Repository) reserveOrCommitFacilityWithSignedCandidate(ctx context.Context, p facilityReserveRequest, commit bool, signed *facilitySignedReservation) (bool, error) {
-	if commit && signed != nil {
+	return r.reserveOrCommitFacilityWithPermitCandidate(ctx, p, commit, signed, "")
+}
+
+func (r *Repository) reserveOrCommitFacilityWithPermitCandidate(ctx context.Context, p facilityReserveRequest, commit bool, signed *facilitySignedReservation, permitID string) (bool, error) {
+	if (commit && signed != nil) || (permitID != "" && signed == nil) {
 		return false, errFacilityFence
 	}
 	requestDigest, err := signedFacilityRequestDigest(signed)
@@ -434,6 +448,19 @@ func (r *Repository) reserveOrCommitFacilityWithSignedCandidate(ctx context.Cont
 				return false, errFacilityFence
 			}
 			historicalApproval = proof.signedApproval
+		}
+		if permitID != "" {
+			// Exact historical replay also binds the spent permit. Neither
+			// an unused replacement nor a foreign permit can replay a hold.
+			var claimed string
+			err := tx.QueryRowContext(ctx, `SELECT permit_id FROM public.compute_facility_reservation_permit_claims
+				WHERE allocation_id=$1`, p.AllocationID).Scan(&claimed)
+			if errors.Is(err, sql.ErrNoRows) || (err == nil && claimed != permitID) {
+				return false, ErrIdempotencyConflict
+			}
+			if err != nil {
+				return false, err
+			}
 		}
 		if !commit || existingState == "COMMITTED" {
 			return false, tx.Commit()
@@ -574,6 +601,21 @@ func (r *Repository) reserveOrCommitFacilityWithSignedCandidate(ctx context.Cont
 			return false, err
 		}
 		return true, nil
+	}
+	if permitID != "" {
+		demandDigest, err := facilityReservationDemandSetDigest(p)
+		if err != nil {
+			return false, err
+		}
+		// Authority, scope, current signed evidence and all budgets have
+		// been checked under locks. Claim immediately before writing; any
+		// subsequent error, including at deferred commit, rolls back both.
+		if _, err := tx.ExecContext(ctx, `SELECT public.compute_facility_claim_reservation_permit(
+			$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+			permitID, signedProof.pin.FacilityID, p.AllocationID, p.WorkloadID, p.TenantID, p.ProviderID,
+			p.Generation, create.ID, requestDigest, signed.mapping.Digest(), demandDigest); err != nil {
+			return false, err
+		}
 	}
 	for i, d := range demands {
 		l := locked[i]

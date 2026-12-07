@@ -140,6 +140,13 @@ func checkSignedFacilityReservation(t *testing.T, ctx context.Context, db *sql.D
 			VALUES($1,$2,$3,$4,$5,'sha256:' || repeat('c',64),clock_timestamp()-interval '1 minute',clock_timestamp()+interval '10 minutes')`,
 			facilityID, signer.Role, signer.AuthorityID, signer.KeyID, signer.PublicKeySHA256)
 	}
+	if os.Getenv("CCP_FACILITY_PERMIT_E2E_TEST") == "1" {
+		if os.Getenv("CCP_FACILITY_SINGLE_WRITER_TEST") != "1" {
+			t.Fatal("permit rehearsal requires empty-ledger single writer cutover")
+		}
+		checkFacilityReservationPermitE2ECandidate(t, ctx, db, r, facilityID, requests, vs, m, permitEvidence)
+		return
+	}
 	changedSigner := registered
 	changedSigner[0].PublicKeySHA256 = "sha256:" + fmt.Sprintf("%064x", 1)
 	tx, err := db.BeginTx(ctx, nil)
