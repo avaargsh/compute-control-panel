@@ -2,7 +2,8 @@ name: Go validation
 
 on:
   push:
-    branches: [main, "feat/go-foundation"]
+    # Validate the isolated facility candidate without advancing the Draft PR.
+    branches: [main, "feat/go-foundation", "staging/facility-trusted-writer-20261207"]
   pull_request:
 
 concurrency:
@@ -443,6 +444,7 @@ jobs:
           grep -F 'facility_reservation_permit_storage=PASS postgres=real verifier=restricted writer_issue=denied ledger_insert=denied exact_binding=persisted demand_tampering=distinct expiry=bounded mutation=denied consumption=unimplemented production=false' "$log"
           grep -F 'facility_reservation_permit_authority_pin=PASS postgres=real workload_version=exact allocation_version=exact workload_request=exact create_request=exact project_scope=exact pool_scope=exact rollback=true production=false' "$log"
           grep -F 'facility_reservation_permit_claim=PASS postgres=real exact_binding=required expiry=denied revoked=denied revocation_lock=observed rollback=verified concurrent_claims=one_winner replay=denied runtime_execute=denied ledger_rows=0 production=false' "$log"
+          grep -F 'facility_reservation_permit_commit_authority=PASS postgres=real post_claim_drift=6 immediate_fence=denied deferred_commit=denied rollback=verified production=false' "$log"
           grep -F 'facility_reservation_permit_commit_fence=PASS postgres=real orphan=denied raw=denied partial=denied watts_tampering=denied digest_tampering=denied oversubscribed=denied complete_fixture=validated mutation=denied rollback=verified runtime_admission=false production=false' "$log"
           grep -F 'facility_reservation_verifier=PASS postgres=real login=restricted signatures=4 tampered=denied foreign=denied missing_domain=denied underreport=denied stale_revision=denied expired=denied mapping=required expiry=bounded authority_mutation=denied ledger_access=denied permit=issued production=false' "$log"
           grep -F 'facility_reservation_verifier_revoked=PASS postgres=real signer_revocation=denied production=false' "$log"
@@ -469,6 +471,7 @@ jobs:
             psql --host=127.0.0.1 --username=postgres --dbname=ccp_facility_cross_ledger_ci --set=ON_ERROR_STOP=1 --single-transaction --file="migrations/candidates/$ddl.sql"
           done
           CCP_FACILITY_PERMIT_E2E_TEST=1 CCP_FACILITY_PERMIT_RUNTIME_TEST=1 go test -race -count=1 -v -run '^TestSignedFacilityGlobalReservationCandidatePostgres$' ./internal/store/postgres | tee "$log"
+          grep -F 'facility_reservation_consumer_expiry=PASS postgres=real verifier=restricted writer=restricted short_lifetime=bounded function_return=true deferred_commit=denied expired_retry=denied production=false' "$log"
           grep -F 'facility_reservation_consumer=PASS postgres=real login=restricted owner=nologin raw_insert=denied private_claim=denied verifier_execute=denied admin_execute=denied foreign=denied demand_tampering=denied drift=denied deferred_fence=denied rollback=verified winners=1 power_held=8000 cooling_held=8000 revoked_new=denied historical_replay=no_write telemetry=fixture production=false' "$log"
           grep -Eq '^--- PASS: TestSignedFacilityGlobalReservationCandidatePostgres ' "$log"
           if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
@@ -480,6 +483,7 @@ jobs:
             psql --host=127.0.0.1 --username=postgres --dbname=ccp_facility_cross_ledger_ci --set=ON_ERROR_STOP=1 --single-transaction --file="migrations/candidates/$ddl.sql"
           done
           CCP_FACILITY_PERMIT_E2E_TEST=1 CCP_FACILITY_PERMIT_RUNTIME_TEST=1 CCP_FACILITY_PERMIT_SIGNED_TELEMETRY_TEST=1 go test -race -count=1 -v -run '^TestSignedFacilityGlobalReservationCandidatePostgres$' ./internal/store/postgres | tee "$log"
+          grep -F 'facility_reservation_consumer_expiry=PASS postgres=real verifier=restricted writer=restricted short_lifetime=bounded function_return=true deferred_commit=denied expired_retry=denied production=false' "$log"
           grep -F 'facility_reservation_consumer_signed_telemetry=PASS postgres=real signatures=ed25519 sample=synthetic login=restricted source_lock=observed sample_lock=observed signature_tampering=denied payload_tampering=denied projection_drift=denied source_revocation=denied winners=1 power_held=8000 cooling_held=8000 replay=no_write production=false' "$log"
           grep -Eq '^--- PASS: TestSignedFacilityGlobalReservationCandidatePostgres ' "$log"
           if grep -F -- '--- SKIP:' "$log"; then exit 1; fi

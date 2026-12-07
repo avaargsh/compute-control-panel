@@ -17,26 +17,13 @@ CREATE TRIGGER facility_permit_claim_immutable BEFORE UPDATE OR DELETE OR TRUNCA
     ON public.compute_facility_reservation_permit_claims FOR EACH STATEMENT
     EXECUTE FUNCTION public.compute_facility_permit_immutable();
 
-CREATE FUNCTION public.compute_facility_claim_reservation_permit(
-    p_permit_id TEXT, p_facility_id TEXT, p_allocation_id TEXT, p_workload_id TEXT,
-    p_tenant_id TEXT, p_provider_id TEXT, p_generation BIGINT, p_create_operation_id TEXT,
-    p_signed_request_digest TEXT, p_mapping_digest TEXT, p_demand_set_digest TEXT
+-- Reuse the exact authority pin at claim and deferred validation. Keeping
+-- this private SECURITY INVOKER helper avoids a second authority contract.
+CREATE FUNCTION public.compute_facility_lock_permit_authority(
+    permit public.compute_facility_reservation_permits
 ) RETURNS void
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
-DECLARE
-    permit public.compute_facility_reservation_permits%ROWTYPE;
-    approval public.compute_facility_mapping_approvals%ROWTYPE;
-    claimed TIMESTAMPTZ;
 BEGIN
-    SELECT p.* INTO permit FROM public.compute_facility_reservation_permits p
-    WHERE ROW(p.permit_id,p.facility_id,p.allocation_id,p.workload_id,p.tenant_id,p.provider_id,
-              p.desired_generation,p.create_operation_id,p.signed_request_digest,p.mapping_digest,p.demand_set_digest)
-        = ROW(p_permit_id,p_facility_id,p_allocation_id,p_workload_id,p_tenant_id,p_provider_id,
-              p_generation,p_create_operation_id,p_signed_request_digest,p_mapping_digest,p_demand_set_digest);
-    IF NOT FOUND THEN
-        RAISE EXCEPTION 'facility permit binding not current' USING ERRCODE='55000';
-    END IF;
-
     -- Match the established global ledger lock order. A concurrent CREATE
     -- writer may use operation-first locking, so do not wait on its row.
     PERFORM 1 FROM public.compute_workloads w
@@ -74,6 +61,32 @@ BEGIN
     IF NOT FOUND THEN
         RAISE EXCEPTION 'facility permit CREATE not current' USING ERRCODE='55000';
     END IF;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.compute_facility_lock_permit_authority(
+    public.compute_facility_reservation_permits) FROM PUBLIC;
+
+CREATE FUNCTION public.compute_facility_claim_reservation_permit(
+    p_permit_id TEXT, p_facility_id TEXT, p_allocation_id TEXT, p_workload_id TEXT,
+    p_tenant_id TEXT, p_provider_id TEXT, p_generation BIGINT, p_create_operation_id TEXT,
+    p_signed_request_digest TEXT, p_mapping_digest TEXT, p_demand_set_digest TEXT
+) RETURNS void
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
+DECLARE
+    permit public.compute_facility_reservation_permits%ROWTYPE;
+    approval public.compute_facility_mapping_approvals%ROWTYPE;
+    claimed TIMESTAMPTZ;
+BEGIN
+    SELECT p.* INTO permit FROM public.compute_facility_reservation_permits p
+    WHERE ROW(p.permit_id,p.facility_id,p.allocation_id,p.workload_id,p.tenant_id,p.provider_id,
+              p.desired_generation,p.create_operation_id,p.signed_request_digest,p.mapping_digest,p.demand_set_digest)
+        = ROW(p_permit_id,p_facility_id,p_allocation_id,p_workload_id,p_tenant_id,p_provider_id,
+              p_generation,p_create_operation_id,p_signed_request_digest,p_mapping_digest,p_demand_set_digest);
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'facility permit binding not current' USING ERRCODE='55000';
+    END IF;
+
+    PERFORM public.compute_facility_lock_permit_authority(permit);
     SELECT a.* INTO approval FROM public.compute_facility_mapping_approvals a
     WHERE a.facility_id=permit.facility_id AND a.mapping_digest=permit.mapping_digest
     FOR SHARE;

@@ -35,6 +35,8 @@ GRANT INSERT (allocation_id,workload_id,tenant_id,provider_id,desired_generation
     ON public.compute_facility_capacity_reservations TO ccp_facility_consumer_owner_candidate;
 GRANT EXECUTE ON FUNCTION public.compute_facility_claim_reservation_permit(
     TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,BIGINT,TEXT,TEXT,TEXT,TEXT) TO ccp_facility_consumer_owner_candidate;
+GRANT EXECUTE ON FUNCTION public.compute_facility_lock_permit_authority(
+    public.compute_facility_reservation_permits) TO ccp_facility_consumer_owner_candidate;
 
 -- Row locks are not mutation authority, including for the function owner.
 CREATE FUNCTION public.compute_facility_consumer_lock_only() RETURNS trigger

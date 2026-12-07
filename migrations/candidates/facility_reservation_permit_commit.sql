@@ -73,6 +73,10 @@ BEGIN
     SELECT * INTO STRICT c FROM public.compute_facility_reservation_permit_claims
         WHERE allocation_id=NEW.allocation_id;
     SELECT * INTO STRICT p FROM public.compute_facility_reservation_permits WHERE permit_id=c.permit_id;
+    -- Locks exclude changes by other transactions, not mutations by this
+    -- transaction itself. Recheck the exact accepted authority at each
+    -- deferred fence execution, before taking approval/domain locks.
+    PERFORM public.compute_facility_lock_permit_authority(p);
     SELECT * INTO STRICT a FROM public.compute_facility_mapping_approvals WHERE facility_id=p.facility_id FOR SHARE;
 
     -- Go's v1 digest is compact JSON in struct-field order. The signed
@@ -147,6 +151,10 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION public.compute_facility_permit_commit_fence() FROM PUBLIC;
+-- This is the final deferred check for the trusted transaction owner.
+-- PostgreSQL permits SET CONSTRAINTS ... IMMEDIATE before COMMIT: these
+-- triggers are not an unskippable wall-clock hook for arbitrary SQL clients.
+-- Do not issue the runtime credentials to untrusted tenants.
 CREATE CONSTRAINT TRIGGER facility_permit_claim_complete AFTER INSERT
     ON public.compute_facility_reservation_permit_claims DEFERRABLE INITIALLY DEFERRED
     FOR EACH ROW EXECUTE FUNCTION public.compute_facility_permit_commit_fence();

@@ -13,7 +13,7 @@ import (
 	"github.com/avaargsh/compute-control-panel/internal/pgtest"
 )
 
-func checkFacilityReservationConsumerCandidate(t *testing.T, ctx context.Context, admin, writer, verifier *sql.DB, facilityID string, requests []facilityReserveRequest, verified []observation.VerifiedFacilityAssessment, mapping *facility.CanonicalMapping, permits []facilityIssuedPermitCandidate, ddl string, signedTelemetry bool) {
+func checkFacilityReservationConsumerCandidate(t *testing.T, ctx context.Context, admin, writer, verifier *sql.DB, facilityID string, requests []facilityReserveRequest, verified []observation.VerifiedFacilityAssessment, mapping *facility.CanonicalMapping, permits []facilityIssuedPermitCandidate, ddl string, signedTelemetry bool, evidence facilityPermitEvidenceCandidate) {
 	t.Helper()
 	if err := pgtest.ExecCatalog(ctx, admin, ddl); err != nil {
 		t.Fatal(err)
@@ -46,6 +46,7 @@ func checkFacilityReservationConsumerCandidate(t *testing.T, ctx context.Context
 	for _, db := range []*sql.DB{writer, verifier} {
 		for _, query := range []string{
 			"SET ROLE ccp_facility_consumer_owner_candidate",
+			"SELECT public.compute_facility_lock_permit_authority(NULL::public.compute_facility_reservation_permits)",
 			"INSERT INTO public.compute_facility_capacity_reservations (allocation_id) VALUES ('forged')",
 			"INSERT INTO public.compute_facility_reservation_permit_claims (permit_id,allocation_id) VALUES ('forged','forged')",
 			"SELECT receipt_plan FROM public.compute_facility_reservation_permits",
@@ -94,6 +95,11 @@ func checkFacilityReservationConsumerCandidate(t *testing.T, ctx context.Context
 	if created, err := consumeFacilityReservationPermitCandidate(ctx, writer, changed, verified[0], mapping, permits[0].id); created || !facilityCutoverError(err, "55000", "facility consumer permit binding not current") {
 		t.Fatalf("changed demand accepted: %t %v", created, err)
 	}
+	// Generate a fresh short-lived permit through the actual independent
+	// Go verifier, not a raw administrative INSERT or rewritten attestation.
+	checkFacilityConsumerExpiryCandidate(t, ctx, writer, verifier, requests[0], verified[0], mapping, evidence, args)
+	assertAbsent()
+
 	// A real runtime transaction can be aborted after both claim and INSERT.
 	// Explicitly use a hostile search path; only schema-qualified objects
 	// and pg_catalog routines are allowed inside the definer.

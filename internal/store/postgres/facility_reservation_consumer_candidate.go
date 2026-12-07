@@ -11,6 +11,8 @@ import (
 // The isolated candidate exposes only the exact permit binding. No receipt
 // fields or watts are supplied by the runtime connection. In particular,
 // success is reported only after the deferred database fences commit.
+// The trusted service owns this transaction, never allowing a caller to
+// force the deferred checks early or hold it open after validation.
 func consumeFacilityReservationPermitCandidate(ctx context.Context, db *sql.DB, p facilityReserveRequest, verified observation.VerifiedFacilityAssessment, mapping *facility.CanonicalMapping, permitID string) (bool, error) {
 	if db == nil || !validSHA256Digest(permitID) || !verified.Allocation().Valid() || mapping.Digest() == "" {
 		return false, errFacilityFence

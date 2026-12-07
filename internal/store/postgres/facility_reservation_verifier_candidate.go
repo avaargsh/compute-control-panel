@@ -39,10 +39,16 @@ type facilityIssuedPermitCandidate struct {
 // arbitrary raw INSERT by a compromised verifier is not cryptographically
 // prevented by this Go helper.
 func issueFacilityReservationPermitCandidate(ctx context.Context, db *sql.DB, p facilityReserveRequest, mapping *facility.CanonicalMapping, evidence facilityPermitEvidenceCandidate) (facilityIssuedPermitCandidate, error) {
+	return issueFacilityReservationPermitWithLifetimeCandidate(ctx, db, p, mapping, evidence, time.Minute)
+}
+
+// A trusted service may shorten, but never extend, the candidate's issuance
+// window. Every independently derived evidence deadline still takes priority.
+func issueFacilityReservationPermitWithLifetimeCandidate(ctx context.Context, db *sql.DB, p facilityReserveRequest, mapping *facility.CanonicalMapping, evidence facilityPermitEvidenceCandidate, lifetime time.Duration) (facilityIssuedPermitCandidate, error) {
 	deny := func(err error) (facilityIssuedPermitCandidate, error) {
 		return facilityIssuedPermitCandidate{}, err
 	}
-	if ctx == nil || db == nil || mapping.Digest() == "" {
+	if ctx == nil || db == nil || mapping.Digest() == "" || lifetime <= 0 || lifetime > time.Minute {
 		return deny(errFacilityFence)
 	}
 	demands, err := canonicalFacilityDemands(p)
@@ -131,7 +137,7 @@ func issueFacilityReservationPermitCandidate(ctx context.Context, db *sql.DB, p 
 	if err := tx.QueryRowContext(ctx, "SELECT pg_catalog.clock_timestamp()").Scan(&now); err != nil {
 		return deny(err)
 	}
-	if capped := now.Add(time.Minute); capped.Before(expires) {
+	if capped := now.Add(lifetime); capped.Before(expires) {
 		expires = capped
 	}
 	if !verified.FreshAt(now) || !now.Before(expires) {

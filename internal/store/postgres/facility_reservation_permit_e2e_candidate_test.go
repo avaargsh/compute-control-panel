@@ -67,7 +67,7 @@ func checkFacilityReservationPermitE2ECandidate(t *testing.T, ctx context.Contex
 		}
 	}
 	if os.Getenv("CCP_FACILITY_PERMIT_RUNTIME_TEST") == "1" {
-		checkFacilityReservationConsumerCandidate(t, ctx, admin, writer.db, verifier, facilityID, requests, verified, mapping, permits, readDDL("facility_reservation_consumer"), signedTelemetry)
+		checkFacilityReservationConsumerCandidate(t, ctx, admin, writer.db, verifier, facilityID, requests, verified, mapping, permits, readDDL("facility_reservation_consumer"), signedTelemetry, evidence[0])
 		return
 	}
 	denyState := func(created bool, err error, code string) {
