@@ -823,8 +823,12 @@ func checkSignedFacilityMappingGate(t *testing.T, ctx context.Context, db *sql.D
 		func(b *observation.ThermalAllocationBinding) { b.AllocationVersion++ },
 		func(b *observation.ThermalAllocationBinding) { b.CreateVersion++ },
 		func(b *observation.ThermalAllocationBinding) { b.CreateOperationID += "-foreign" },
-		func(b *observation.ThermalAllocationBinding) { b.WorkloadRequestDigest = "sha256:" + strings.Repeat("a", 64) },
-		func(b *observation.ThermalAllocationBinding) { b.CreateRequestDigest = "sha256:" + strings.Repeat("b", 64) },
+		func(b *observation.ThermalAllocationBinding) {
+			b.WorkloadRequestDigest = "sha256:" + strings.Repeat("a", 64)
+		},
+		func(b *observation.ThermalAllocationBinding) {
+			b.CreateRequestDigest = "sha256:" + strings.Repeat("b", 64)
+		},
 	} {
 		stale := b
 		change(&stale)
