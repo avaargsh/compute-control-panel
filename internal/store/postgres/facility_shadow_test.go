@@ -231,6 +231,10 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 	if v0.Assessment().Outcome != observation.FacilityBudgetWithinDeclared || v1.Assessment().Outcome != observation.FacilityBudgetWithinDeclared {
 		t.Fatal("concurrent demands must independently fit")
 	}
+	if mode == "signed-mapping" {
+		checkSignedFacilityMappingGate(t, ctx, db, facility, v0)
+		return
+	}
 	deny(v0, ErrThermalShadowUnproven)
 	preview(v0, FacilityShadowUnknown, FacilityShadowEvidenceUnproven, ErrThermalShadowUnproven)
 	preview(observation.VerifiedFacilityAssessment{}, FacilityShadowUnknown, FacilityShadowEvidenceUnproven, ErrThermalShadowUnproven)
@@ -736,4 +740,108 @@ func checkCrossLedgerNegativeControl(t *testing.T, ctx context.Context, db *sql.
 		t.Fatalf("shadow charges=%d/%d err=%v", shadowPower, shadowCooling, err)
 	}
 	t.Log("facility_cross_ledger_negative_control=REPRODUCED postgres=real effective_budget=12000 independent_global=8000 independent_shadow=8000 combined=16000 unified_capacity=false production=false")
+}
+
+// TestSignedFacilityMappingGateCandidatePostgres uses the same signed fixture
+// as the shadow negative control but creates no accounting entries.
+func TestSignedFacilityMappingGateCandidatePostgres(t *testing.T) {
+	if os.Getenv("CCP_FACILITY_CROSS_LEDGER_DB_TEST") != "1" {
+		t.Skip("requires dedicated disposable cross-ledger database")
+	}
+	u, err := url.Parse(os.Getenv("DATABASE_URL"))
+	if err != nil || u.Hostname() != "127.0.0.1" || u.Path != "/ccp_facility_cross_ledger_ci" {
+		t.Fatal("expected dedicated disposable loopback database")
+	}
+	db := openIntegrationDB(t)
+	var name string
+	if err := db.QueryRowContext(t.Context(), "SELECT current_database()").Scan(&name); err != nil || name != "ccp_facility_cross_ledger_ci" {
+		t.Fatal("wrong cross-ledger database")
+	}
+	r, err := NewRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkFacilityShadowReservation(t, db, r, "signed-mapping")
+}
+
+func checkSignedFacilityMappingGate(t *testing.T, ctx context.Context, db *sql.DB, facilityID string, v observation.VerifiedFacilityAssessment) {
+	t.Helper()
+	pin := capacityfacility.MappingPin{FacilityID: facilityID, TopologyRevision: "topology-1", TopologyDigest: v.Digests().TopologySHA256}
+	rows := []capacityfacility.MappingEntry{
+		{Scope: capacityfacility.ConstraintScope{Kind: capacityfacility.Power, Scope: capacityfacility.ScopeFacility}, Domain: capacityfacility.Domain{ID: facilityID + "-power", Kind: capacityfacility.Power}},
+		{Scope: capacityfacility.ConstraintScope{Kind: capacityfacility.Power, Scope: capacityfacility.ScopeRack, ID: "rack-0"}, Domain: capacityfacility.Domain{ID: facilityID + "-rack", Kind: capacityfacility.Power}},
+		{Scope: capacityfacility.ConstraintScope{Kind: capacityfacility.Power, Scope: capacityfacility.ScopePowerDomain, ID: "shared-feed"}, Domain: capacityfacility.Domain{ID: facilityID + "-feed", Kind: capacityfacility.Power}},
+		{Scope: capacityfacility.ConstraintScope{Kind: capacityfacility.Cooling, Scope: capacityfacility.ScopeFacility}, Domain: capacityfacility.Domain{ID: facilityID + "-cooling", Kind: capacityfacility.Cooling}},
+		{Scope: capacityfacility.ConstraintScope{Kind: capacityfacility.Cooling, Scope: capacityfacility.ScopeCoolingDomain, ID: "domain-0"}, Domain: capacityfacility.Domain{ID: facilityID + "-loop", Kind: capacityfacility.Cooling}},
+		{Scope: capacityfacility.ConstraintScope{Kind: capacityfacility.Cooling, Scope: capacityfacility.ScopeCDU, ID: "shared", SourceID: "shared-source"}, Domain: capacityfacility.Domain{ID: facilityID + "-cdu", Kind: capacityfacility.Cooling}},
+	}
+	m, err := capacityfacility.NewCanonicalMapping(pin, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := v.Allocation()
+	p := facilityReserveRequest{
+		TenantID: b.Scope.TenantID, ProjectID: b.Scope.ProjectID, WorkloadID: b.Scope.WorkloadID,
+		AllocationID: b.Scope.AllocationID, ProviderID: b.Scope.ProviderID, PoolID: b.Scope.PoolID,
+		Generation: b.Generation,
+	}
+	if err := db.QueryRowContext(ctx, `SELECT owner_service,owner_resource_type,owner_resource_id FROM public.compute_workloads
+		WHERE tenant_id=$1 AND workload_id=$2`, p.TenantID, p.WorkloadID).Scan(&p.Service, &p.ResourceType, &p.ResourceID); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		p.Demands = append(p.Demands, facilityDemand{Domain: row.Domain, Revision: 1, Watts: 8000})
+	}
+	check := func(req facilityReserveRequest, mapping *capacityfacility.CanonicalMapping, want bool) {
+		t.Helper()
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		receipt, err := lockSignedFacilityMappingCandidate(ctx, tx, req, v, mapping)
+		if want {
+			if err != nil || receipt.digest != m.Digest() {
+				t.Fatalf("approved signed roster rejected: %+v %v", receipt, err)
+			}
+		} else if receipt != (facilityMappingApprovalReceipt{}) || !errors.Is(err, errFacilityFence) {
+			t.Fatalf("unproven signed roster accepted: %+v %v", receipt, err)
+		}
+	}
+	check(p, m, false)
+	if _, err := db.ExecContext(ctx, `INSERT INTO public.compute_facility_mapping_approvals
+		(facility_id,topology_revision,topology_digest,mapping_digest,authority_id,approval_evidence_digest,valid_until)
+		VALUES($1,$2,$3,$4,'fixture-reviewer','sha256:' || repeat('b',64),clock_timestamp()+interval '10 minutes')`,
+		pin.FacilityID, pin.TopologyRevision, pin.TopologyDigest, m.Digest()); err != nil {
+		t.Fatal(err)
+	}
+	check(p, m, true)
+	for i := range p.Demands {
+		partial := p
+		partial.Demands = append([]facilityDemand{}, p.Demands[:i]...)
+		partial.Demands = append(partial.Demands, p.Demands[i+1:]...)
+		check(partial, m, false)
+	}
+	foreign := p
+	foreign.TenantID += "-foreign"
+	check(foreign, m, false)
+	foreign = p
+	foreign.AllocationID += "-foreign"
+	check(foreign, m, false)
+	foreign = p
+	foreign.Generation++
+	check(foreign, m, false)
+	rows[0].Domain.ID += "-substituted"
+	substitute, err := capacityfacility.NewCanonicalMapping(pin, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(p, substitute, false)
+	var globalRows, shadowRows int
+	if err := db.QueryRowContext(ctx, `SELECT
+		(SELECT count(*) FROM public.compute_facility_capacity_reservations WHERE allocation_id=$1),
+		(SELECT count(*) FROM ccp_thermal_shadow_candidate.reservations WHERE allocation_id=$1)`, p.AllocationID).Scan(&globalRows, &shadowRows); err != nil || globalRows != 0 || shadowRows != 0 {
+		t.Fatalf("identity gate wrote capacity: %d/%d %v", globalRows, shadowRows, err)
+	}
+	t.Log("facility_signed_mapping_gate=PASS postgres=real signed_roster=exact omission=denied foreign_scope=denied substitution=denied no_write=true production=false")
 }

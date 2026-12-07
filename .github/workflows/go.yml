@@ -397,6 +397,10 @@ jobs:
           grep -F 'facility_mapping_approval_recheck=PASS postgres=real expiry_after_lock=denied exact_receipt=required restricted_role=denied production=false' "$log"
           grep -Eq '^--- PASS: TestFacilityMappingApprovalCandidatePostgres ' "$log"
           if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
+          go test -race -count=1 -v -run '^TestSignedFacilityMappingGateCandidatePostgres$' ./internal/store/postgres | tee "$log"
+          grep -F 'facility_signed_mapping_gate=PASS postgres=real signed_roster=exact omission=denied foreign_scope=denied substitution=denied no_write=true production=false' "$log"
+          grep -Eq '^--- PASS: TestSignedFacilityMappingGateCandidatePostgres ' "$log"
+          if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
       - name: Require native NVML CPU stub fixture (no skip)
         shell: bash
         run: |
