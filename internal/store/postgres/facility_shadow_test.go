@@ -73,7 +73,7 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 		powerCap = 12000
 	} else if mode == "cooling" {
 		coolingCap = 10500
-	} else if mode == "cross-ledger" {
+	} else if mode == "cross-ledger" || mode == "signed-reservation" {
 		powerCap, coolingCap = 12000, 12000
 	}
 	limits := []observation.PowerBudgetLimit{
@@ -104,6 +104,10 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 			t.Fatal(err)
 		}
 		host := hostidentity.ObservationScope{TenantID: scope.TenantID, ProviderID: scope.ProviderID, HostID: fmt.Sprintf("host-%d", i), ClusterScope: "cluster-a", NodeUID: fmt.Sprintf("node-%d", i)}
+		if mode == "signed-reservation" {
+			host.HostID = "signed-host-" + randomSuffix(t)
+			host.NodeUID = "signed-node-" + randomSuffix(t)
+		}
 		plans[i] = plan{b, host}
 		rack, domain := fmt.Sprintf("rack-%d", i), fmt.Sprintf("domain-%d", i)
 		domains = append(domains, domain)
@@ -224,7 +228,7 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 	}
 
 	heat := int64(7000)
-	if mode == "cross-ledger" {
+	if mode == "cross-ledger" || mode == "signed-reservation" {
 		heat = 8000
 	}
 	v0, v1 := sign(0, 8000, heat, longExpiry, powerBudget), sign(1, 8000, heat, longExpiry, powerBudget)
@@ -233,6 +237,10 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 	}
 	if mode == "signed-mapping" {
 		checkSignedFacilityMappingGate(t, ctx, db, facility, v0)
+		return
+	}
+	if mode == "signed-reservation" {
+		checkSignedFacilityReservation(t, ctx, db, r, facility, v0, v1)
 		return
 	}
 	deny(v0, ErrThermalShadowUnproven)
