@@ -353,3 +353,32 @@ This is a real-controller logical quota exercise over synthetic capacity, not
 physical sharing, memory isolation, measured usage, a durable CCP ledger,
 generation CAS, or return of a CCP budget. Exact-head Kind execution is
 required; the production upgrade and release authority remain HOLD.
+
+#### Structural capacity reservation byte projection
+
+`AdvanceKueueV1Beta2CapacityReservation` consumes the existing isolated
+v1beta2 queue-binding evidence and a caller-authenticated, versioned mapping
+of cluster, qualified logical resource, flavor and byte unit. It does not
+assume that a resource name or suffix proves memory semantics. The candidate
+retains the exact native quantity and source identities; the single PodSet's
+`resourceUsage` already represents the reservation total, not per-Pod
+usage to multiply again. Positive integral BinarySI/DecimalSI quantities
+are converted with checked int64 arithmetic, never float rounding. Unknown
+units, unsupported spellings (fractional, exponent or milli), malformed
+payloads and overflow fail closed.
+
+The result is an **absolute** reservation snapshot. A replay cannot add
+bytes, and a later read with unchanged logical bytes can advance only with
+the same cluster/mapping, generation, Job, Workload and queues. ResourceVersion
+is opaque, and the read sequence must originate with CCP. Missing or
+inconclusive reads, changed mappings or quantities, conflicting source
+identity and stale observations retain the predecessor without authorizing
+budget return. This narrow candidate does not implement durable storage,
+concurrent CAS, quota resize, tenant budget admission or physical device
+release. Callers must independently authenticate the mapping and prior
+evidence; the candidate is not production-wired.
+
+The capacity-only Kind test also applies this projection to the actual
+v1beta2 reservations before and after restart, repeats a read at the same
+sequence, and checks that pending and missing observations cannot return
+budget. It still requires the exact-head real-controller CI to pass.
