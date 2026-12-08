@@ -71,6 +71,28 @@ ALTER FUNCTION public.compute_facility_check_committed_reservation_permit(
 GRANT EXECUTE ON FUNCTION public.compute_facility_check_committed_reservation_permit(
     TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,BIGINT,TEXT,TEXT,TEXT,TEXT) TO ccp_facility_consumer_candidate;
 
+-- The verifier can append/replay an observation only through fixed SQL.
+-- Neither verifier nor consumer gains raw access to the observation table.
+GRANT SELECT ON public.compute_facility_reservation_permit_observations TO ccp_facility_permit_executor_candidate;
+GRANT INSERT (permit_id,observed_at)
+    ON public.compute_facility_reservation_permit_observations TO ccp_facility_permit_executor_candidate;
+ALTER FUNCTION public.compute_facility_record_permit_observation(
+    TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,BIGINT,TEXT,TEXT,TEXT,TEXT) OWNER TO ccp_facility_permit_executor_candidate;
+ALTER FUNCTION public.compute_facility_record_permit_observation(
+    TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,BIGINT,TEXT,TEXT,TEXT,TEXT) SECURITY DEFINER;
+ALTER FUNCTION public.compute_facility_record_permit_observation(
+    TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,BIGINT,TEXT,TEXT,TEXT,TEXT) SET search_path = pg_catalog, pg_temp;
+ALTER FUNCTION public.compute_facility_read_permit_observation(
+    TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,BIGINT,TEXT,TEXT,TEXT,TEXT) OWNER TO ccp_facility_permit_executor_candidate;
+ALTER FUNCTION public.compute_facility_read_permit_observation(
+    TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,BIGINT,TEXT,TEXT,TEXT,TEXT) SECURITY DEFINER;
+ALTER FUNCTION public.compute_facility_read_permit_observation(
+    TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,BIGINT,TEXT,TEXT,TEXT,TEXT) SET search_path = pg_catalog, pg_temp;
+GRANT EXECUTE ON FUNCTION public.compute_facility_record_permit_observation(
+    TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,BIGINT,TEXT,TEXT,TEXT,TEXT),
+    public.compute_facility_read_permit_observation(
+    TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,BIGINT,TEXT,TEXT,TEXT,TEXT) TO ccp_facility_verifier_candidate;
+
 ALTER FUNCTION public.compute_facility_permit_txn_guard() OWNER TO ccp_facility_permit_executor_candidate;
 ALTER FUNCTION public.compute_facility_permit_row_fence() OWNER TO ccp_facility_permit_executor_candidate;
 ALTER FUNCTION public.compute_facility_permit_row_fence() SECURITY DEFINER;

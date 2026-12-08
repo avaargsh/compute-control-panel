@@ -102,7 +102,7 @@ CREATE TRIGGER facility_permit_truncate_fence BEFORE TRUNCATE
 
 -- Shared exact receipt and live authority checks. This is private: callers
 -- must use either the trigger or the separate committed-claim check.
-CREATE FUNCTION public.compute_facility_validate_reservation_permit(p_allocation_id TEXT) RETURNS void
+CREATE FUNCTION public.compute_facility_validate_reservation_permit(p_allocation_id TEXT) RETURNS TIMESTAMPTZ
 LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $$
 DECLARE
     c public.compute_facility_reservation_permit_claims%ROWTYPE;
@@ -198,7 +198,7 @@ BEGIN
                   AND checked_at>=LEAST(r.evidence_valid_until,r.qualification_valid_until,r.topology_valid_until)) THEN
         RAISE EXCEPTION 'facility permit or receipt expired at commit fence' USING ERRCODE='55000';
     END IF;
-    RETURN;
+    RETURN checked_at;
 END;
 $$;
 REVOKE ALL ON FUNCTION public.compute_facility_validate_reservation_permit(TEXT) FROM PUBLIC;
@@ -268,4 +268,65 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION public.compute_facility_check_committed_reservation_permit(
+    TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,BIGINT,TEXT,TEXT,TEXT,TEXT) FROM PUBLIC;
+
+-- An independently recorded observation is historical evidence only. The
+-- claim must already be durable and the verifier must observe the exact
+-- validated hold while the permit is live. The evidence transaction may
+-- commit later; observed_at describes the earlier observation, not its
+-- own COMMIT time. Neither a record nor its replay grants dispatch rights.
+CREATE TABLE public.compute_facility_reservation_permit_observations (
+    permit_id TEXT PRIMARY KEY REFERENCES public.compute_facility_reservation_permit_claims(permit_id),
+    observed_at TIMESTAMPTZ NOT NULL CHECK (isfinite(observed_at)),
+    observed_by NAME NOT NULL DEFAULT session_user,
+    observed_xid XID8 NOT NULL DEFAULT pg_current_xact_id()
+);
+REVOKE ALL ON public.compute_facility_reservation_permit_observations FROM PUBLIC;
+CREATE TRIGGER facility_permit_observation_immutable BEFORE UPDATE OR DELETE OR TRUNCATE
+    ON public.compute_facility_reservation_permit_observations FOR EACH STATEMENT
+    EXECUTE FUNCTION public.compute_facility_permit_immutable();
+
+-- Only an independently restricted verifier may request this append.
+-- An exact previous observation is not a new write or fresh authorization.
+CREATE FUNCTION public.compute_facility_record_permit_observation(
+    p_permit_id TEXT, p_facility_id TEXT, p_allocation_id TEXT, p_workload_id TEXT,
+    p_tenant_id TEXT, p_provider_id TEXT, p_generation BIGINT, p_create_operation_id TEXT,
+    p_signed_request_digest TEXT, p_mapping_digest TEXT, p_demand_set_digest TEXT
+) RETURNS boolean
+LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $$
+DECLARE
+    checked_at TIMESTAMPTZ;
+BEGIN
+    IF current_setting('transaction_isolation')<>'read committed' THEN
+        RAISE EXCEPTION 'facility permit requires read committed accounting' USING ERRCODE='55000';
+    END IF;
+    IF NOT public.compute_facility_replay_reservation_permit(
+        p_permit_id,p_facility_id,p_allocation_id,p_workload_id,p_tenant_id,p_provider_id,
+        p_generation,p_create_operation_id,p_signed_request_digest,p_mapping_digest,p_demand_set_digest) THEN
+        RETURN FALSE;
+    END IF;
+    checked_at := public.compute_facility_validate_reservation_permit(p_allocation_id);
+    INSERT INTO public.compute_facility_reservation_permit_observations(permit_id,observed_at)
+        VALUES(p_permit_id,checked_at) ON CONFLICT (permit_id) DO NOTHING;
+    RETURN FOUND;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.compute_facility_record_permit_observation(
+    TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,BIGINT,TEXT,TEXT,TEXT,TEXT) FROM PUBLIC;
+
+-- Historical evidence can be read after expiry/revocation, but a writer
+-- cannot certify the durability of its own still-uncommitted observation.
+CREATE FUNCTION public.compute_facility_read_permit_observation(
+    p_permit_id TEXT, p_facility_id TEXT, p_allocation_id TEXT, p_workload_id TEXT,
+    p_tenant_id TEXT, p_provider_id TEXT, p_generation BIGINT, p_create_operation_id TEXT,
+    p_signed_request_digest TEXT, p_mapping_digest TEXT, p_demand_set_digest TEXT
+) RETURNS TIMESTAMPTZ
+LANGUAGE sql SECURITY INVOKER SET search_path=pg_catalog AS $$
+    SELECT o.observed_at FROM public.compute_facility_reservation_permit_observations o
+    WHERE o.permit_id=p_permit_id AND o.observed_xid IS DISTINCT FROM pg_current_xact_id_if_assigned()
+      AND public.compute_facility_replay_reservation_permit(
+          p_permit_id,p_facility_id,p_allocation_id,p_workload_id,p_tenant_id,p_provider_id,
+          p_generation,p_create_operation_id,p_signed_request_digest,p_mapping_digest,p_demand_set_digest);
+$$;
+REVOKE ALL ON FUNCTION public.compute_facility_read_permit_observation(
     TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,BIGINT,TEXT,TEXT,TEXT,TEXT) FROM PUBLIC;

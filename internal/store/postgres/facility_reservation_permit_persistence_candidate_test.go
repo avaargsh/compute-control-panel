@@ -16,6 +16,9 @@ import (
 	"github.com/avaargsh/compute-control-panel/internal/pgtest"
 )
 
+const facilityPermitRecordObservationSQL = `SELECT public.compute_facility_record_permit_observation($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`
+const facilityPermitReadObservationSQL = `SELECT public.compute_facility_read_permit_observation($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`
+
 // Exercise the verified Go reservation path using two independent restricted
 // identities and a fresh disposable ledger. No donor receipt or administrator
 // INSERT is used by the positive path. The separately opted-in negative
@@ -172,6 +175,7 @@ func checkFacilityPermitPersistenceCandidate(t *testing.T, ctx context.Context, 
 		}
 	}
 	checkCurrent(winningID, true, "", "")
+	observed := checkFacilityPermitDurableObservation(t, ctx, admin, writer, verifier, consumer, issued[winner][:11])
 	wrongProject, wrongOwner, wrongPool := requests[winner], requests[winner], requests[winner]
 	wrongProject.ProjectID += "-wrong"
 	wrongOwner.ResourceID += "-wrong"
@@ -221,6 +225,14 @@ func checkFacilityPermitPersistenceCandidate(t *testing.T, ctx context.Context, 
 	}
 	replay(another[0].(string), ErrIdempotencyConflict)
 	checkCurrent(another[0].(string), false, "", "")
+	var alternateObservation sql.NullTime
+	if err := verifier.QueryRowContext(ctx, facilityPermitReadObservationSQL, another[:11]...).Scan(&alternateObservation); err != nil || alternateObservation.Valid {
+		t.Fatalf("alternate historical observation=%v err=%v", alternateObservation, err)
+	}
+	var alternateRecorded bool
+	if err := verifier.QueryRowContext(ctx, facilityPermitRecordObservationSQL, another[:11]...).Scan(&alternateRecorded); err != nil || alternateRecorded {
+		t.Fatalf("alternate observation recorded=%v err=%v", alternateRecorded, err)
+	}
 	if _, err := consumer.ExecContext(ctx, facilityPermitClaimSQL, issued[winner][:11]...); !databaseState(err, "55000") || !strings.Contains(err.Error(), "already reserved") {
 		t.Fatalf("spent claim not rejected: %v", err)
 	}
@@ -235,12 +247,105 @@ func checkFacilityPermitPersistenceCandidate(t *testing.T, ctx context.Context, 
 	}
 	replay(winningID, nil)
 	checkCurrent(winningID, false, "55000", "signer not current")
+	var historical sql.NullTime
+	if err := verifier.QueryRowContext(ctx, facilityPermitReadObservationSQL, issued[winner][:11]...).Scan(&historical); err != nil || !historical.Valid || !historical.Time.Equal(observed) {
+		t.Fatalf("revoked historical observation=%v err=%v", historical, err)
+	}
+	if _, err := verifier.ExecContext(ctx, facilityPermitRecordObservationSQL, issued[winner][:11]...); !databaseState(err, "55000") {
+		t.Fatalf("revoked observation append not rejected: %v", err)
+	}
 	if created, err := r.reserveSignedFacilityWithPermitCandidate(ctx, requests[loser], verified[loser], mapping, issued[loser][0].(string)); created || !errors.Is(err, errFacilityFence) {
 		t.Fatalf("revoked new hold created=%v err=%v", created, err)
 	}
 	assertDurable()
+	t.Log("facility_reservation_permit_observation=PASS postgres=real verifier=restricted timely=recorded immutable=true own_uncommitted=denied reconnect=verified duplicate=no_write alternate=denied revoked_replay=historical revoked_append=denied consumer=denied writer=denied raw_verifier=denied dispatch=false production=false")
 	t.Log("facility_reservation_permit_committed_check=PASS postgres=real login=restricted fresh=validated wrong_caller_scope=denied alternate=denied authority_drift=denied exact_restore=validated approval_revoked=denied signer_revoked=denied historical_replay=no_write private_validator=denied non_consumer=denied repeatable_read=denied dispatch=false production=false")
 	t.Log("facility_reservation_permit_persistence=PASS postgres=real verifier=restricted consumer=restricted tenants=2 winners=1 claims=1 power_held=8000 cooling_held=8000 exact_replay=no_write alternate_permit=denied duplicate_claim=denied inflight_replay=denied legacy_bypass=denied revoked_replay=no_write revoked_new=denied production=false")
+}
+
+// Record a factual observation of a separate committed claim, not permission
+// to dispatch or an assertion that the observation's own COMMIT was timely.
+func checkFacilityPermitDurableObservation(t *testing.T, ctx context.Context, admin, writer, verifier, consumer *sql.DB, args []any) time.Time {
+	t.Helper()
+	databaseState := func(err error, code string) bool {
+		var state interface{ SQLState() string }
+		return errors.As(err, &state) && state.SQLState() == code
+	}
+	for _, db := range []*sql.DB{writer, consumer} {
+		for _, query := range []string{facilityPermitRecordObservationSQL, facilityPermitReadObservationSQL} {
+			if _, err := db.ExecContext(ctx, query, args...); !databaseState(err, "42501") {
+				t.Fatalf("non-verifier observation function access: %v", err)
+			}
+		}
+	}
+	for _, query := range []string{
+		"SELECT * FROM public.compute_facility_reservation_permit_observations",
+		"INSERT INTO public.compute_facility_reservation_permit_observations(permit_id,observed_at) VALUES($1,clock_timestamp())",
+		"UPDATE public.compute_facility_reservation_permit_observations SET observed_at=clock_timestamp() WHERE permit_id=$1",
+		"DELETE FROM public.compute_facility_reservation_permit_observations WHERE permit_id=$1",
+	} {
+		var params []any
+		if strings.Contains(query, "$1") {
+			params = args[:1]
+		}
+		if _, err := verifier.ExecContext(ctx, query, params...); !databaseState(err, "42501") {
+			t.Fatalf("verifier raw observation access: %v", err)
+		}
+	}
+	tx, err := verifier.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var recorded bool
+	if err := tx.QueryRowContext(ctx, facilityPermitRecordObservationSQL, args...).Scan(&recorded); err != nil || !recorded {
+		t.Fatalf("timely observation recorded=%v err=%v", recorded, err)
+	}
+	var visible sql.NullTime
+	if err := tx.QueryRowContext(ctx, facilityPermitReadObservationSQL, args...).Scan(&visible); err != nil || visible.Valid {
+		t.Fatalf("uncommitted observation reported durable=%v err=%v", visible, err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	verifier.SetMaxIdleConns(0)
+	if err := verifier.QueryRowContext(ctx, facilityPermitReadObservationSQL, args...).Scan(&visible); err != nil || !visible.Valid {
+		t.Fatalf("durable observation=%v err=%v", visible, err)
+	}
+	var verifierLogin string
+	if err := verifier.QueryRowContext(ctx, "SELECT session_user").Scan(&verifierLogin); err != nil {
+		t.Fatal(err)
+	}
+	var exact bool
+	if err := admin.QueryRowContext(ctx, `SELECT o.observed_at=$2 AND o.observed_at>=c.claimed_at
+		AND o.observed_at<p.valid_until AND o.observed_xid<>c.claiming_xid AND o.observed_by=$3::name
+		FROM public.compute_facility_reservation_permit_observations o
+		JOIN public.compute_facility_reservation_permit_claims c USING(permit_id)
+		JOIN public.compute_facility_reservation_permits p USING(permit_id)
+		WHERE o.permit_id=$1`, args[0], visible.Time, verifierLogin).Scan(&exact); err != nil || !exact {
+		t.Fatalf("durable observation attribution=%v err=%v", exact, err)
+	}
+	if err := verifier.QueryRowContext(ctx, facilityPermitRecordObservationSQL, args...).Scan(&recorded); err != nil || recorded {
+		t.Fatalf("duplicate observation recorded=%v err=%v", recorded, err)
+	}
+	var replay sql.NullTime
+	if err := verifier.QueryRowContext(ctx, facilityPermitReadObservationSQL, args...).Scan(&replay); err != nil || !replay.Valid || !replay.Time.Equal(visible.Time) {
+		t.Fatalf("immutable observation replay=%v err=%v", replay, err)
+	}
+	for _, query := range []string{
+		"UPDATE public.compute_facility_reservation_permit_observations SET observed_at=clock_timestamp() WHERE permit_id=$1",
+		"DELETE FROM public.compute_facility_reservation_permit_observations WHERE permit_id=$1",
+		"TRUNCATE public.compute_facility_reservation_permit_observations",
+	} {
+		var params []any
+		if strings.Contains(query, "$1") {
+			params = args[:1]
+		}
+		if _, err := admin.ExecContext(ctx, query, params...); !databaseState(err, "23514") {
+			t.Fatalf("observation mutation not rejected: %v", err)
+		}
+	}
+	return visible.Time
 }
 
 // Deliberately reproduce the time-of-check/time-of-commit gap under the real
@@ -312,6 +417,10 @@ func checkFacilityPermitEarlyExpiryNegativeControl(t *testing.T, ctx context.Con
 	if err := tx.QueryRowContext(ctx, facilityPermitCommittedCheckSQL, short[:11]...).Scan(&live); err != nil || live {
 		t.Fatalf("complete in-flight claim self-certified: current=%v err=%v", live, err)
 	}
+	var recorded bool
+	if err := verifier.QueryRowContext(ctx, facilityPermitRecordObservationSQL, short[:11]...).Scan(&recorded); err != nil || recorded {
+		t.Fatalf("verifier recorded an uncommitted claim: recorded=%v err=%v", recorded, err)
+	}
 	if err := tx.QueryRowContext(ctx, "SELECT clock_timestamp() < $1::timestamptz", deadline).Scan(&live); err != nil || !live {
 		t.Fatalf("early fence did not finish within validity: live=%v err=%v", live, err)
 	}
@@ -349,6 +458,14 @@ func checkFacilityPermitEarlyExpiryNegativeControl(t *testing.T, ctx context.Con
 	if err := consumer.QueryRowContext(ctx, facilityPermitCommittedCheckSQL, short[:11]...).Scan(&current); current || err == nil || !strings.Contains(err.Error(), "expired at commit fence") {
 		t.Fatalf("late hold passed committed check: current=%v err=%v", current, err)
 	}
+	var historicalObservation sql.NullTime
+	if err := verifier.QueryRowContext(ctx, facilityPermitReadObservationSQL, short[:11]...).Scan(&historicalObservation); err != nil || historicalObservation.Valid {
+		t.Fatalf("late hold has historical observation=%v err=%v", historicalObservation, err)
+	}
+	if err := verifier.QueryRowContext(ctx, facilityPermitRecordObservationSQL, short[:11]...).Scan(&recorded); recorded || err == nil || !strings.Contains(err.Error(), "expired at commit fence") {
+		t.Fatalf("late hold produced observation: recorded=%v err=%v", recorded, err)
+	}
+	t.Log("facility_reservation_permit_observation_late_hold=PASS postgres=real verifier=restricted inflight=denied late_append=denied late_history=absent hold_retained=true dispatch=false production=false")
 	t.Log("facility_reservation_permit_late_hold_containment=PASS postgres=real login=restricted complete_inflight=denied expired_durable=denied historical_replay=no_write hold_retained=true signed_promotion=unimplemented dispatch=false production=false")
 
 	// The legacy promotion path cannot turn this signed hold into COMMITTED.

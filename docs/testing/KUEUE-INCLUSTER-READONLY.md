@@ -382,3 +382,23 @@ The capacity-only Kind test also applies this projection to the actual
 v1beta2 reservations before and after restart, repeats a read at the same
 sequence, and checks that pending and missing observations cannot return
 budget. It still requires the exact-head real-controller CI to pass.
+
+#### Durable CREATE identity correlation (read-only)
+
+`AdvancePinnedKueueCapacityReservation` binds the structural reservation to
+the exact immutable CREATE pin read through the existing context-aware
+binding store. The trusted namespace and full CREATE request (including
+tenant, Provider, generation, operation ID, request digest and idempotency
+key) must be supplied independently of the current Kubernetes observation.
+The pinned Job name and UID must match; a same-name replacement, missing pin,
+database error, canceled read, mismatched request or invalid predecessor
+cannot open a new reservation or return an existing charge. The read order
+is bounded by PostgreSQL BIGINT range; the mapping must still be authenticated
+for the Provider and cluster.
+
+The existing Go validation workflow requires the disposable PostgreSQL test
+under the restricted binding login, including reconnect, exact replay,
+same-name successor rejection and closed-connection failure. This reads the
+durable CREATE pin; it does NOT persist the capacity snapshot, establish
+current desired generation, or perform a ledger transaction/CAS. No schema,
+production grants, Allocation authority, release or quota writes are added.
