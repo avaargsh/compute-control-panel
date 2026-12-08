@@ -592,6 +592,16 @@ jobs:
           grep -F -- '--- PASS: TestKueueCapacityEvidenceCodec ' kueue-capacity-evidence-pg.log
           if grep -F -- '--- SKIP:' kueue-capacity-evidence-pg.log; then exit 1; fi
           printf 'verified_kueue_capacity_evidence_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
+      - name: Require versioned DCGM telemetry semantic contract (no skip)
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v -run '^TestDCGMNormalization' ./internal/gpuobservation | tee dcgm-normalization.log
+          grep -F -- '--- PASS: TestDCGMNormalizationVersionParity ' dcgm-normalization.log
+          grep -F -- '--- PASS: TestDCGMNormalizationRejectsAmbiguity ' dcgm-normalization.log
+          grep -F -- '--- PASS: TestDCGMNormalizationMissingVersusZero ' dcgm-normalization.log
+          if grep -F -- '--- SKIP:' dcgm-normalization.log; then exit 1; fi
+          printf 'verified_dcgm_normalization_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
       - name: Require Kueue capacity evidence scoped summary (no skip)
         shell: bash
         env:
