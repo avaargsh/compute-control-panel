@@ -18,13 +18,22 @@ import (
 // transaction and committed recovery rehearsals.
 func kueueCapacityCreateFixture(t *testing.T, ctx context.Context, db *sql.DB) (provider.Request, string, string, string, string) {
 	t.Helper()
+	return kueueCapacityCreateFixtureForScope(t, ctx, db, "tenant-capacity-"+randomSuffix(t), "")
+}
+
+func kueueCapacityCreateFixtureForScope(t *testing.T, ctx context.Context, db *sql.DB, tenantID, providerID string) (provider.Request, string, string, string, string) {
+	t.Helper()
 	repo, err := NewRepository(db)
 	if err != nil {
 		t.Fatal(err)
 	}
 	suffix := randomSuffix(t)
-	params := registeredAcceptanceFixture(t, repo, ctx, "tenant-capacity-"+suffix,
-		"idem-workload-"+suffix, "idem-create-"+suffix, "event-capacity-"+suffix)
+	params := acceptanceFixture(t, tenantID, "idem-workload-"+suffix, "idem-create-"+suffix, "event-capacity-"+suffix)
+	if providerID == "" {
+		registerAcceptanceProvider(t, repo, ctx, params.ProviderID)
+	} else {
+		params.ProviderID, params.Operation.ProviderID = providerID, providerID
+	}
 	accepted, created, err := repo.AcceptWorkload(ctx, params)
 	if err != nil || !created {
 		t.Fatalf("acceptance: created=%t err=%v", created, err)

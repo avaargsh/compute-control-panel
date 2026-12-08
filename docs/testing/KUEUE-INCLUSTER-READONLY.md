@@ -451,3 +451,29 @@ binding login must still be denied SELECT and UPDATE. CI drops the database
 on exit. This models restart and pre/post-commit failure boundaries, not a
 network-level lost ACK injection, database server crash or production
 writer/aggregate budget authorization.
+
+#### Scoped retained capacity evidence summary (not a quota or permit)
+
+`ReadKueueCapacityEvidenceSummaryCandidate` is a trusted, unmounted
+diagnostic read within a caller-owned transaction. A single SQL statement
+reads retained evidence and the current CCP lineage for exactly one tenant
+and Provider. Each row is digest-checked, compared with the immutable
+CREATE pin and structurally reprojected before aggregation. Subtotals
+separate the full byte mapping (cluster, revision, resource, flavor and
+unit) and ClusterQueue name/UID. No cross-scope global total is reported.
+The same cluster-scoped Job or Kueue Workload UID appearing twice is an
+ambiguous source and rejects the entire result, even across mapping
+revisions. Overflow, malformed evidence or more than 1024 rows also fails
+closed without a partial result.
+
+Evidence whose CCP lineage is no longer current is reported as an
+unconfirmed subset of the retained total; it is not subtracted.
+The read is not a fresh Kueue observation and does not cover workloads
+without retained evidence. Empty results mean no retained rows, not
+zero usage. No available-capacity value, allocation authority, budget
+permit, release or production reader grant is introduced.
+The rollback-only PostgreSQL test verifies tenant and Provider separation,
+cluster/mapping/queue isolation, idempotent replay, retained evidence
+after a superseding generation, whole-result rejection on corrupt digest,
+and schema rollback. Unit tests additionally cover ambiguous source
+UIDs, integer overflow and the read bound.

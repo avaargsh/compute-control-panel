@@ -592,6 +592,18 @@ jobs:
           grep -F -- '--- PASS: TestKueueCapacityEvidenceCodec ' kueue-capacity-evidence-pg.log
           if grep -F -- '--- SKIP:' kueue-capacity-evidence-pg.log; then exit 1; fi
           printf 'verified_kueue_capacity_evidence_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
+      - name: Require Kueue capacity evidence scoped summary (no skip)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v -run '^TestKueueCapacitySummary(Accumulator|CandidatePostgres)$' ./internal/store/postgres | tee kueue-capacity-summary-pg.log
+          grep -F 'kueue_capacity_summary=PASS postgres=real tenant_provider=isolated mapping_queue=isolated replay=noop unconfirmed=retained corrupt=denied schema=rolled_back budget_authority=false' kueue-capacity-summary-pg.log
+          grep -F -- '--- PASS: TestKueueCapacitySummaryAccumulator ' kueue-capacity-summary-pg.log
+          grep -F -- '--- PASS: TestKueueCapacitySummaryCandidatePostgres ' kueue-capacity-summary-pg.log
+          if grep -F -- '--- SKIP:' kueue-capacity-summary-pg.log; then exit 1; fi
+          printf 'verified_kueue_capacity_summary_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
       - name: Require committed Kueue capacity evidence recovery (disposable database, no skip)
         shell: bash
         env:
