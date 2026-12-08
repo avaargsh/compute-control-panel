@@ -19,8 +19,10 @@ type KueueQuotaClearedObservation struct {
 }
 
 type kueueQuotaQueueObject struct {
-	Metadata kubeMeta `json:"metadata"`
-	Spec     struct {
+	APIVersion string   `json:"apiVersion"`
+	Kind       string   `json:"kind"`
+	Metadata   kubeMeta `json:"metadata"`
+	Spec       struct {
 		ClusterQueue string `json:"clusterQueue"`
 	} `json:"spec"`
 	Status struct {
@@ -106,29 +108,43 @@ func (r *KubernetesObservationReader) ObserveKueueQuotaCleared(
 	reject := func() (KueueQuotaClearedObservation, error) {
 		return KueueQuotaClearedObservation{}, ErrInvalidKueueObservation
 	}
-	if r == nil || r.kueueAPIVersion != KueueAPIV1Beta1 || !validPreviousKueueReservation(prior) {
+	if r == nil || r.kueueAPIVersion != KueueAPIV1Beta1 {
 		return reject()
 	}
-	listPath := fmt.Sprintf("/apis/kueue.x-k8s.io/v1beta1/namespaces/%s/workloads",
-		prior.Job.KueueWorkload.Namespace)
-	localPath := fmt.Sprintf("/apis/kueue.x-k8s.io/v1beta1/namespaces/%s/localqueues/%s",
-		prior.LocalQueue.Namespace, prior.LocalQueue.Name)
-	clusterPath := fmt.Sprintf("/apis/kueue.x-k8s.io/v1beta1/clusterqueues/%s",
-		prior.ClusterQueue.Name)
+	return r.observeKueueQuotaCleared(ctx, prior)
+}
+
+func (r *KubernetesObservationReader) observeKueueQuotaCleared(
+	ctx context.Context, prior KueueQueueBindingEvidence,
+) (KueueQuotaClearedObservation, error) {
+	reject := func() (KueueQuotaClearedObservation, error) {
+		return KueueQuotaClearedObservation{}, ErrInvalidKueueObservation
+	}
+	if r == nil || !validPreviousKueueReservation(prior) {
+		return reject()
+	}
+	localPath := fmt.Sprintf("/apis/kueue.x-k8s.io/%s/namespaces/%s/localqueues/%s",
+		r.kueueAPIVersion, prior.LocalQueue.Namespace, prior.LocalQueue.Name)
+	clusterPath := fmt.Sprintf("/apis/kueue.x-k8s.io/%s/clusterqueues/%s",
+		r.kueueAPIVersion, prior.ClusterQueue.Name)
 
 	var firstWL, secondWL kubeObjectList
 	var firstLQ, secondLQ, firstCQ, secondCQ kueueQuotaQueueObject
-	if r.read(ctx, listPath, &firstWL) != nil ||
+	if r.readKueueWorkloads(ctx, prior.Job.KueueWorkload.Namespace, &firstWL) != nil ||
 		!kueueWorkloadUIDAbsent(firstWL, prior) ||
 		r.read(ctx, localPath, &firstLQ) != nil ||
 		r.read(ctx, clusterPath, &firstCQ) != nil ||
+		!r.validKueueCandidateObjectType(firstLQ.APIVersion, firstLQ.Kind, "LocalQueue") ||
+		!r.validKueueCandidateObjectType(firstCQ.APIVersion, firstCQ.Kind, "ClusterQueue") ||
 		!kueueQueueCleared(firstLQ, firstCQ, prior) {
 		return reject()
 	}
-	if r.read(ctx, listPath, &secondWL) != nil ||
+	if r.readKueueWorkloads(ctx, prior.Job.KueueWorkload.Namespace, &secondWL) != nil ||
 		!kueueWorkloadUIDAbsent(secondWL, prior) ||
 		r.read(ctx, localPath, &secondLQ) != nil ||
 		r.read(ctx, clusterPath, &secondCQ) != nil ||
+		!r.validKueueCandidateObjectType(secondLQ.APIVersion, secondLQ.Kind, "LocalQueue") ||
+		!r.validKueueCandidateObjectType(secondCQ.APIVersion, secondCQ.Kind, "ClusterQueue") ||
 		!kueueQueueCleared(secondLQ, secondCQ, prior) {
 		return reject()
 	}

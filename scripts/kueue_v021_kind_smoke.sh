@@ -2,7 +2,7 @@
 # Fresh-install v0.21.0 observation acceptance only; not an upgrade or release proof.
 set -Eeuo pipefail
 [[ "${CCP_DISPOSABLE_KIND_SMOKE:-}" == 1 ]] || { echo "explicit disposable opt-in required" >&2; exit 2; }
-for tool in kind kubectl jq go docker curl git python3 sha256sum; do
+for tool in kind kubectl jq go docker curl git python3 sha256sum base64; do
   command -v "$tool" >/dev/null || { echo "missing $tool" >&2; exit 2; }
 done
 
@@ -263,6 +263,129 @@ jq -e --arg node "$node" '.Evidence.PodNodeName == $node and
   (.Evidence.Pod.UID | type == "string" and length > 0)' "$dir/placed.log" >/dev/null
 echo "PASS: v0.21.0 pinned v1beta2 placement observation"
 
+workload_name="$(workloads | jq -er --arg uid "$workload_uid" '
+  [.items[] | select(.metadata.uid == $uid)] |
+  if length == 1 then .[0].metadata.name else empty end')"
+[[ -n "$workload_name" ]] || exit 1
+
+# Separate, narrowly scoped ServiceAccount: do not broaden the original
+# namespace-only Job observer. The host-side Go test gets only a token + CA.
+kubectl apply -f - <<YAML
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: queue-candidate, namespace: $ns}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: queue-candidate, namespace: $ns}
+rules:
+- apiGroups: [batch]
+  resources: [jobs]
+  verbs: [get]
+  resourceNames: [$job]
+- apiGroups: ['']
+  resources: [pods]
+  verbs: [list]
+- apiGroups: [kueue.x-k8s.io]
+  resources: [workloads]
+  verbs: [list]
+- apiGroups: [kueue.x-k8s.io]
+  resources: [workloads]
+  verbs: [get]
+  resourceNames: [$workload_name]
+- apiGroups: [kueue.x-k8s.io]
+  resources: [localqueues]
+  verbs: [get]
+  resourceNames: [ccp-v21]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: queue-candidate, namespace: $ns}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: queue-candidate}
+subjects:
+- {kind: ServiceAccount, name: queue-candidate, namespace: $ns}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: queue-candidate}
+rules:
+- apiGroups: [kueue.x-k8s.io]
+  resources: [clusterqueues]
+  verbs: [get]
+  resourceNames: [ccp-v21]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: queue-candidate}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: queue-candidate}
+subjects:
+- {kind: ServiceAccount, name: queue-candidate, namespace: $ns}
+YAML
+candidate_sa="system:serviceaccount:$ns:queue-candidate"
+[[ "$(kubectl auth can-i get clusterqueues.kueue.x-k8s.io/ccp-v21 --as="$candidate_sa")" == yes ]] || exit 1
+[[ "$(kubectl auth can-i get clusterqueues.kueue.x-k8s.io/other --as="$candidate_sa" || true)" == no ]] || exit 1
+[[ "$(kubectl auth can-i list clusterqueues.kueue.x-k8s.io --as="$candidate_sa" || true)" == no ]] || exit 1
+[[ "$(kubectl auth can-i list workloads.kueue.x-k8s.io --as="$candidate_sa" -n default || true)" == no ]] || exit 1
+[[ "$(kubectl auth can-i get workloads.kueue.x-k8s.io/"$workload_name" --as="$candidate_sa" -n "$ns")" == yes ]] || exit 1
+[[ "$(kubectl auth can-i get localqueues.kueue.x-k8s.io/ccp-v21 --as="$candidate_sa" -n "$ns")" == yes ]] || exit 1
+[[ "$(kubectl auth can-i get localqueues.kueue.x-k8s.io/other --as="$candidate_sa" -n "$ns" || true)" == no ]] || exit 1
+for resource in jobs.batch workloads.kueue.x-k8s.io localqueues.kueue.x-k8s.io; do
+  for verb in create update patch delete; do
+    [[ "$(kubectl auth can-i "$verb" "$resource" --as="$candidate_sa" -n "$ns" || true)" == no ]] || exit 1
+  done
+done
+for verb in create update patch delete; do
+  [[ "$(kubectl auth can-i "$verb" clusterqueues.kueue.x-k8s.io/ccp-v21 --as="$candidate_sa" || true)" == no ]] || exit 1
+done
+go test -c -o "$dir/queue-candidate.test" ./internal/provider
+(
+  umask 077
+  kubectl --request-timeout=20s -n "$ns" create token queue-candidate --duration=20m > "$dir/candidate.token"
+  kubectl config view --raw --minify --flatten -o json |
+    jq -er '.clusters[0].cluster."certificate-authority-data"' | base64 -d > "$dir/candidate.ca"
+)
+CCP_KUEUE_V21_API="$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')"
+export CCP_KUEUE_V21_API
+export CCP_KUEUE_V21_CA="$dir/candidate.ca" CCP_KUEUE_V21_TOKEN="$dir/candidate.token"
+export CCP_KUEUE_V21_JOB_UID="$uid" CCP_KUEUE_V21_WL_UID="$workload_uid"
+CCP_KUEUE_V21_LQ_UID="$(kubectl -n "$ns" get localqueue ccp-v21 -o jsonpath='{.metadata.uid}')"
+CCP_KUEUE_V21_CQ_UID="$(kubectl get clusterqueue ccp-v21 -o jsonpath='{.metadata.uid}')"
+export CCP_KUEUE_V21_LQ_UID CCP_KUEUE_V21_CQ_UID
+export CCP_KUEUE_V21_PRIOR="$dir/candidate-prior.json"
+queue_candidate() {
+  CCP_KUEUE_V21_CANDIDATE_PHASE="$1" "$dir/queue-candidate.test" \
+    -test.run '^TestKueueV1Beta2QueueCandidateKind$' -test.v -test.timeout=75s
+}
+queue_candidate binding
+
+# Real controller-process replacement while the existing CPU reservation is
+# live. No object recreation or API-version fallback is permitted here.
+manager_selector="$(kubectl --request-timeout=10s -n kueue-system get deployment kueue-controller-manager -o json |
+  jq -er '.spec.selector.matchLabels | to_entries | map(.key + "=" + .value) | join(",")')"
+[[ -n "$manager_selector" ]] || exit 1
+manager_pods() {
+  kubectl --request-timeout=10s -n kueue-system get pods -l "$manager_selector" -o json
+}
+controller_before="$(manager_pods | jq -er 'if (.items | length) == 1 then .items[0].metadata.uid else empty end')"
+[[ -n "$controller_before" ]] || exit 1
+kubectl --request-timeout=30s -n kueue-system rollout restart deployment/kueue-controller-manager
+kubectl -n kueue-system rollout status deployment/kueue-controller-manager --timeout=240s
+controller_replaced() {
+  manager_pods | jq -e --arg old "$controller_before" '
+    (.items | length) == 1 and .items[0].metadata.uid != $old and
+    any(.items[0].status.conditions[]?; .type == "Ready" and .status == "True")' >/dev/null
+}
+wait_for "replacement Kueue controller Pod" controller_replaced
+wait_for "existing v1beta2 admission after controller restart" admitted
+wait_for "existing placement after controller restart" placed
+queue_reserved_once() {
+  kubectl --request-timeout=10s get --raw /apis/kueue.x-k8s.io/v1beta2/clusterqueues/ccp-v21 |
+    jq -e '.status.reservingWorkloads == 1 and .status.admittedWorkloads == 1' >/dev/null
+}
+wait_for "single live reservation after controller restart" queue_reserved_once
+queue_candidate recovered
+echo "PASS: controller Pod replaced; exact CPU reservation still counted once"
+
 # Independent admin observation only, not CCP release authority.
 kubectl --request-timeout=30s -n "$ns" delete job "$job" --cascade=background --wait=true
 released() {
@@ -279,10 +402,15 @@ released() {
 }
 wait_for "controller Workload/Pod absence and idle queue" released
 echo "PASS: controller quota and object disappearance observed independently"
+queue_candidate clear
 create_job
 new_uid="$(kubectl -n "$ns" get job "$job" -o jsonpath='{.metadata.uid}')"
 [[ -n "$new_uid" && "$new_uid" != "$uid" ]] || exit 1
 observe stale "$uid" v1beta2 Failed
 grep -Fq 'kueue-observe: read-only observation failed:' "$dir/stale.log"
 echo "PASS: stale Job UID rejected after recreation"
+queue_candidate stale
+# The independent DRA fixture uses the same private cluster, not the CPU
+# observer's ServiceAccount or predecessor snapshot.
+bash scripts/kueue_v021_dra_release_kind_smoke.sh "$name" "$dir"
 echo "HOLD: no storage migration, CCP release authority, or physical DRA/GPU proof"
