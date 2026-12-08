@@ -204,12 +204,12 @@ $$;
 REVOKE ALL ON FUNCTION public.compute_facility_validate_reservation_permit(TEXT) FROM PUBLIC;
 
 CREATE FUNCTION public.compute_facility_permit_commit_fence() RETURNS trigger
-LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $
+LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $$
 BEGIN
     PERFORM public.compute_facility_validate_reservation_permit(NEW.allocation_id);
     RETURN NULL;
 END;
-$;
+$$;
 REVOKE ALL ON FUNCTION public.compute_facility_permit_commit_fence() FROM PUBLIC;
 CREATE CONSTRAINT TRIGGER facility_permit_claim_complete AFTER INSERT
     ON public.compute_facility_reservation_permit_claims DEFERRABLE INITIALLY DEFERRED
