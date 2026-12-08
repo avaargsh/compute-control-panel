@@ -433,7 +433,6 @@ func (r *Repository) checkCommittedSignedFacilityReservationPermitCandidate(ctx 
 	return current, nil
 }
 
-
 func (r *Repository) reserveOrCommitFacilityWithSignedCandidate(ctx context.Context, p facilityReserveRequest, commit bool, signed *facilitySignedReservation) (bool, error) {
 	if commit && signed != nil {
 		return false, errFacilityFence
