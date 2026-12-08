@@ -168,6 +168,52 @@ func TestKueueV1Beta2CapacityQuotaKind(t *testing.T) {
 		}
 		previous = now
 	}
+	// Exercise the same versioned bytes projection on the actual API read.
+	// The synthetic mapping is fixture-owned, never inferred from its name.
+	mapping := KueueCapacityByteMapping{
+		ClusterID: "disposable-kind", Revision: "fixture-capacity-v1",
+		ResourceName: capacityFixtureResource, FlavorName: queue, Unit: "bytes",
+	}
+	for i, f := range fixtures {
+		if phase == "readmitted" && i == 0 {
+			// A disappeared Workload is not a budget return. Project its
+			// prior reservation, and require an inconclusive read to keep it.
+			prior, err := AdvanceKueueV1Beta2CapacityReservation(KueueCapacityReservationCandidate{}, previous[i], mapping, 1)
+			if err != nil || prior.ReservedBytes != f.gib<<30 {
+				t.Fatalf("historical reservation: %+v %v", prior, err)
+			}
+			got, err := AdvanceKueueV1Beta2CapacityReservation(prior, KueueV1Beta2QueueBindingCandidate{}, mapping, 2)
+			if err == nil || got != prior {
+				t.Fatalf("missing observation returned budget: %+v %v", got, err)
+			}
+			continue
+		}
+		var prior KueueCapacityReservationCandidate
+		sequence := uint64(1)
+		if phase != "before" && i < 2 {
+			var err error
+			prior, err = AdvanceKueueV1Beta2CapacityReservation(prior, previous[i], mapping, 1)
+			if err != nil || prior.ReservedBytes != f.gib<<30 {
+				t.Fatalf("invalid prior capacity for %s: %+v %v", f.name, prior, err)
+			}
+			sequence = 2
+		}
+		got, err := AdvanceKueueV1Beta2CapacityReservation(prior, now[i], mapping, sequence)
+		if i == 2 && phase != "readmitted" {
+			if err == nil || got != (KueueCapacityReservationCandidate{}) {
+				t.Fatalf("unadmitted capacity projected as reserved: %+v %v", got, err)
+			}
+			continue
+		}
+		if err != nil || got.ReservedBytes != f.gib<<30 || got.Source != now[i] {
+			t.Fatalf("exact byte reservation for %s: %+v %v", f.name, got, err)
+		}
+		replayed, err := AdvanceKueueV1Beta2CapacityReservation(got, now[i], mapping, sequence)
+		if err != nil || replayed != got {
+			t.Fatalf("replayed capacity changed for %s: %+v %v", f.name, replayed, err)
+		}
+	}
+	t.Log("PASS: exact byte reservation projection; replay unchanged; pending/missing is not release")
 	// A busy shared queue must never enter the existing idle-queue clearance
 	// path, even after the predecessor A disappears and C is readmitted.
 	got, err := candidate.ReadQuotaCleared(ctx, previous[0])
