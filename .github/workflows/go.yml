@@ -474,6 +474,27 @@ jobs:
           grep -F 'facility_reservation_permit_persistence=PASS postgres=real verifier=restricted consumer=restricted tenants=2 winners=1 claims=1 power_held=8000 cooling_held=8000 exact_replay=no_write alternate_permit=denied duplicate_claim=denied inflight_replay=denied legacy_bypass=denied revoked_replay=no_write revoked_new=denied production=false' "$log"
           grep -Eq '^--- PASS: TestFacilityReservationPermitPersistenceCandidatePostgres ' "$log"
           if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
+      - name: Reproduce early-constraint expiry gap (dedicated disposable negative control)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/ccp_facility_cross_ledger_ci?sslmode=disable
+          PGPASSWORD: compute-ci
+          CCP_FACILITY_CROSS_LEDGER_DB_TEST: '1'
+          CCP_FACILITY_SINGLE_WRITER_TEST: '1'
+          CCP_FACILITY_EARLY_EXPIRY_NEGATIVE_CONTROL_TEST: '1'
+        run: |
+          set -euo pipefail
+          createdb --host=127.0.0.1 --username=postgres ccp_facility_cross_ledger_ci
+          log="$(mktemp)"
+          trap 'rm -f "$log"; dropdb --host=127.0.0.1 --username=postgres --force ccp_facility_cross_ledger_ci' EXIT
+          go run ./cmd/migrate
+          for ddl in facility_capacity_ledger thermal_shadow_reservation facility_mapping_approval facility_signer_registry; do
+            psql --host=127.0.0.1 --username=postgres --dbname=ccp_facility_cross_ledger_ci --set=ON_ERROR_STOP=1 --single-transaction --file="migrations/candidates/$ddl.sql"
+          done
+          go test -race -count=1 -v -run '^TestFacilityReservationPermitEarlyExpiryNegativeControlPostgres$' ./internal/store/postgres | tee "$log"
+          grep -F 'facility_reservation_permit_early_expiry_negative_control=REPRODUCED postgres=real login=restricted early_constraints=accepted commit_after_expiry=accepted hold_retained=true legacy_promotion=denied safe=false production=false' "$log"
+          grep -Eq '^--- PASS: TestFacilityReservationPermitEarlyExpiryNegativeControlPostgres ' "$log"
+          if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
       - name: Require native NVML CPU stub fixture (no skip)
         shell: bash
         run: |

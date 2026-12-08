@@ -11,6 +11,24 @@ import (
 	"github.com/avaargsh/compute-control-panel/internal/pgtest"
 )
 
+// Disposable donor receipt, never a writer API.
+const facilityPermitDonorRowsSQL = `INSERT INTO public.compute_facility_capacity_reservations
+		(allocation_id,workload_id,tenant_id,provider_id,desired_generation,create_operation_id,
+		 domain_id,kind,domain_revision,watts,evidence_digest,evidence_valid_until,
+		 qualification_evidence_type,qualification_revision,qualification_evidence_digest,qualification_valid_until,qualification_watts,
+		 topology_revision,topology_evidence_digest,topology_valid_until,topology_manifest_digest,
+		 telemetry_mode,telemetry_source_id,telemetry_key_digest,signed_request_digest,signed_approval_receipt,reserved_at)
+		SELECT $1,$2,$3,$4,$5,$6,d.domain_id,d.kind,d.revision,$9,d.evidence_digest,d.valid_until,
+		 'REAL',d.qualification_revision,d.qualification_evidence_digest,d.qualification_valid_until,d.qualified_watts,
+		 donor.topology_revision,donor.topology_evidence_digest,donor.topology_valid_until,donor.topology_manifest_digest,
+		 donor.telemetry_mode,donor.telemetry_source_id,donor.telemetry_key_digest,$10,
+			 jsonb_set(donor.signed_approval_receipt,'{signers}',CASE WHEN $13::boolean THEN
+			 jsonb_set($12::jsonb,'{0,signature_sha256}',to_jsonb('sha256:' || repeat('f',64))) ELSE $12::jsonb END),clock_timestamp()
+		FROM public.compute_facility_capacity_domains d CROSS JOIN LATERAL (
+		 SELECT r.* FROM public.compute_facility_capacity_reservations r WHERE r.allocation_id=$11 AND r.kind=d.kind
+		 ORDER BY r.domain_id LIMIT 1
+		) donor WHERE d.domain_id=$7 AND d.kind=$8`
+
 // Install the commit fence once, while the claim table is still empty. Each
 // adversarial case then runs in its own rollback-only transaction. The later
 // claim rehearsal must also roll back claim-only transactions: a durable claim
@@ -32,24 +50,8 @@ func checkFacilityReservationPermitCommitFence(t *testing.T, ctx context.Context
 	// The donor provides a structurally valid candidate receipt only. The
 	// actual allocation, demand digest and domain evidence come from the
 	// separate permit / target domain. Never expose this as a writer API.
-	const insert = `INSERT INTO public.compute_facility_capacity_reservations
-		(allocation_id,workload_id,tenant_id,provider_id,desired_generation,create_operation_id,
-		 domain_id,kind,domain_revision,watts,evidence_digest,evidence_valid_until,
-		 qualification_evidence_type,qualification_revision,qualification_evidence_digest,qualification_valid_until,qualification_watts,
-		 topology_revision,topology_evidence_digest,topology_valid_until,topology_manifest_digest,
-		 telemetry_mode,telemetry_source_id,telemetry_key_digest,signed_request_digest,signed_approval_receipt,reserved_at)
-		SELECT $1,$2,$3,$4,$5,$6,d.domain_id,d.kind,d.revision,$9,d.evidence_digest,d.valid_until,
-		 'REAL',d.qualification_revision,d.qualification_evidence_digest,d.qualification_valid_until,d.qualified_watts,
-		 donor.topology_revision,donor.topology_evidence_digest,donor.topology_valid_until,donor.topology_manifest_digest,
-		 donor.telemetry_mode,donor.telemetry_source_id,donor.telemetry_key_digest,$10,
-			 jsonb_set(donor.signed_approval_receipt,'{signers}',CASE WHEN $13::boolean THEN
-			 jsonb_set($12::jsonb,'{0,signature_sha256}',to_jsonb('sha256:' || repeat('f',64))) ELSE $12::jsonb END),clock_timestamp()
-		FROM public.compute_facility_capacity_domains d CROSS JOIN LATERAL (
-		 SELECT r.* FROM public.compute_facility_capacity_reservations r WHERE r.allocation_id=$11 AND r.kind=d.kind
-		 ORDER BY r.domain_id LIMIT 1
-		) donor WHERE d.domain_id=$7 AND d.kind=$8`
 	add := func(tx *sql.Tx, d facilityDemand, digest any, tamperSigner bool) error {
-		_, err := tx.ExecContext(ctx, insert, loser.AllocationID, loser.WorkloadID, loser.TenantID, loser.ProviderID,
+		_, err := tx.ExecContext(ctx, facilityPermitDonorRowsSQL, loser.AllocationID, loser.WorkloadID, loser.TenantID, loser.ProviderID,
 			loser.Generation, args[7], d.Domain.ID, d.Domain.Kind, d.Watts, digest, winner.AllocationID, signers, tamperSigner)
 		return err
 	}

@@ -59,7 +59,7 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
-	signedReservation := mode == "signed-reservation" || mode == "permit-persistence"
+	signedReservation := mode == "signed-reservation" || mode == "permit-persistence" || mode == "permit-early-expiry-negative"
 	dbNow := func() time.Time {
 		t.Helper()
 		var now time.Time
@@ -265,7 +265,7 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 			}
 			checkFacilityCutoverFrozenTables(t, ctx, db)
 		}
-		checkSignedFacilityReservation(t, ctx, db, r, facility, v0, v1, mode == "permit-persistence")
+		checkSignedFacilityReservation(t, ctx, db, r, facility, v0, v1, mode)
 		return
 	}
 	deny(v0, ErrThermalShadowUnproven)

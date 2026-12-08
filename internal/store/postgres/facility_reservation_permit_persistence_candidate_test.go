@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avaargsh/compute-control-panel/internal/capacity/facility"
 	"github.com/avaargsh/compute-control-panel/internal/observation"
@@ -17,8 +18,9 @@ import (
 
 // Exercise the verified Go reservation path using two independent restricted
 // identities and a fresh disposable ledger. No donor receipt or administrator
-// INSERT is used; the only durable holds come from the consumer transaction.
-func checkFacilityPermitPersistenceCandidate(t *testing.T, ctx context.Context, admin, writer *sql.DB, facilityID string, requests []facilityReserveRequest, verified []observation.VerifiedFacilityAssessment, mapping *facility.CanonicalMapping) {
+// INSERT is used by the positive path. The separately opted-in negative
+// control uses a donor only after proving the normal restricted winner.
+func checkFacilityPermitPersistenceCandidate(t *testing.T, ctx context.Context, admin, writer *sql.DB, facilityID string, requests []facilityReserveRequest, verified []observation.VerifiedFacilityAssessment, mapping *facility.CanonicalMapping, earlyExpiryControl bool) {
 	t.Helper()
 	for _, ddl := range []string{"facility_reservation_permit", "facility_reservation_permit_claim", "facility_reservation_permit_commit"} {
 		raw, err := os.ReadFile("../../../migrations/candidates/" + ddl + ".sql")
@@ -146,6 +148,11 @@ func checkFacilityPermitPersistenceCandidate(t *testing.T, ctx context.Context, 
 		}
 	}
 	assertDurable()
+	if earlyExpiryControl {
+		checkFacilityPermitEarlyExpiryNegativeControl(t, ctx, admin, verifier, consumer, r,
+			requests[winner], requests[loser], issued[loser])
+		return
+	}
 
 	// Force a new connection for historical replay; the prior transaction and
 	// its session-local locks are gone. Another issued ID is not an exact retry.
@@ -184,4 +191,105 @@ func checkFacilityPermitPersistenceCandidate(t *testing.T, ctx context.Context, 
 	}
 	assertDurable()
 	t.Log("facility_reservation_permit_persistence=PASS postgres=real verifier=restricted consumer=restricted tenants=2 winners=1 claims=1 power_held=8000 cooling_held=8000 exact_replay=no_write alternate_permit=denied duplicate_claim=denied inflight_replay=denied legacy_bypass=denied revoked_replay=no_write revoked_new=denied production=false")
+}
+
+// Deliberately reproduce the time-of-check/time-of-commit gap under the real
+// restricted SQL identity. The caller is a separately opted-in test in a
+// dedicated database; no other acceptance case reuses this late hold.
+func checkFacilityPermitEarlyExpiryNegativeControl(t *testing.T, ctx context.Context, admin, verifier, consumer *sql.DB, r *Repository, winner, loser facilityReserveRequest, issued []any) {
+	t.Helper()
+	demands, err := canonicalFacilityDemands(loser)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Make both complete holds fit so the experiment isolates expiry, not
+	// the earlier 12 kW negative control. This database is destroyed by CI.
+	headroom, err := admin.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer headroom.Rollback()
+	for _, d := range demands {
+		result, err := headroom.ExecContext(ctx, `UPDATE public.compute_facility_capacity_domains
+			SET rated_watts=20000,qualified_watts=20000,operational_watts=20000
+			WHERE domain_id=$1 AND kind=$2 AND rated_watts=12000 AND qualified_watts=12000 AND operational_watts=12000`,
+			d.Domain.ID, d.Domain.Kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, err := result.RowsAffected(); err != nil || n != 1 {
+			t.Fatalf("isolated headroom changed rows=%d err=%v", n, err)
+		}
+	}
+	if err := headroom.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	short := slices.Clone(issued)
+	short[0] = testDigest([]byte("early-expiry-negative-" + loser.AllocationID))
+	short[11] = int64(5)
+	if _, err := verifier.ExecContext(ctx, facilityPermitFixtureInsertSQL, short...); err != nil {
+		t.Fatal(err)
+	}
+	var deadline time.Time
+	if err := admin.QueryRowContext(ctx, "SELECT valid_until FROM public.compute_facility_reservation_permits WHERE permit_id=$1",
+		short[0]).Scan(&deadline); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := consumer.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, facilityPermitClaimSQL, short[:11]...); err != nil {
+		t.Fatalf("negative control pre-expiry claim: %v", err)
+	}
+	for _, d := range demands {
+		result, err := tx.ExecContext(ctx, facilityPermitDonorRowsSQL, loser.AllocationID, loser.WorkloadID,
+			loser.TenantID, loser.ProviderID, loser.Generation, short[7], d.Domain.ID, d.Domain.Kind,
+			d.Watts, short[8], winner.AllocationID, short[18], false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, err := result.RowsAffected(); err != nil || n != 1 {
+			t.Fatalf("negative control inserted rows=%d err=%v", n, err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, "SET CONSTRAINTS ALL IMMEDIATE"); err != nil {
+		t.Fatalf("complete pre-expiry early fence: %v", err)
+	}
+	var live bool
+	if err := tx.QueryRowContext(ctx, "SELECT clock_timestamp() < $1::timestamptz", deadline).Scan(&live); err != nil || !live {
+		t.Fatalf("early fence did not finish within validity: live=%v err=%v", live, err)
+	}
+	if _, err := tx.ExecContext(ctx, `SELECT pg_sleep(
+		GREATEST(0,EXTRACT(EPOCH FROM ($1::timestamptz-clock_timestamp())))::double precision+0.05)`, deadline); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.QueryRowContext(ctx, "SELECT clock_timestamp() >= $1::timestamptz", deadline).Scan(&live); err != nil || !live {
+		t.Fatalf("negative control deadline did not elapse: expired=%v err=%v", live, err)
+	}
+	// A successful commit is a reproduced defect, never a safety PASS.
+	// When a true transaction boundary fixes it, replace this negative
+	// control with a positive fail-closed gate.
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("early-fence negative control no longer reproduces; re-evaluate the boundary: %v", err)
+	}
+
+	var claims, holds, retained, pending int
+	if err := admin.QueryRowContext(ctx, `SELECT
+		(SELECT count(*) FROM public.compute_facility_reservation_permit_claims WHERE allocation_id=$1 AND permit_id=$2),
+		(SELECT count(*) FROM public.compute_facility_capacity_reservations WHERE allocation_id=$1 AND state='RESERVED'),
+		(SELECT count(*) FROM public.compute_facility_capacity_accounting WHERE allocation_id=$1 AND accounting_state='RESERVED'),
+		(SELECT count(*) FROM public.compute_operations WHERE compute_operation_id=$3 AND status='PENDING')`,
+		loser.AllocationID, short[0], short[7]).Scan(&claims, &holds, &retained, &pending); err != nil ||
+		claims != 1 || holds != len(demands) || retained != holds || pending != 1 {
+		t.Fatalf("late hold claims=%d rows=%d retained=%d pending=%d err=%v", claims, holds, retained, pending, err)
+	}
+	// The legacy promotion path cannot turn this signed hold into COMMITTED.
+	// This does not prove the not-yet-wired production dispatch boundary.
+	if changed, err := r.commitFacilityCandidate(ctx, loser); changed || !errors.Is(err, ErrIdempotencyConflict) {
+		t.Fatalf("late hold legacy promotion: changed=%v err=%v", changed, err)
+	}
+	t.Log("facility_reservation_permit_early_expiry_negative_control=REPRODUCED postgres=real login=restricted early_constraints=accepted commit_after_expiry=accepted hold_retained=true legacy_promotion=denied safe=false production=false")
 }

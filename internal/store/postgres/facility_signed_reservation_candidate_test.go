@@ -28,6 +28,16 @@ func TestFacilityReservationPermitPersistenceCandidatePostgres(t *testing.T) {
 	runSignedFacilityCandidate(t, "permit-persistence")
 }
 
+// This negative control intentionally persists an invalid late hold in an
+// isolated database which the CI job destroys. It is not an admission test.
+func TestFacilityReservationPermitEarlyExpiryNegativeControlPostgres(t *testing.T) {
+	if os.Getenv("CCP_FACILITY_SINGLE_WRITER_TEST") != "1" ||
+		os.Getenv("CCP_FACILITY_EARLY_EXPIRY_NEGATIVE_CONTROL_TEST") != "1" {
+		t.Skip("requires explicitly disposable early-expiry negative-control database")
+	}
+	runSignedFacilityCandidate(t, "permit-early-expiry-negative")
+}
+
 func runSignedFacilityCandidate(t *testing.T, mode string) {
 	t.Helper()
 	if os.Getenv("CCP_FACILITY_CROSS_LEDGER_DB_TEST") != "1" {
@@ -49,7 +59,7 @@ func runSignedFacilityCandidate(t *testing.T, mode string) {
 	checkFacilityShadowReservation(t, db, r, mode)
 }
 
-func checkSignedFacilityReservation(t *testing.T, ctx context.Context, db *sql.DB, r *Repository, facilityID string, a, b observation.VerifiedFacilityAssessment, persistPermit bool) {
+func checkSignedFacilityReservation(t *testing.T, ctx context.Context, db *sql.DB, r *Repository, facilityID string, a, b observation.VerifiedFacilityAssessment, mode string) {
 	t.Helper()
 	pin := facility.MappingPin{FacilityID: facilityID, TopologyRevision: "topology-1", TopologyDigest: a.Digests().TopologySHA256}
 	rows := []facility.MappingEntry{
@@ -152,8 +162,8 @@ func checkSignedFacilityReservation(t *testing.T, ctx context.Context, db *sql.D
 			VALUES($1,$2,$3,$4,$5,'sha256:' || repeat('c',64),clock_timestamp()-interval '1 minute',clock_timestamp()+interval '10 minutes')`,
 			facilityID, signer.Role, signer.AuthorityID, signer.KeyID, signer.PublicKeySHA256)
 	}
-	if persistPermit {
-		checkFacilityPermitPersistenceCandidate(t, ctx, db, r.db, facilityID, requests, vs, m)
+	if mode == "permit-persistence" || mode == "permit-early-expiry-negative" {
+		checkFacilityPermitPersistenceCandidate(t, ctx, db, r.db, facilityID, requests, vs, m, mode == "permit-early-expiry-negative")
 		return
 	}
 	changedSigner := registered
