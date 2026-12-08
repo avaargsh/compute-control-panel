@@ -756,6 +756,17 @@ jobs:
             exit 1
           fi
           printf 'verified_predelete_queue_history_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
+      - name: Require pinned Kueue capacity identity PostgreSQL recovery (no skip)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v -run '^TestPostgresPinnedKueueCapacityReservation$' ./internal/provider | tee kueue-capacity-pin-pg.log
+          grep -F 'kueue_capacity_pin=PASS postgres=real restricted_login=true reconnect=true replay=unchanged unknown=preserved capacity_persisted=false' kueue-capacity-pin-pg.log
+          grep -F -- '--- PASS: TestPostgresPinnedKueueCapacityReservation ' kueue-capacity-pin-pg.log
+          if grep -F -- '--- SKIP:' kueue-capacity-pin-pg.log; then exit 1; fi
+          printf 'verified_kueue_capacity_pin_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
       - name: Require DRA receipt lookup index in PostgreSQL (no skip)
         shell: bash
         env:
