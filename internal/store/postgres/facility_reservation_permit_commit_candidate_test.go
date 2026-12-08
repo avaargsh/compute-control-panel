@@ -15,8 +15,9 @@ import (
 // adversarial case then runs in its own rollback-only transaction. The later
 // claim rehearsal must also roll back claim-only transactions: a durable claim
 // is valid only when its complete reservation set is committed in the same tx.
-func checkFacilityReservationPermitCommitFence(t *testing.T, ctx context.Context, admin *sql.DB, claim string, args []any, signers string, winner, loser facilityReserveRequest) {
+func checkFacilityReservationPermitCommitFence(t *testing.T, ctx context.Context, admin, verifier *sql.DB, claim string, issued []any, signers string, winner, loser facilityReserveRequest) {
 	t.Helper()
+	args := issued[:11]
 	ddl, err := os.ReadFile("../../../migrations/candidates/facility_reservation_permit_commit.sql")
 	if err != nil {
 		t.Fatal(err)
@@ -52,7 +53,7 @@ func checkFacilityReservationPermitCommitFence(t *testing.T, ctx context.Context
 			loser.Generation, args[7], d.Domain.ID, d.Domain.Kind, d.Watts, digest, winner.AllocationID, signers, tamperSigner)
 		return err
 	}
-	checkFacilityReservationPermitConsumerRoleCandidate(t, ctx, admin, claim, args, demands, add)
+	checkFacilityReservationPermitConsumerRoleCandidate(t, ctx, admin, verifier, claim, issued, demands, add)
 	state := func(err error, code, message string) bool {
 		var pg interface{ SQLState() string }
 		return errors.As(err, &pg) && pg.SQLState() == code && strings.Contains(err.Error(), message)

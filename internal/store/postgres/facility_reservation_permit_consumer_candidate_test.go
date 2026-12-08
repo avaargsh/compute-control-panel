@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -52,10 +53,11 @@ func testFacilityPermitConsumer(t *testing.T, ctx context.Context, admin *sql.DB
 	return consumer
 }
 
-func checkFacilityReservationPermitConsumerRoleCandidate(t *testing.T, ctx context.Context, admin *sql.DB, claim string, args []any, demands []facilityDemand, add func(*sql.Tx, facilityDemand, any, bool) error) {
+func checkFacilityReservationPermitConsumerRoleCandidate(t *testing.T, ctx context.Context, admin, verifier *sql.DB, claim string, issued []any, demands []facilityDemand, add func(*sql.Tx, facilityDemand, any, bool) error) {
 	t.Helper()
 
 	consumer := testFacilityPermitConsumer(t, ctx, admin)
+	args := issued[:11]
 
 	// Use the same structurally valid donor fixture as the administrative
 	// fence test. Reject the missing claim, not an unrelated row constraint.
@@ -233,6 +235,54 @@ func checkFacilityReservationPermitConsumerRoleCandidate(t *testing.T, ctx conte
 		if err := tx.Rollback(); err != nil {
 			t.Fatal(err)
 		}
+
+		// Fresh short-lived permit, same exact receipt set and restricted
+		// identities. Leave the constraints deferred throughout this
+		// transaction: an early SET CONSTRAINTS is a separate unresolved
+		// trust boundary, not covered by this normal COMMIT regression.
+		short := slices.Clone(issued)
+		short[0] = testDigest([]byte("expire-before-commit-" + args[2].(string)))
+		short[11] = int64(5)
+		if _, err := verifier.ExecContext(ctx, facilityPermitFixtureInsertSQL, short...); err != nil {
+			t.Fatalf("issue short-lived permit: %v", err)
+		}
+		var deadline time.Time
+		if err := admin.QueryRowContext(ctx, `SELECT valid_until FROM public.compute_facility_reservation_permits
+			WHERE permit_id=$1`, short[0]).Scan(&deadline); err != nil {
+			t.Fatal(err)
+		}
+		expiring, err := consumer.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer expiring.Rollback()
+		if _, err := expiring.ExecContext(ctx, claim, short[:11]...); err != nil {
+			t.Fatalf("pre-expiry claim: %v", err)
+		}
+		for _, d := range demands {
+			if err := add(expiring, d, short[8], false); err != nil {
+				t.Fatalf("pre-expiry complete insert: %v", err)
+			}
+		}
+		var rows int
+		var live bool
+		if err := expiring.QueryRowContext(ctx, `SELECT count(*),clock_timestamp()<$2::timestamptz
+			FROM public.compute_facility_capacity_reservations
+			WHERE allocation_id=$1 AND state='RESERVED' AND reserved_at<$2::timestamptz`,
+			args[2], deadline).Scan(&rows, &live); err != nil || rows != len(demands) || !live {
+			t.Fatalf("expiry fixture not complete before deadline: rows=%d want=%d live=%v err=%v", rows, len(demands), live, err)
+		}
+		// Wait on PostgreSQL's clock rather than guessing local clock skew.
+		if _, err := expiring.ExecContext(ctx, `SELECT pg_sleep(
+			GREATEST(0,EXTRACT(EPOCH FROM ($1::timestamptz-clock_timestamp())))::double precision+0.05)`, deadline); err != nil {
+			t.Fatal(err)
+		}
+		if err := expiring.QueryRowContext(ctx, "SELECT clock_timestamp() >= $1::timestamptz", deadline).Scan(&live); err != nil || !live {
+			t.Fatalf("database deadline was not reached: expired=%v err=%v", live, err)
+		}
+		if err := expiring.Commit(); !state(err, "55000", "facility permit or receipt expired at commit fence") {
+			t.Fatalf("expired complete transaction reached COMMIT or failed for another reason: %v", err)
+		}
 		var claims, holds int
 		if err := admin.QueryRowContext(ctx, `SELECT
 			(SELECT count(*) FROM public.compute_facility_reservation_permit_claims WHERE allocation_id=$1),
@@ -243,6 +293,7 @@ func checkFacilityReservationPermitConsumerRoleCandidate(t *testing.T, ctx conte
 	}) {
 		t.FailNow()
 	}
+	t.Log("facility_reservation_permit_commit_expiry=PASS postgres=real login=restricted claim=before_expiry complete_rows=before_expiry deferred_commit=denied rollback=verified early_constraint_boundary=hold production=false")
 	t.Log("facility_reservation_permit_consumer_complete=PASS postgres=real login=restricted exact_set=validated headroom=restored disposition=rollback_only production=false")
 
 	t.Log("facility_reservation_permit_consumer_role=PASS postgres=real login=restricted raw_insert=denied claim=only permit_read=denied claim_read=denied writer_authority=locked executor=nologin definer=restricted orphan=denied over_capacity=denied signer_tampering=denied rollback=verified production=false")

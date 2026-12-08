@@ -26,7 +26,7 @@ func checkFacilityReservationPermitClaimCandidate(t *testing.T, ctx context.Cont
 	}
 	const claim = `SELECT public.compute_facility_claim_reservation_permit($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`
 	args := slices.Clone(issued[:11])
-	checkFacilityReservationPermitCommitFence(t, ctx, admin, claim, args, signers, winner, loser)
+	checkFacilityReservationPermitCommitFence(t, ctx, admin, verifier, claim, issued, signers, winner, loser)
 	state := func(err error, code string) bool {
 		var pg interface{ SQLState() string }
 		return errors.As(err, &pg) && pg.SQLState() == code
