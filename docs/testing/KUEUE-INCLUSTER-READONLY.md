@@ -254,3 +254,78 @@ Allocation RELEASED decision. The test is a **fresh install**, not migration of
 persisted v1beta1 objects, conversion-webhook recovery, or a rollback rehearsal.
 It does not claim DRA/GPU allocation, capacity sharing, or physical readiness.
 The target-wide preflight remains HOLD even if this smoke passes.
+
+### Isolated v1beta2 queue binding and quota-clear candidate
+
+The separate `KueueV1Beta2QueueCandidate` shares the existing bounded UID/RV
+checks but uses only v1beta2 typed reads. Its distinct results carry the API
+pin and are not accepted as release receipts by the existing reader or
+reconciliation wiring. The legacy methods remain explicitly v1beta1-only.
+A missing or malformed list, pagination, wrong object type, HTTP failure,
+changed queue mapping or UID/RV, matching predecessor Workload, or nonzero
+ClusterQueue counters yields no quota-clear observation.
+
+The fresh-install smoke additionally runs the candidate through a separate
+short-lived ServiceAccount token and CA: namespace Pod/Workload lists,
+GET of the exact Job, Workload, LocalQueue and ClusterQueue names, no cross-namespace
+Workload list, no other ClusterQueue GET or cluster-wide queue list, and no
+write verbs. It checks the pinned binding while the CPU Job is placed,
+rejects clearance while its reservation exists, compares the structural
+quota-clear result after independent object disappearance, and rejects a
+stale Job UID after recreation. The prior snapshot is a disposable fixture
+file, not an authenticated durable receipt. The original namespace-only
+observer's permissions are unchanged.
+
+The target preflight and production release/recovery authority remain HOLD.
+This is neither storage migration nor proof of per-tenant quota clearance
+on an active shared queue, DRA device release, or Allocation RELEASED.
+
+### v1beta2 composite release snapshot and controller restart
+
+The isolated candidate also exposes `ReadReleaseSnapshot`, which joins the
+historical placed Pod, Kueue quota and one DRA Claim state using the existing
+two-sweep equality checks. It uses only typed v1beta2 Kueue reads and still
+requires the independently authenticated historical Pod/Claim association.
+A Claim GET 404 alone is not evidence; only a complete stable UID/name-absence
+LIST can corroborate it. A forbidden/malformed read, identity mismatch or
+resourceVersion drift fails closed for the entire composite result. The legacy
+release reader remains v1beta1-only, with no fallback to the candidate.
+
+Both API pins run the same TLS fixture regressions for live Pods, reserved
+quota, allocated or deleted Claims, and cross-source drift. These fixtures
+are not physical DRA or driver evidence. The disposable v0.21 CPU Kind smoke
+also replaces the real Kueue controller Pod while the fixture remains live,
+then requires the same Job, Workload, Pod and queue UIDs, unchanged assignment
+payload, native reservation/admission, a single reserved/admitted Workload,
+and a fresh forward-only structural relist fence. The fixture's prior file
+and read sequence are not the production durable generation CAS. The
+candidate must still reject quota clearance before the Job is deleted.
+
+The target preflight and production release/recovery authority remain HOLD;
+this does not prove a v1beta2 composite release on physical GPU hardware or
+historical stored-version migration.
+
+### Composite v1beta2 release observation: simulated DRA acceptance
+
+The target Kind smoke additionally configures one DeviceClass-to-resource
+mapping and creates a separate namespace, idle-only queue and Job using the
+same digest-pinned simulated DRA example driver as the legacy gate. It requires:
+
+- Real Kueue v1beta2 admission with logical device-count quota of one, a Ready
+  Pod, its actual generated Claim reserved for that Pod UID, a matching
+  simulated ResourceSlice and mock CDI injection.
+- Read-only, exact-name GET plus namespace LIST permissions for the necessary
+  Pod/Workload/Claim evidence; no cross-namespace lists, unrelated queue GET,
+  or write access. The candidate captures the placed Job and associated Claim,
+  and rejects composite clearance while they remain live.
+- After fixture Job deletion, independent admin checks confirm disappearance
+  of the predecessor objects and idle queue. A fresh candidate process reads
+  the pinned fixture history and checks the stable three-source snapshot,
+  including old Pod, Workload and Claim identities and nonempty list RVs.
+
+The disposable history is not an authenticated durable receipt. This checks a
+single logical device count, not consumable capacity, sharing, physical
+isolation, NodeUnprepare attestation, generation CAS or a production hardware
+release. Production upgrade, storage migration and Allocation authority
+remain HOLD. A passing exact-head Kind run is required before claiming the
+simulated-controller acceptance has executed successfully.

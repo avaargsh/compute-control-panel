@@ -28,8 +28,10 @@ type KueueQueueBindingEvidence struct {
 }
 
 type kueueQueueObject struct {
-	Metadata kubeMeta `json:"metadata"`
-	Spec     struct {
+	APIVersion string   `json:"apiVersion"`
+	Kind       string   `json:"kind"`
+	Metadata   kubeMeta `json:"metadata"`
+	Spec       struct {
 		QueueName    string `json:"queueName"`
 		ClusterQueue string `json:"clusterQueue"`
 	} `json:"spec"`
@@ -64,7 +66,19 @@ func (r *KubernetesObservationReader) ObserveQueueBinding(
 	reject := func() (KueueQueueBindingEvidence, error) {
 		return KueueQueueBindingEvidence{}, ErrInvalidKueueObservation
 	}
-	if r == nil || r.kueueAPIVersion != KueueAPIV1Beta1 || q.validate() != nil {
+	if r == nil || r.kueueAPIVersion != KueueAPIV1Beta1 {
+		return reject()
+	}
+	return r.observeQueueBinding(ctx, q)
+}
+
+func (r *KubernetesObservationReader) observeQueueBinding(
+	ctx context.Context, q KueueQueueBindingQuery,
+) (KueueQueueBindingEvidence, error) {
+	reject := func() (KueueQueueBindingEvidence, error) {
+		return KueueQueueBindingEvidence{}, ErrInvalidKueueObservation
+	}
+	if r == nil || q.validate() != nil {
 		return reject()
 	}
 	jobEvidence, stage, err := r.ObserveJob(ctx, q.Job)
@@ -75,15 +89,18 @@ func (r *KubernetesObservationReader) ObserveQueueBinding(
 		return reject()
 	}
 
-	workloadPath := fmt.Sprintf("/apis/kueue.x-k8s.io/v1beta1/namespaces/%s/workloads/%s",
-		q.Job.Namespace, jobEvidence.KueueWorkload.Name)
-	localPath := fmt.Sprintf("/apis/kueue.x-k8s.io/v1beta1/namespaces/%s/localqueues/%s",
-		q.Job.Namespace, q.LocalQueueName)
-	clusterPath := fmt.Sprintf("/apis/kueue.x-k8s.io/v1beta1/clusterqueues/%s", q.ClusterQueueName)
+	workloadPath := fmt.Sprintf("/apis/kueue.x-k8s.io/%s/namespaces/%s/workloads/%s",
+		r.kueueAPIVersion, q.Job.Namespace, jobEvidence.KueueWorkload.Name)
+	localPath := fmt.Sprintf("/apis/kueue.x-k8s.io/%s/namespaces/%s/localqueues/%s",
+		r.kueueAPIVersion, q.Job.Namespace, q.LocalQueueName)
+	clusterPath := fmt.Sprintf("/apis/kueue.x-k8s.io/%s/clusterqueues/%s", r.kueueAPIVersion, q.ClusterQueueName)
 
 	var wl, local, cluster kueueQueueObject
 	if r.read(ctx, workloadPath, &wl) != nil || r.read(ctx, localPath, &local) != nil ||
-		r.read(ctx, clusterPath, &cluster) != nil {
+		r.read(ctx, clusterPath, &cluster) != nil ||
+		!r.validKueueCandidateObjectType(wl.APIVersion, wl.Kind, "Workload") ||
+		!r.validKueueCandidateObjectType(local.APIVersion, local.Kind, "LocalQueue") ||
+		!r.validKueueCandidateObjectType(cluster.APIVersion, cluster.Kind, "ClusterQueue") {
 		return reject()
 	}
 	if !sameKueueObjectIdentity(wl.Metadata, kubeMeta{
@@ -112,7 +129,10 @@ func (r *KubernetesObservationReader) ObserveQueueBinding(
 	var wlAgain, localAgain, clusterAgain kueueQueueObject
 	if r.read(ctx, workloadPath, &wlAgain) != nil ||
 		r.read(ctx, localPath, &localAgain) != nil ||
-		r.read(ctx, clusterPath, &clusterAgain) != nil {
+		r.read(ctx, clusterPath, &clusterAgain) != nil ||
+		!r.validKueueCandidateObjectType(wlAgain.APIVersion, wlAgain.Kind, "Workload") ||
+		!r.validKueueCandidateObjectType(localAgain.APIVersion, localAgain.Kind, "LocalQueue") ||
+		!r.validKueueCandidateObjectType(clusterAgain.APIVersion, clusterAgain.Kind, "ClusterQueue") {
 		return reject()
 	}
 	if !sameKueueObjectIdentity(wl.Metadata, wlAgain.Metadata) ||
