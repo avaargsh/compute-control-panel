@@ -402,3 +402,33 @@ same-name successor rejection and closed-connection failure. This reads the
 durable CREATE pin; it does NOT persist the capacity snapshot, establish
 current desired generation, or perform a ledger transaction/CAS. No schema,
 production grants, Allocation authority, release or quota writes are added.
+
+#### Transactional capacity evidence candidate (not a budget writer)
+
+The unnumbered `migrations/candidates/kueue_capacity_evidence.sql` is not
+installed by the migration runner and grants no runtime privileges.
+`RecordKueueCapacityEvidenceCandidate` is unmounted. The trusted caller
+must supply a transaction and an independently authenticated source, mapping
+and exact CREATE request. It locks current Workload, Allocation, successful
+CREATE and immutable CREATE pin before reading the candidate snapshot. Only
+the active generation with the exact acknowledged resource UID is accepted.
+An unconfirmed CREATE or superseded/DELETE generation is inconclusive, not
+zero capacity.
+
+The candidate intentionally supports one absolute logical byte snapshot per
+Allocation, not one additive row per read, mapping revision or Job name.
+Foreign keys bind the source lineage. A digest over the canonical typed
+snapshot protects reload consistency; the existing pinned projection
+revalidates the prior and proposed values. Identical replays cause no DML.
+A later conclusive read can only advance the sequence with the same charge,
+mapping and identities; a sequence/digest CAS and SQL guards block charge
+rewrites, nonmonotonic updates and deletion or truncation. The caller owns
+commit and must roll back on error. No result can authorize budget return,
+physical GPU readiness, or an Allocation state transition.
+
+The exact-source Go CI runs the candidate inside a disposable PostgreSQL
+transaction, checks first write, rollback and retry, replay, CAS, stale and
+inconclusive observations, generation drift, raw mutation denial, independent
+connection lock contention and schema rollback. This is not a production
+writer role, durable committed restart/recovery acceptance, aggregate quota
+enforcement, a physical capacity ledger or authority to release.

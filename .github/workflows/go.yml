@@ -580,6 +580,18 @@ jobs:
           grep -F -- '--- PASS: TestPostgresPinnedKueueCapacityReservation ' kueue-capacity-pin-pg.log
           if grep -F -- '--- SKIP:' kueue-capacity-pin-pg.log; then exit 1; fi
           printf 'verified_kueue_capacity_pin_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
+      - name: Require Kueue capacity evidence transaction candidate (no skip)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v -run '^TestKueueCapacityEvidence(CandidatePostgres|Codec)$' ./internal/store/postgres | tee kueue-capacity-evidence-pg.log
+          grep -F 'kueue_capacity_evidence=PASS postgres=real schema=rolled_back replay=noop cas=verified source_locks=verified no_budget_release=true production_grant=false' kueue-capacity-evidence-pg.log
+          grep -F -- '--- PASS: TestKueueCapacityEvidenceCandidatePostgres ' kueue-capacity-evidence-pg.log
+          grep -F -- '--- PASS: TestKueueCapacityEvidenceCodec ' kueue-capacity-evidence-pg.log
+          if grep -F -- '--- SKIP:' kueue-capacity-evidence-pg.log; then exit 1; fi
+          printf 'verified_kueue_capacity_evidence_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
       - name: Require DRA receipt lookup index in PostgreSQL (no skip)
         shell: bash
         env:
