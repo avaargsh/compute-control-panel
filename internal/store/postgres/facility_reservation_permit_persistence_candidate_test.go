@@ -172,6 +172,15 @@ func checkFacilityPermitPersistenceCandidate(t *testing.T, ctx context.Context, 
 		}
 	}
 	checkCurrent(winningID, true, "", "")
+	wrongProject, wrongOwner, wrongPool := requests[winner], requests[winner], requests[winner]
+	wrongProject.ProjectID += "-wrong"
+	wrongOwner.ResourceID += "-wrong"
+	wrongPool.PoolID += "-wrong"
+	for _, wrong := range []facilityReserveRequest{wrongProject, wrongOwner, wrongPool} {
+		if current, err := r.checkCommittedSignedFacilityReservationPermitCandidate(ctx, wrong, verified[winner], mapping, winningID); current || !errors.Is(err, errFacilityFence) {
+			t.Fatalf("wrong caller scope current=%v err=%v", current, err)
+		}
+	}
 	if _, err := consumer.ExecContext(ctx, "SELECT public.compute_facility_validate_reservation_permit($1)", requests[winner].AllocationID); !databaseState(err, "42501") {
 		t.Fatalf("consumer private validator access: %v", err)
 	}
@@ -230,7 +239,7 @@ func checkFacilityPermitPersistenceCandidate(t *testing.T, ctx context.Context, 
 		t.Fatalf("revoked new hold created=%v err=%v", created, err)
 	}
 	assertDurable()
-	t.Log("facility_reservation_permit_committed_check=PASS postgres=real login=restricted fresh=validated alternate=denied authority_drift=denied exact_restore=validated approval_revoked=denied signer_revoked=denied historical_replay=no_write private_validator=denied non_consumer=denied repeatable_read=denied dispatch=false production=false")
+	t.Log("facility_reservation_permit_committed_check=PASS postgres=real login=restricted fresh=validated wrong_caller_scope=denied alternate=denied authority_drift=denied exact_restore=validated approval_revoked=denied signer_revoked=denied historical_replay=no_write private_validator=denied non_consumer=denied repeatable_read=denied dispatch=false production=false")
 	t.Log("facility_reservation_permit_persistence=PASS postgres=real verifier=restricted consumer=restricted tenants=2 winners=1 claims=1 power_held=8000 cooling_held=8000 exact_replay=no_write alternate_permit=denied duplicate_claim=denied inflight_replay=denied legacy_bypass=denied revoked_replay=no_write revoked_new=denied production=false")
 }
 

@@ -426,8 +426,23 @@ func (r *Repository) checkCommittedSignedFacilityReservationPermitCandidate(ctx 
 	if err != nil {
 		return false, err
 	}
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	scope, err := lockFacilityAllocation(ctx, tx, p)
+	if err != nil {
+		return false, err
+	}
+	if !scope.current(p) || scope.phase != "PENDING" {
+		return false, errFacilityFence
+	}
 	var current bool
-	if err := r.db.QueryRowContext(ctx, facilityPermitCommittedCheckSQL, args...).Scan(&current); err != nil {
+	if err := tx.QueryRowContext(ctx, facilityPermitCommittedCheckSQL, args...).Scan(&current); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
 		return false, err
 	}
 	return current, nil
