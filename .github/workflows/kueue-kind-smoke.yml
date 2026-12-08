@@ -12,6 +12,7 @@ on:
       - 'scripts/kueue_kind_smoke.sh'
       - 'scripts/kueue_v021_kind_smoke.sh'
       - 'scripts/kueue_v021_dra_release_kind_smoke.sh'
+      - 'scripts/kueue_v021_capacity_kind_smoke.sh'
       - 'scripts/kueue_relist_kind_smoke.sh'
       - 'scripts/kueue_relist_quota_snapshot.jq'
       - '.github/scripts/test_kueue_relist_quota.py'
@@ -148,6 +149,7 @@ jobs:
           bash -n scripts/kueue_kind_smoke.sh
           bash -n scripts/kueue_v021_kind_smoke.sh
           bash -n scripts/kueue_v021_dra_release_kind_smoke.sh
+          bash -n scripts/kueue_v021_capacity_kind_smoke.sh
           bash -n scripts/podresources_identity_kind_smoke.sh
           bash -n scripts/dra_example_kind_smoke.sh
           bash -n scripts/kueue_dra_quota_kind_smoke.sh
