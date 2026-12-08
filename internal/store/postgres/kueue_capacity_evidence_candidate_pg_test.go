@@ -14,16 +14,14 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// Disposable rollback-only candidate. The installed runtime schema and
-// its roles remain unchanged; no budget or release authority is granted.
-func TestKueueCapacityEvidenceCandidatePostgres(t *testing.T) {
-	db := openIntegrationDB(t)
+// A durable accepted CREATE and immutable pin shared by the disposable
+// transaction and committed recovery rehearsals.
+func kueueCapacityCreateFixture(t *testing.T, ctx context.Context, db *sql.DB) (provider.Request, string, string, string, string) {
+	t.Helper()
 	repo, err := NewRepository(db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	defer cancel()
 	suffix := randomSuffix(t)
 	params := registeredAcceptanceFixture(t, repo, ctx, "tenant-capacity-"+suffix,
 		"idem-workload-"+suffix, "idem-create-"+suffix, "event-capacity-"+suffix)
@@ -51,6 +49,16 @@ func TestKueueCapacityEvidenceCandidatePostgres(t *testing.T) {
 		WHERE tenant_id=$1 AND compute_operation_id=$2`, req.TenantID, req.OperationID, ns+"/"+name, uid); err != nil {
 		t.Fatal(err)
 	}
+	return req, ns, name, uid, allocation
+}
+
+// Disposable rollback-only candidate. The installed runtime schema and
+// its roles remain unchanged; no budget or release authority is granted.
+func TestKueueCapacityEvidenceCandidatePostgres(t *testing.T) {
+	db := openIntegrationDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	req, ns, name, uid, allocation := kueueCapacityCreateFixture(t, ctx, db)
 	conn, release, err := pgtest.LockCatalogConn(ctx, db)
 	if err != nil {
 		t.Fatal(err)

@@ -432,3 +432,22 @@ inconclusive observations, generation drift, raw mutation denial, independent
 connection lock contention and schema rollback. This is not a production
 writer role, durable committed restart/recovery acceptance, aggregate quota
 enforcement, a physical capacity ledger or authority to release.
+
+#### Committed capacity evidence recovery rehearsal
+
+The exact-source CI additionally creates a fresh loopback-only PostgreSQL
+database named `ccp_kueue_capacity_ci`, applies the existing numbered
+migrations and commits the unnumbered candidate schema only there.
+`TestKueueCapacityEvidenceCommittedRecovery` requires distinct active
+backends and PostgreSQL-reported contention on the CREATE lineage. An
+uncommitted snapshot is invisible to another connection; competing exact
+writes commit one snapshot, with the second returning a no-op. The test
+terminates the backend holding an uncommitted newer snapshot and verifies
+the old committed evidence survives and the retry can advance it once.
+After successful commit the caller's result is deliberately discarded and
+a new connection pool replays without mutation. Stale/conflicting sequences
+and UNKNOWN cannot advance or return capacity. An existing restricted
+binding login must still be denied SELECT and UPDATE. CI drops the database
+on exit. This models restart and pre/post-commit failure boundaries, not a
+network-level lost ACK injection, database server crash or production
+writer/aggregate budget authorization.

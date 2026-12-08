@@ -592,6 +592,23 @@ jobs:
           grep -F -- '--- PASS: TestKueueCapacityEvidenceCodec ' kueue-capacity-evidence-pg.log
           if grep -F -- '--- SKIP:' kueue-capacity-evidence-pg.log; then exit 1; fi
           printf 'verified_kueue_capacity_evidence_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
+      - name: Require committed Kueue capacity evidence recovery (disposable database, no skip)
+        shell: bash
+        env:
+          PGPASSWORD: compute-ci
+          CCP_KUEUE_CAPACITY_CI_DSN: postgres://postgres:compute-ci@127.0.0.1:5432/ccp_kueue_capacity_ci?sslmode=disable
+        run: |
+          set -euo pipefail
+          createdb --host=127.0.0.1 --username=postgres ccp_kueue_capacity_ci
+          log="$(mktemp)"
+          trap 'rm -f "$log"; dropdb --host=127.0.0.1 --username=postgres --force ccp_kueue_capacity_ci' EXIT
+          DATABASE_URL="$CCP_KUEUE_CAPACITY_CI_DSN" go run ./cmd/migrate
+          psql --host=127.0.0.1 --username=postgres --dbname=ccp_kueue_capacity_ci --set=ON_ERROR_STOP=1 --single-transaction --file=migrations/candidates/kueue_capacity_evidence.sql
+          go test -race -count=1 -v -run '^TestKueueCapacityEvidenceCommittedRecovery$' ./internal/store/postgres | tee "$log"
+          grep -F 'kueue_capacity_committed=PASS postgres=real concurrency=observed precommit_backend_loss=rollback postcommit_replay=noop reconnect=true unknown=preserved runtime_grant=false' "$log"
+          grep -F -- '--- PASS: TestKueueCapacityEvidenceCommittedRecovery ' "$log"
+          if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
+          printf 'verified_kueue_capacity_committed_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
       - name: Require DRA receipt lookup index in PostgreSQL (no skip)
         shell: bash
         env:
