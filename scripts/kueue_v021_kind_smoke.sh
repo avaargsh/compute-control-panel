@@ -413,4 +413,5 @@ queue_candidate stale
 # The independent DRA fixture uses the same private cluster, not the CPU
 # observer's ServiceAccount or predecessor snapshot.
 bash scripts/kueue_v021_dra_release_kind_smoke.sh "$name" "$dir"
+bash scripts/kueue_v021_capacity_kind_smoke.sh "$name" "$dir"
 echo "HOLD: no storage migration, CCP release authority, or physical DRA/GPU proof"

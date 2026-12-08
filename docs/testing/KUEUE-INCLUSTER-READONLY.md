@@ -329,3 +329,27 @@ isolation, NodeUnprepare attestation, generation CAS or a production hardware
 release. Production upgrade, storage migration and Allocation authority
 remain HOLD. A passing exact-head Kind run is required before claiming the
 simulated-controller acceptance has executed successfully.
+
+### v1beta2 consumable-capacity quota candidate
+
+The separate capacity-only fixture publishes a synthetic 64Gi ResourceSlice
+with `allowMultipleAllocations: true` and a distinct capacity mapping, using
+the [v0.21 upstream configuration contract](https://github.com/kubernetes-sigs/kueue/blob/v0.21.0/site/content/en/docs/tasks/manage/setup_dra.md#set-up-capacity-based-quota-consumable-capacity).
+It does NOT install a driver for that synthetic device. Every test Job has a
+node selector matching no node, and the fixture checks that no Pod is placed
+and no Claim is allocated.
+
+The real controller must reserve 24Gi and 16Gi (40Gi total); a third 32Gi
+request waits due to quota. A controller replacement must preserve all three
+Workload UIDs, the two logical reservation payloads and the aggregate 40Gi.
+After fixture deletion of the 24Gi Job, the original third Workload must be
+admitted with 32Gi; the two remaining reservations must total 48Gi. The
+separate short-lived read-only candidate reads exact Job/Workload/queue
+identities and capacity quantities; its existing idle-queue clearance remains
+rejected while the shared queue is active. No duplicate reservation is
+inferred from re-reading a native reservation.
+
+This is a real-controller logical quota exercise over synthetic capacity, not
+physical sharing, memory isolation, measured usage, a durable CCP ledger,
+generation CAS, or return of a CCP budget. Exact-head Kind execution is
+required; the production upgrade and release authority remain HOLD.

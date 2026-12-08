@@ -34,7 +34,8 @@ wait_for() {
   return 1
 }
 
-# Explicit DeviceClass -> logical device-count quota, as in the legacy gate.
+# Distinct device-count and synthetic-capacity mappings; the latter is
+# used only by the subsequent unplaced quota fixture.
 # Refuse to overwrite any existing resources configuration.
 cfg="$(kubectl -n kueue-system get configmap kueue-manager-config -o json |
   jq -er '.data["controller_manager_config.yaml"]')"
@@ -42,7 +43,7 @@ cfg="$(kubectl -n kueue-system get configmap kueue-manager-config -o json |
 if grep -Eq '^resources:' <<< "$cfg"; then
   echo "existing resources block; refusing overwrite" >&2; exit 1
 fi
-cfg+=$'\nresources:\n  deviceClassMappings:\n  - name: example.com/gpu\n    deviceClassNames:\n    - gpu.example.com\n'
+cfg+=$'\nresources:\n  deviceClassMappings:\n  - name: example.com/gpu\n    deviceClassNames:\n    - gpu.example.com\n  - name: ccp.example.com/memory\n    deviceClassNames:\n    - ccp-capacity.example.com\n    sources:\n    - capacity:\n        name: ccp-capacity.example.com/memory\n        driver: ccp-capacity.example.com\n        deviceSelector:\n          cel:\n            expression: "device.driver == \'ccp-capacity.example.com\'"\n'
 kubectl -n kueue-system patch configmap kueue-manager-config --type merge \
   -p "$(jq -cn --arg cfg "$cfg" '{data:{"controller_manager_config.yaml":$cfg}}')"
 kubectl -n kueue-system rollout restart deploy/kueue-controller-manager
