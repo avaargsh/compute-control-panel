@@ -100,7 +100,9 @@ CREATE TRIGGER facility_permit_truncate_fence BEFORE TRUNCATE
     ON public.compute_facility_capacity_reservations
     FOR EACH STATEMENT EXECUTE FUNCTION public.compute_facility_permit_row_fence();
 
-CREATE FUNCTION public.compute_facility_permit_commit_fence() RETURNS trigger
+-- Shared exact receipt and live authority checks. This is private: callers
+-- must use either the trigger or the separate committed-claim check.
+CREATE FUNCTION public.compute_facility_validate_reservation_permit(p_allocation_id TEXT) RETURNS void
 LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $$
 DECLARE
     c public.compute_facility_reservation_permit_claims%ROWTYPE;
@@ -115,7 +117,7 @@ DECLARE
     checked_at TIMESTAMPTZ;
 BEGIN
     SELECT * INTO STRICT c FROM public.compute_facility_reservation_permit_claims
-        WHERE allocation_id=NEW.allocation_id;
+        WHERE allocation_id=p_allocation_id;
     SELECT * INTO STRICT p FROM public.compute_facility_reservation_permits WHERE permit_id=c.permit_id;
     -- Defense in depth: the transaction guard rejects authority mutations
     -- after claiming. Still recheck the exact accepted authority at each
@@ -196,9 +198,18 @@ BEGIN
                   AND checked_at>=LEAST(r.evidence_valid_until,r.qualification_valid_until,r.topology_valid_until)) THEN
         RAISE EXCEPTION 'facility permit or receipt expired at commit fence' USING ERRCODE='55000';
     END IF;
-    RETURN NULL;
+    RETURN;
 END;
 $$;
+REVOKE ALL ON FUNCTION public.compute_facility_validate_reservation_permit(TEXT) FROM PUBLIC;
+
+CREATE FUNCTION public.compute_facility_permit_commit_fence() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $
+BEGIN
+    PERFORM public.compute_facility_validate_reservation_permit(NEW.allocation_id);
+    RETURN NULL;
+END;
+$;
 REVOKE ALL ON FUNCTION public.compute_facility_permit_commit_fence() FROM PUBLIC;
 CREATE CONSTRAINT TRIGGER facility_permit_claim_complete AFTER INSERT
     ON public.compute_facility_reservation_permit_claims DEFERRABLE INITIALLY DEFERRED
@@ -230,4 +241,31 @@ LANGUAGE sql SECURITY INVOKER SET search_path=pg_catalog AS $$
     );
 $$;
 REVOKE ALL ON FUNCTION public.compute_facility_replay_reservation_permit(
+    TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,BIGINT,TEXT,TEXT,TEXT,TEXT) FROM PUBLIC;
+
+-- This is a fresh, non-actuating observation of a durable claim. Seeing the
+-- exact claim in a different READ COMMITTED transaction while all validity
+-- windows are still open proves it was committed before expiry. It is not
+-- a recyclable token, a signed commitment, a dispatch permission, or proof
+-- of a historically timely commit after expiry. A late hold remains charged.
+CREATE FUNCTION public.compute_facility_check_committed_reservation_permit(
+    p_permit_id TEXT, p_facility_id TEXT, p_allocation_id TEXT, p_workload_id TEXT,
+    p_tenant_id TEXT, p_provider_id TEXT, p_generation BIGINT, p_create_operation_id TEXT,
+    p_signed_request_digest TEXT, p_mapping_digest TEXT, p_demand_set_digest TEXT
+) RETURNS boolean
+LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $$
+BEGIN
+    IF current_setting('transaction_isolation')<>'read committed' THEN
+        RAISE EXCEPTION 'facility permit requires read committed accounting' USING ERRCODE='55000';
+    END IF;
+    IF NOT public.compute_facility_replay_reservation_permit(
+        p_permit_id,p_facility_id,p_allocation_id,p_workload_id,p_tenant_id,p_provider_id,
+        p_generation,p_create_operation_id,p_signed_request_digest,p_mapping_digest,p_demand_set_digest) THEN
+        RETURN FALSE;
+    END IF;
+    PERFORM public.compute_facility_validate_reservation_permit(p_allocation_id);
+    RETURN TRUE;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.compute_facility_check_committed_reservation_permit(
     TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,BIGINT,TEXT,TEXT,TEXT,TEXT) FROM PUBLIC;

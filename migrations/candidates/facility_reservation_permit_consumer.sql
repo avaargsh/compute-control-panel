@@ -58,6 +58,19 @@ REVOKE ALL ON FUNCTION public.compute_facility_replay_reservation_permit(
 GRANT EXECUTE ON FUNCTION public.compute_facility_replay_reservation_permit(
     TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,BIGINT,TEXT,TEXT,TEXT,TEXT) TO ccp_facility_consumer_candidate;
 
+-- The live check is distinct from historical replay and never writes.
+-- The common validator is accessible only through the executor.
+ALTER FUNCTION public.compute_facility_validate_reservation_permit(TEXT)
+    OWNER TO ccp_facility_permit_executor_candidate;
+ALTER FUNCTION public.compute_facility_check_committed_reservation_permit(
+    TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,BIGINT,TEXT,TEXT,TEXT,TEXT) OWNER TO ccp_facility_permit_executor_candidate;
+ALTER FUNCTION public.compute_facility_check_committed_reservation_permit(
+    TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,BIGINT,TEXT,TEXT,TEXT,TEXT) SECURITY DEFINER;
+ALTER FUNCTION public.compute_facility_check_committed_reservation_permit(
+    TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,BIGINT,TEXT,TEXT,TEXT,TEXT) SET search_path = pg_catalog, pg_temp;
+GRANT EXECUTE ON FUNCTION public.compute_facility_check_committed_reservation_permit(
+    TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,BIGINT,TEXT,TEXT,TEXT,TEXT) TO ccp_facility_consumer_candidate;
+
 ALTER FUNCTION public.compute_facility_permit_txn_guard() OWNER TO ccp_facility_permit_executor_candidate;
 ALTER FUNCTION public.compute_facility_permit_row_fence() OWNER TO ccp_facility_permit_executor_candidate;
 ALTER FUNCTION public.compute_facility_permit_row_fence() SECURITY DEFINER;

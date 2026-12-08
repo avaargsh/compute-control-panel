@@ -397,6 +397,42 @@ func (r *Repository) reserveSignedFacilityWithPermitCandidate(ctx context.Contex
 
 const facilityPermitClaimSQL = `SELECT public.compute_facility_claim_reservation_permit($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`
 const facilityPermitReplaySQL = `SELECT public.compute_facility_replay_reservation_permit($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`
+const facilityPermitCommittedCheckSQL = `SELECT public.compute_facility_check_committed_reservation_permit($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`
+
+func facilityPermitArgs(p facilityReserveRequest, signed *facilitySignedReservation, requestDigest string) ([]any, error) {
+	demandDigest, err := facilityReservationDemandSetDigest(p)
+	if err != nil {
+		return nil, err
+	}
+	return []any{signed.permitID, signed.evidence.Assessment().Power.FacilityID,
+		p.AllocationID, p.WorkloadID, p.TenantID, p.ProviderID, p.Generation,
+		signed.evidence.Allocation().CreateOperationID, requestDigest, signed.mapping.Digest(), demandDigest}, nil
+}
+
+// checkCommittedSignedFacilityReservationPermitCandidate confirms a durable
+// claim while its database validation windows are still open. A true result
+// is only an observation at that instant, never dispatch or signed promotion
+// authority. Historical replay is intentionally a separate path.
+func (r *Repository) checkCommittedSignedFacilityReservationPermitCandidate(ctx context.Context, p facilityReserveRequest, v observation.VerifiedFacilityAssessment, mapping *facility.CanonicalMapping, permitID string) (bool, error) {
+	if !validSHA256Digest(permitID) {
+		return false, errFacilityFence
+	}
+	signed := &facilitySignedReservation{evidence: v, mapping: mapping, permitID: permitID}
+	digest, err := signedFacilityRequestDigest(signed)
+	if err != nil {
+		return false, err
+	}
+	args, err := facilityPermitArgs(p, signed, digest)
+	if err != nil {
+		return false, err
+	}
+	var current bool
+	if err := r.db.QueryRowContext(ctx, facilityPermitCommittedCheckSQL, args...).Scan(&current); err != nil {
+		return false, err
+	}
+	return current, nil
+}
+
 
 func (r *Repository) reserveOrCommitFacilityWithSignedCandidate(ctx context.Context, p facilityReserveRequest, commit bool, signed *facilitySignedReservation) (bool, error) {
 	if commit && signed != nil {
@@ -412,13 +448,10 @@ func (r *Repository) reserveOrCommitFacilityWithSignedCandidate(ctx context.Cont
 	}
 	var permitArgs []any
 	if signed != nil && signed.permitID != "" {
-		demandDigest, err := facilityReservationDemandSetDigest(p)
+		permitArgs, err = facilityPermitArgs(p, signed, requestDigest)
 		if err != nil {
 			return false, err
 		}
-		permitArgs = []any{signed.permitID, signed.evidence.Assessment().Power.FacilityID,
-			p.AllocationID, p.WorkloadID, p.TenantID, p.ProviderID, p.Generation,
-			signed.evidence.Allocation().CreateOperationID, requestDigest, signed.mapping.Digest(), demandDigest}
 	}
 	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {

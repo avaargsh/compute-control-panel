@@ -66,8 +66,13 @@ func checkFacilityPermitPersistenceCandidate(t *testing.T, ctx context.Context, 
 		}
 	}
 	for _, db := range []*sql.DB{writer, verifier} {
-		if _, err := db.ExecContext(ctx, facilityPermitReplaySQL, issued[0][:11]...); !databaseState(err, "42501") {
-			t.Fatalf("non-consumer replay function access: %v", err)
+		for _, query := range []string{facilityPermitReplaySQL, facilityPermitCommittedCheckSQL} {
+			if _, err := db.ExecContext(ctx, query, issued[0][:11]...); !databaseState(err, "42501") {
+				t.Fatalf("non-consumer permit function access: %v", err)
+			}
+		}
+		if _, err := db.ExecContext(ctx, "SELECT public.compute_facility_validate_reservation_permit($1)", requests[0].AllocationID); !databaseState(err, "42501") {
+			t.Fatalf("non-consumer private validator access: %v", err)
 		}
 	}
 	// The old signed writer method cannot bypass the new claim fence, even
@@ -158,6 +163,40 @@ func checkFacilityPermitPersistenceCandidate(t *testing.T, ctx context.Context, 
 	// its session-local locks are gone. Another issued ID is not an exact retry.
 	consumer.SetMaxIdleConns(0)
 	winningID := issued[winner][0].(string)
+	checkCurrent := func(id string, want bool, code, message string) {
+		t.Helper()
+		current, err := r.checkCommittedSignedFacilityReservationPermitCandidate(ctx, requests[winner], verified[winner], mapping, id)
+		if current != want || (code == "" && err != nil) ||
+			(code != "" && (!databaseState(err, code) || !strings.Contains(err.Error(), message))) {
+			t.Fatalf("committed observation current=%v want=%v err=%v", current, want, err)
+		}
+	}
+	checkCurrent(winningID, true, "", "")
+	if _, err := consumer.ExecContext(ctx, "SELECT public.compute_facility_validate_reservation_permit($1)", requests[winner].AllocationID); !databaseState(err, "42501") {
+		t.Fatalf("consumer private validator access: %v", err)
+	}
+	// The observation is deliberately unavailable from a stale snapshot.
+	stale, err := consumer.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stale.Rollback()
+	if _, err := stale.ExecContext(ctx, facilityPermitCommittedCheckSQL, issued[winner][:11]...); !databaseState(err, "55000") || !strings.Contains(err.Error(), "read committed") {
+		t.Fatalf("repeatable-read committed observation: %v", err)
+	}
+	if err := stale.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	// Authority changes in a different transaction invalidate the current
+	// check, even while the permit's original time window remains open.
+	if _, err := admin.ExecContext(ctx, "UPDATE public.compute_operations SET version=version+1 WHERE compute_operation_id=$1", issued[winner][7]); err != nil {
+		t.Fatal(err)
+	}
+	checkCurrent(winningID, false, "55000", "CREATE not current")
+	if _, err := admin.ExecContext(ctx, "UPDATE public.compute_operations SET version=1 WHERE compute_operation_id=$1", issued[winner][7]); err != nil {
+		t.Fatal(err)
+	}
+	checkCurrent(winningID, true, "", "")
 	replay := func(id string, want error) {
 		t.Helper()
 		created, err := r.reserveSignedFacilityWithPermitCandidate(ctx, requests[winner], verified[winner], mapping, id)
@@ -172,24 +211,26 @@ func checkFacilityPermitPersistenceCandidate(t *testing.T, ctx context.Context, 
 		t.Fatal(err)
 	}
 	replay(another[0].(string), ErrIdempotencyConflict)
+	checkCurrent(another[0].(string), false, "", "")
 	if _, err := consumer.ExecContext(ctx, facilityPermitClaimSQL, issued[winner][:11]...); !databaseState(err, "55000") || !strings.Contains(err.Error(), "already reserved") {
 		t.Fatalf("spent claim not rejected: %v", err)
 	}
 
 	// Revocation blocks new holds but cannot erase an exact historical receipt.
-	for _, q := range []string{
-		"UPDATE public.compute_facility_signer_keys SET revoked_at=clock_timestamp() WHERE facility_id=$1 AND role='power-budget'",
-		"UPDATE public.compute_facility_mapping_approvals SET revoked_at=clock_timestamp() WHERE facility_id=$1",
-	} {
-		if _, err := admin.ExecContext(ctx, q, facilityID); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := admin.ExecContext(ctx, "UPDATE public.compute_facility_mapping_approvals SET revoked_at=clock_timestamp() WHERE facility_id=$1", facilityID); err != nil {
+		t.Fatal(err)
+	}
+	checkCurrent(winningID, false, "55000", "expired at commit fence")
+	if _, err := admin.ExecContext(ctx, "UPDATE public.compute_facility_signer_keys SET revoked_at=clock_timestamp() WHERE facility_id=$1 AND role='power-budget'", facilityID); err != nil {
+		t.Fatal(err)
 	}
 	replay(winningID, nil)
+	checkCurrent(winningID, false, "55000", "signer not current")
 	if created, err := r.reserveSignedFacilityWithPermitCandidate(ctx, requests[loser], verified[loser], mapping, issued[loser][0].(string)); created || !errors.Is(err, errFacilityFence) {
 		t.Fatalf("revoked new hold created=%v err=%v", created, err)
 	}
 	assertDurable()
+	t.Log("facility_reservation_permit_committed_check=PASS postgres=real login=restricted fresh=validated alternate=denied authority_drift=denied exact_restore=validated approval_revoked=denied signer_revoked=denied historical_replay=no_write private_validator=denied non_consumer=denied repeatable_read=denied dispatch=false production=false")
 	t.Log("facility_reservation_permit_persistence=PASS postgres=real verifier=restricted consumer=restricted tenants=2 winners=1 claims=1 power_held=8000 cooling_held=8000 exact_replay=no_write alternate_permit=denied duplicate_claim=denied inflight_replay=denied legacy_bypass=denied revoked_replay=no_write revoked_new=denied production=false")
 }
 
@@ -259,6 +300,9 @@ func checkFacilityPermitEarlyExpiryNegativeControl(t *testing.T, ctx context.Con
 		t.Fatalf("complete pre-expiry early fence: %v", err)
 	}
 	var live bool
+	if err := tx.QueryRowContext(ctx, facilityPermitCommittedCheckSQL, short[:11]...).Scan(&live); err != nil || live {
+		t.Fatalf("complete in-flight claim self-certified: current=%v err=%v", live, err)
+	}
 	if err := tx.QueryRowContext(ctx, "SELECT clock_timestamp() < $1::timestamptz", deadline).Scan(&live); err != nil || !live {
 		t.Fatalf("early fence did not finish within validity: live=%v err=%v", live, err)
 	}
@@ -286,6 +330,18 @@ func checkFacilityPermitEarlyExpiryNegativeControl(t *testing.T, ctx context.Con
 		claims != 1 || holds != len(demands) || retained != holds || pending != 1 {
 		t.Fatalf("late hold claims=%d rows=%d retained=%d pending=%d err=%v", claims, holds, retained, pending, err)
 	}
+	// The new check cannot observe a timely durable claim: the late hold
+	// remains charged, while exact historical replay is still non-actuating.
+	var historical bool
+	if err := consumer.QueryRowContext(ctx, facilityPermitReplaySQL, short[:11]...).Scan(&historical); err != nil || !historical {
+		t.Fatalf("late historical replay=%v err=%v", historical, err)
+	}
+	var current bool
+	if err := consumer.QueryRowContext(ctx, facilityPermitCommittedCheckSQL, short[:11]...).Scan(&current); current || err == nil || !strings.Contains(err.Error(), "expired at commit fence") {
+		t.Fatalf("late hold passed committed check: current=%v err=%v", current, err)
+	}
+	t.Log("facility_reservation_permit_late_hold_containment=PASS postgres=real login=restricted complete_inflight=denied expired_durable=denied historical_replay=no_write hold_retained=true signed_promotion=unimplemented dispatch=false production=false")
+
 	// The legacy promotion path cannot turn this signed hold into COMMITTED.
 	// This does not prove the not-yet-wired production dispatch boundary.
 	if changed, err := r.commitFacilityCandidate(ctx, loser); changed || !errors.Is(err, ErrIdempotencyConflict) {
