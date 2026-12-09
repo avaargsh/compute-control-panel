@@ -84,3 +84,49 @@ route until the caller can supply the independently authorized server-side
 project grant and enforce that deployment boundary. The reader returns only
 matched positive reference counts; empty, denied, or inconsistent reads
 produce no counts. No outcome grants capacity or proves a GPU is free.
+
+## DCGM telemetry semantic candidate (offline, not mounted)
+
+`NormalizeDCGMWholeGPU` supports selected default fields from the exact
+[4.8.4 collector list](https://github.com/NVIDIA/dcgm-exporter/blob/4.8.4/etc/default-counters.csv)
+and [4.9.0 collector list](https://github.com/NVIDIA/dcgm-exporter/blob/4.9.0/etc/default-counters.csv);
+see the [4.9.0 release](https://github.com/NVIDIA/dcgm-exporter/releases/tag/4.9.0).
+The tagged source lists, not a prefix, version range or guessed unit,
+define the supported name/type mapping.
+
+The trusted caller must authenticate the collector, exact exporter version,
+observation time, device UUID and unattributed whole-GPU scope. MIG,
+per-pod, vGPU and per-link samples are outside the contract; a parent GPU
+UUID alone cannot determine scope. The selected samples are already parsed,
+not raw exposition. Unknown field names and mixed old/new contracts fail
+closed. The legacy driver-version label and the renamed 4.9.0 label are
+accepted only for their respective versions; absence remains absent.
+
+The schema `ccp-gpu-dcgm-normalized-v1` preserves raw metric name, kind,
+decimal token, collector identity/version, device UUID and observation time.
+Canonical values are exact decimal strings:
+
+- GPU activity: percent / 100 -> ratio, bounded to [0,1] for whole GPUs.
+- Framebuffer used: MiB * 1048576 -> bytes; total bytes is explicit only
+  in the supported 4.9.0 contract, never reconstructed from free/used.
+- SM and memory clock: MHz * 1000000 -> hertz, as separate metrics.
+- GPU temperature and board power: Celsius and watts.
+- Cumulative energy: mJ / 1000 -> joules (counter, never added per scrape).
+- Aggregate NVLink throughput: MB/s * 1000000 -> bytes/s (gauge).
+
+No float rounding is used. Decimal/exponent length is bounded, memory and
+clock outputs must be integral signed-64-bit values, and inconsistent used
+and total values are rejected. Negative/nonfinite values, duplicates, stale
+or future observations and unknown versions produce no partial result.
+Raw values at or above DCGM's documented FP64 blank threshold (2^47) are
+conservatively rejected, including the larger INT64 sentinel range; unusually
+large legitimate counters may be unsupported by this candidate.
+Missing metrics are absent, not zero. A replay yields the same observation,
+not an accumulated energy charge. No availability, hard isolation, health,
+billing, scheduling or release authority is inferred.
+
+The exact-source Go workflow requires the CPU-only normalization tests.
+Real exporter scrape parsing, metadata authentication, counter-reset/rate
+derivation, AMD/Intel/other vendor adapters and physical GPU verification
+remain separate. No network collector, API, database schema, role or deployment
+is introduced.
