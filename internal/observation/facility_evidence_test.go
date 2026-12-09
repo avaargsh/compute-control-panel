@@ -280,3 +280,32 @@ func TestBudgetTopologyDigestOrderAndFacilityScope(t *testing.T) {
 		t.Fatal("missing signature domains")
 	}
 }
+
+func TestSignedFacilitySignerAttributions(t *testing.T) {
+	f := signedJoint(t)
+	v, err := f.assess()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := v.Digests()
+	got := v.SignerAttributions()
+	want := [4]FacilitySignerAttribution{
+		facilitySignerAttribution("power-budget", f.p.Budget, d.PowerBudgetSHA256, f.bSig),
+		facilitySignerAttribution("power-demand", f.p.Demand, d.PowerDemandSHA256, f.dSig),
+		facilitySignerAttribution("cooling-budget", f.thermal.p.Budget, d.CoolingBudgetSHA256, f.thermal.bSig),
+		facilitySignerAttribution("cooling-demand", f.thermal.p.Demand, d.CoolingDemandSHA256, f.thermal.dSig),
+	}
+	if got != want || got[0].PublicKeySHA256 != thermalPayloadDigest(f.p.Budget.PublicKey) ||
+		got[2].SignatureSHA256 != thermalPayloadDigest(f.thermal.bSig) {
+		t.Fatalf("unexpected signer attribution: %+v", got)
+	}
+	got[0].PublicKeySHA256 = ""
+	f.p.Budget.PublicKey[0] ^= 1
+	f.thermal.bSig[0] ^= 1
+	if v.SignerAttributions() != want {
+		t.Fatal("verified signer attribution mutated")
+	}
+	if (VerifiedFacilityAssessment{}).SignerAttributions() != ([4]FacilitySignerAttribution{}) {
+		t.Fatal("zero receipt exposed signer attribution")
+	}
+}

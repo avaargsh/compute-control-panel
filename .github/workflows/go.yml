@@ -389,7 +389,115 @@ jobs:
           psql --host=127.0.0.1 --username=postgres --dbname=ccp_facility_cross_ledger_ci --set=ON_ERROR_STOP=1 --single-transaction --file=migrations/candidates/thermal_shadow_reservation.sql
           go test -race -count=1 -v -run '^TestFacilityCrossLedgerNegativeControlPostgres$' ./internal/store/postgres | tee "$log"
           grep -F 'facility_cross_ledger_negative_control=REPRODUCED postgres=real effective_budget=12000 independent_global=8000 independent_shadow=8000 combined=16000 unified_capacity=false production=false' "$log"
+          grep -F 'facility_cutover_populated=PASS postgres=real cutover=denied accounting=preserved production=false' "$log"
           grep -Eq '^--- PASS: TestFacilityCrossLedgerNegativeControlPostgres ' "$log"
+          if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
+          psql --host=127.0.0.1 --username=postgres --dbname=ccp_facility_cross_ledger_ci --set=ON_ERROR_STOP=1 --single-transaction --file=migrations/candidates/facility_mapping_approval.sql
+          go test -race -count=1 -v -run '^TestFacilityMappingApprovalCandidatePostgres$' ./internal/store/postgres | tee "$log"
+          grep -F 'facility_mapping_approval_candidate=PASS postgres=real substitution=denied revocation_lock=observed resurrection=denied production=false' "$log"
+          grep -F 'facility_mapping_approval_recheck=PASS postgres=real expiry_after_lock=denied exact_receipt=required restricted_role=denied production=false' "$log"
+          grep -Eq '^--- PASS: TestFacilityMappingApprovalCandidatePostgres ' "$log"
+          if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
+          go test -race -count=1 -v -run '^TestSignedFacilityMappingGateCandidatePostgres$' ./internal/store/postgres | tee "$log"
+          grep -F 'facility_signed_mapping_gate=PASS postgres=real signed_roster=exact omission=denied foreign_scope=denied substitution=denied no_write=true production=false' "$log"
+          grep -F 'facility_signed_current_binding=PASS postgres=real workload_version=exact allocation_version=exact accepted_create=exact request_digests=exact production=false' "$log"
+          grep -F 'facility_signed_watt_floor=PASS postgres=real power=8000 cooling=7000 each_domain_underflow=denied conservative_overreserve=allowed no_write=true production=false' "$log"
+          grep -F 'facility_signed_placement_coverage=PASS postgres=real missing=denied extra_host=denied substituted_host=denied wrong_rack=denied missing_domain=denied expired=denied no_write=true production=false' "$log"
+          grep -Eq '^--- PASS: TestSignedFacilityMappingGateCandidatePostgres ' "$log"
+          if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
+          psql --host=127.0.0.1 --username=postgres --dbname=ccp_facility_cross_ledger_ci --set=ON_ERROR_STOP=1 --single-transaction --file=migrations/candidates/facility_signer_registry.sql
+          go test -race -count=1 -v -run '^TestFacilitySignerRegistryExpiryCandidatePostgres$' ./internal/store/postgres | tee "$log"
+          grep -F 'facility_signer_registry_expiry=PASS postgres=real expiry_after_lock=denied fresh_expired=denied restricted_role=denied truncate=denied production=false' "$log"
+          grep -Eq '^--- PASS: TestFacilitySignerRegistryExpiryCandidatePostgres ' "$log"
+          if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
+          go test -race -count=1 -v -run '^TestSignedFacilityGlobalReservationCandidatePostgres$' ./internal/store/postgres | tee "$log"
+          grep -F 'facility_signed_global_reservation=PASS postgres=real tenants=2 winners=1 power_held=8000 cooling_held=8000 headroom=4000 replay=no_write shadow_rows=0 production=false' "$log"
+          grep -F 'facility_signed_reservation_replay=PASS postgres=real provenance=persisted mapping_substitution=denied legacy_replay=denied legacy_commit=denied provenance_mutation=denied production=false' "$log"
+          grep -F 'facility_signed_approval_lineage=PASS postgres=real exact_receipt=persisted mutation=denied revoked_replay=no_write revoked_new=denied production=false' "$log"
+          grep -F 'facility_signed_signer_attribution=PASS postgres=real roles=4 exact_fingerprints=persisted mutation=denied production=false' "$log"
+          grep -F 'facility_signer_registry=PASS postgres=real missing=denied fingerprint=exact revocation_lock=observed revoked_new=denied historical_replay=no_write mutation=denied production=false' "$log"
+          grep -Eq '^--- PASS: TestSignedFacilityGlobalReservationCandidatePostgres ' "$log"
+          if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
+      - name: Require empty-ledger single writer fence (disposable database)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/ccp_facility_cross_ledger_ci?sslmode=disable
+          PGPASSWORD: compute-ci
+          CCP_FACILITY_CROSS_LEDGER_DB_TEST: '1'
+          CCP_FACILITY_SINGLE_WRITER_TEST: '1'
+        run: |
+          set -euo pipefail
+          createdb --host=127.0.0.1 --username=postgres ccp_facility_cross_ledger_ci
+          log="$(mktemp)"
+          trap 'rm -f "$log"; dropdb --host=127.0.0.1 --username=postgres --force ccp_facility_cross_ledger_ci' EXIT
+          go run ./cmd/migrate
+          for ddl in facility_capacity_ledger thermal_shadow_reservation facility_mapping_approval facility_signer_registry; do
+            psql --host=127.0.0.1 --username=postgres --dbname=ccp_facility_cross_ledger_ci --set=ON_ERROR_STOP=1 --single-transaction --file="migrations/candidates/$ddl.sql"
+          done
+          go test -race -count=1 -v -run '^TestSignedFacilityGlobalReservationCandidatePostgres$' ./internal/store/postgres | tee "$log"
+          grep -F 'facility_cutover_empty=PASS postgres=real shadow_write=denied unsigned_global=denied signed_global=one_winner shadow_rows=0 preview=readable production=false' "$log"
+          grep -F 'facility_capacity_auditor=PASS postgres=real login=restricted aggregate=readable raw_receipts=denied raw_writes=denied trigger_bypass=denied admin_role=denied production=false' "$log"
+          grep -F 'facility_trusted_writer=PASS postgres=real login=restricted signed_global=one_winner authority_mutation=denied receipt_mutation=denied shadow_write=denied trigger_bypass=denied production=false' "$log"
+          grep -F 'facility_writer_raw_insert_negative_control=REPRODUCED postgres=real login=restricted forged_rows=2 power_held=16000 cooling_held=16000 limit=12000 rollback=verified safe=false production=false' "$log"
+          grep -F 'facility_writer_raw_insert_fence=PASS postgres=real login=restricted forged_insert=denied power_held=8000 cooling_held=8000 production=false' "$log"
+          grep -F 'facility_reservation_permit_storage=PASS postgres=real verifier=restricted writer_issue=denied ledger_insert=denied exact_binding=persisted signer_pin=persisted demand_tampering=distinct expiry=bounded mutation=denied consumption=unimplemented production=false' "$log"
+          grep -F 'facility_reservation_permit_signer_pin=PASS postgres=real wrong_key=denied revoked=denied revocation_lock=observed production=false' "$log"
+          grep -F 'facility_reservation_permit_authority_pin=PASS postgres=real workload_version=exact allocation_version=exact workload_request=exact create_request=exact project_scope=exact pool_scope=exact rollback=true production=false' "$log"
+          grep -F 'facility_reservation_permit_operation_cardinality=PASS postgres=real create=denied update=denied delete=denied concurrent_insert=denied exact_retry=verified rollback=verified production=false' "$log"
+          grep -F 'facility_reservation_permit_claim=PASS postgres=real exact_binding=required expiry=denied revoked=denied revocation_lock=observed concurrent_claims=one_inflight second=denied rollback=verified exact_retry=verified runtime_execute=denied ledger_rows=0 production=false' "$log"
+          grep -F 'facility_reservation_permit_event_lock=PASS postgres=real claim_blocks_event_change=true busy_event_claim=denied exact_retry=verified rollback=verified production=false' "$log"
+          grep -F 'facility_reservation_permit_commit_authority=PASS postgres=real post_claim_drift=11 before_fence=denied after_early_fence=denied commit=denied rollback=verified production=false' "$log"
+          grep -F 'facility_reservation_permit_txn_guard_privilege=PASS postgres=real private_claims=denied direct_execute=denied no_claim_update=allowed production=false' "$log"
+          grep -F 'facility_reservation_permit_commit_fence=PASS postgres=real orphan=denied raw=denied partial=denied watts_tampering=denied digest_tampering=denied signer_tampering=denied oversubscribed=denied complete_fixture=validated mutation=denied rollback=verified runtime_admission=false production=false' "$log"
+          grep -F 'facility_reservation_permit_commit_expiry=PASS postgres=real login=restricted claim=before_expiry complete_rows=before_expiry deferred_commit=denied rollback=verified early_constraint_boundary=hold production=false' "$log"
+          grep -F 'facility_reservation_permit_consumer_complete=PASS postgres=real login=restricted exact_set=validated headroom=restored disposition=rollback_only production=false' "$log"
+          grep -F 'facility_reservation_permit_consumer_role=PASS postgres=real login=restricted raw_insert=denied claim=only permit_read=denied claim_read=denied writer_authority=locked executor=nologin definer=restricted orphan=denied over_capacity=denied signer_tampering=denied rollback=verified production=false' "$log"
+          grep -Eq '^--- PASS: TestSignedFacilityGlobalReservationCandidatePostgres ' "$log"
+          if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
+      - name: Require restricted consumer durable permit transaction (disposable database)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/ccp_facility_cross_ledger_ci?sslmode=disable
+          PGPASSWORD: compute-ci
+          CCP_FACILITY_CROSS_LEDGER_DB_TEST: '1'
+          CCP_FACILITY_SINGLE_WRITER_TEST: '1'
+        run: |
+          set -euo pipefail
+          createdb --host=127.0.0.1 --username=postgres ccp_facility_cross_ledger_ci
+          log="$(mktemp)"
+          trap 'rm -f "$log"; dropdb --host=127.0.0.1 --username=postgres --force ccp_facility_cross_ledger_ci' EXIT
+          go run ./cmd/migrate
+          for ddl in facility_capacity_ledger thermal_shadow_reservation facility_mapping_approval facility_signer_registry; do
+            psql --host=127.0.0.1 --username=postgres --dbname=ccp_facility_cross_ledger_ci --set=ON_ERROR_STOP=1 --single-transaction --file="migrations/candidates/$ddl.sql"
+          done
+          go test -race -count=1 -v -run '^TestFacilityReservationPermitPersistenceCandidatePostgres$' ./internal/store/postgres | tee "$log"
+          grep -F 'facility_reservation_permit_observation=PASS postgres=real verifier=restricted timely=recorded immutable=true own_uncommitted=denied reconnect=verified duplicate=no_write alternate=denied revoked_replay=historical revoked_append=denied consumer=denied writer=denied raw_verifier=denied dispatch=false production=false' "$log"
+          grep -F 'facility_reservation_permit_committed_check=PASS postgres=real login=restricted fresh=validated wrong_caller_scope=denied alternate=denied authority_drift=denied exact_restore=validated approval_revoked=denied signer_revoked=denied historical_replay=no_write private_validator=denied non_consumer=denied repeatable_read=denied dispatch=false production=false' "$log"
+          grep -F 'facility_reservation_permit_persistence=PASS postgres=real verifier=restricted consumer=restricted tenants=2 winners=1 claims=1 power_held=8000 cooling_held=8000 exact_replay=no_write alternate_permit=denied duplicate_claim=denied inflight_replay=denied legacy_bypass=denied revoked_replay=no_write revoked_new=denied production=false' "$log"
+          grep -Eq '^--- PASS: TestFacilityReservationPermitPersistenceCandidatePostgres ' "$log"
+          if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
+      - name: Reproduce early-constraint expiry gap (dedicated disposable negative control)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/ccp_facility_cross_ledger_ci?sslmode=disable
+          PGPASSWORD: compute-ci
+          CCP_FACILITY_CROSS_LEDGER_DB_TEST: '1'
+          CCP_FACILITY_SINGLE_WRITER_TEST: '1'
+          CCP_FACILITY_EARLY_EXPIRY_NEGATIVE_CONTROL_TEST: '1'
+        run: |
+          set -euo pipefail
+          createdb --host=127.0.0.1 --username=postgres ccp_facility_cross_ledger_ci
+          log="$(mktemp)"
+          trap 'rm -f "$log"; dropdb --host=127.0.0.1 --username=postgres --force ccp_facility_cross_ledger_ci' EXIT
+          go run ./cmd/migrate
+          for ddl in facility_capacity_ledger thermal_shadow_reservation facility_mapping_approval facility_signer_registry; do
+            psql --host=127.0.0.1 --username=postgres --dbname=ccp_facility_cross_ledger_ci --set=ON_ERROR_STOP=1 --single-transaction --file="migrations/candidates/$ddl.sql"
+          done
+          go test -race -count=1 -v -run '^TestFacilityReservationPermitEarlyExpiryNegativeControlPostgres$' ./internal/store/postgres | tee "$log"
+          grep -F 'facility_reservation_permit_observation_late_hold=PASS postgres=real verifier=restricted inflight=denied late_append=denied late_history=absent hold_retained=true dispatch=false production=false' "$log"
+          grep -F 'facility_reservation_permit_late_hold_containment=PASS postgres=real login=restricted complete_inflight=denied expired_durable=denied historical_replay=no_write hold_retained=true signed_promotion=unimplemented dispatch=false production=false' "$log"
+          grep -F 'facility_reservation_permit_early_expiry_negative_control=REPRODUCED postgres=real login=restricted early_constraints=accepted commit_after_expiry=accepted hold_retained=true legacy_promotion=denied safe=false production=false' "$log"
+          grep -Eq '^--- PASS: TestFacilityReservationPermitEarlyExpiryNegativeControlPostgres ' "$log"
           if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
       - name: Require native NVML CPU stub fixture (no skip)
         shell: bash
