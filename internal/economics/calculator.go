@@ -120,6 +120,10 @@ type CalculationResult struct {
 // Provider procurement rates. It has no persistence or billing side effects.
 // Missing evidence or rate coverage returns INCOMPLETE and no partial postings.
 func Calculate(usage UsageInterval, rates []ProviderRateCard) (CalculationResult, error) {
+	return calculateWithDigest(usage, rates, calculationDigest)
+}
+
+func calculateWithDigest(usage UsageInterval, rates []ProviderRateCard, digestForSegment func(UsageInterval, ProviderRateCard, string, string) (string, error)) (CalculationResult, error) {
 	if err := validateUsage(usage); err != nil {
 		return CalculationResult{}, err
 	}
@@ -225,7 +229,7 @@ func Calculate(usage UsageInterval, rates []ProviderRateCard) (CalculationResult
 		roundedAmount := roundHalfUp(cost, selected.CurrencyMinorUnit)
 		startText := segmentStart.UTC().Format(time.RFC3339Nano)
 		endText := segmentEnd.UTC().Format(time.RFC3339Nano)
-		digest, err := calculationDigest(usage, *selected, startText, endText)
+		digest, err := digestForSegment(usage, *selected, startText, endText)
 		if err != nil {
 			return CalculationResult{}, fmt.Errorf("calculate input digest: %w", err)
 		}
