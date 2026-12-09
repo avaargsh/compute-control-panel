@@ -83,12 +83,13 @@ func checkMemoryJSON(d *json.Decoder, depth int) error {
 func runMemory(args []string, out, diagnostic io.Writer) error {
 	flags := flag.NewFlagSet("ccp-benchmark memory", flag.ContinueOnError)
 	flags.SetOutput(diagnostic)
-	var config, request, weights, weightsDigest string
+	var config, request, weights, weightsDigest, contentDigest string
 	var index, indexDigest, shardPins string
 	flags.StringVar(&config, "config", "", "pinned Hugging Face config.json")
 	flags.StringVar(&request, "request", "", "HFMemoryRequest JSON with explicit rank residency and runtime evidence references")
 	flags.StringVar(&weights, "weights", "", "optional unsharded unquantized Safetensors file")
 	flags.StringVar(&weightsDigest, "weights-header-sha256", "", "independently supplied SHA-256 of exact Safetensors header bytes")
+	flags.StringVar(&contentDigest, "weights-sha256", "", "optional independent SHA-256 of the entire single weights file (streams all bytes)")
 	flags.StringVar(&index, "weights-index", "", "optional Hugging Face Safetensors index JSON")
 	flags.StringVar(&indexDigest, "weights-index-sha256", "", "independently supplied index SHA-256")
 	flags.StringVar(&shardPins, "weights-shard-pins", "", "JSON object mapping shard basenames to independently supplied header SHA-256")
@@ -103,6 +104,9 @@ func runMemory(args []string, out, diagnostic io.Writer) error {
 	}
 	if (weights == "") != (weightsDigest == "") {
 		return errors.New("-weights and -weights-header-sha256 must be supplied together")
+	}
+	if contentDigest != "" && weights == "" {
+		return errors.New("-weights-sha256 requires single-file weights and header pin")
 	}
 	if index != "" || indexDigest != "" || shardPins != "" {
 		if index == "" || indexDigest == "" || shardPins == "" || weights != "" {
@@ -158,7 +162,12 @@ func runMemory(args []string, out, diagnostic io.Writer) error {
 		if !info.Mode().IsRegular() {
 			return errors.New("weights must be a regular file")
 		}
-		inventory, err := capacity.VerifyWeightInventoryV1(f, info.Size(), weightsDigest, req.WeightFormat, req.TotalParameters)
+		var inventory capacity.WeightInventory
+		if contentDigest == "" {
+			inventory, err = capacity.VerifyWeightInventoryV1(f, info.Size(), weightsDigest, req.WeightFormat, req.TotalParameters)
+		} else {
+			inventory, err = capacity.VerifyWeightContentV1(f, info.Size(), weightsDigest, contentDigest, req.WeightFormat, req.TotalParameters)
+		}
 		if err != nil {
 			return err
 		}
