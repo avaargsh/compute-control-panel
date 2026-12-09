@@ -19,6 +19,20 @@ type HFMemorySampleCoverage struct {
 	WindowStart, WindowEnd time.Time
 	MaxGapNanoseconds      int64
 	SampleCount, RankCount uint64
+	// MaxGapNanoseconds is the caller's policy threshold, not an observation.
+	ObservedMaxGapNanoseconds int64
+	EvaluationTime            time.Time
+	MaxAgeNanoseconds         int64
+	Ranks                     []HFMemoryRankCoverage
+}
+
+// HFMemoryRankCoverage reports actual timestamp coverage of one declared
+// rank/device, including gaps to both window boundaries.
+type HFMemoryRankCoverage struct {
+	TPRank, PPRank, SampleCount uint64
+	DeviceID                    string
+	FirstSampleAt, LastSampleAt time.Time
+	ObservedMaxGapNanoseconds   int64
 }
 
 // CalibrateHFMemoryWithSourceV1 extends the existing descriptive comparison
@@ -37,8 +51,9 @@ func CalibrateHFMemoryWithSourceV1(config []byte, req HFMemoryRequest, obs HFMem
 	}
 	type series struct {
 		want        HFMemoryPeakRank
-		last        time.Time
+		first, last time.Time
 		peak, count uint64
+		maxGap      time.Duration
 	}
 	ranks := make(map[[2]uint64]*series, len(obs.Ranks))
 	for _, r := range obs.Ranks {
@@ -63,23 +78,37 @@ func CalibrateHFMemoryWithSourceV1(config []byte, req HFMemoryRequest, obs HFMem
 			return fail("sample rank/device mismatch")
 		}
 		if s.count == 0 {
-			if at.Sub(start) > maxGap {
+			gap := at.Sub(start)
+			if gap > maxGap {
 				return fail("sample start gap exceeds policy")
 			}
-		} else if !at.After(s.last) || at.Sub(s.last) > maxGap {
-			return fail("sample time order or gap exceeds policy")
+			s.first = at
+			s.maxGap = gap
+		} else {
+			gap := at.Sub(s.last)
+			if !at.After(s.last) || gap > maxGap {
+				return fail("sample time order or gap exceeds policy")
+			}
+			s.maxGap = max(s.maxGap, gap)
 		}
 		s.last = at
 		s.peak = max(s.peak, used)
 		s.count++
 		total++
 	}
-	for _, s := range ranks {
-		if s.count < 2 || obs.ObservedAt.Sub(s.last) > maxGap || s.peak != s.want.PeakBytes {
+	coverage := &HFMemorySampleCoverage{Version: "ccp/hf-memory-sample-coverage/v1", Status: "DIGEST_MATCHED_SAMPLES", WindowStart: start.UTC(), WindowEnd: obs.ObservedAt.UTC(), MaxGapNanoseconds: int64(maxGap), SampleCount: total, RankCount: uint64(len(ranks)), EvaluationTime: asOf.UTC(), MaxAgeNanoseconds: int64(maxAge)}
+	// Match the existing estimate order rather than nondeterministic map order.
+	for _, rank := range out.Ranks {
+		s := ranks[[2]uint64{rank.TPRank, rank.PPRank}]
+		endGap := obs.ObservedAt.Sub(s.last)
+		if s.count < 2 || endGap > maxGap || s.peak != s.want.PeakBytes {
 			return fail("sample coverage or recomputed peak mismatch")
 		}
+		observedGap := int64(max(s.maxGap, endGap))
+		coverage.ObservedMaxGapNanoseconds = max(coverage.ObservedMaxGapNanoseconds, observedGap)
+		coverage.Ranks = append(coverage.Ranks, HFMemoryRankCoverage{TPRank: rank.TPRank, PPRank: rank.PPRank, DeviceID: rank.DeviceID, SampleCount: s.count, FirstSampleAt: s.first.UTC(), LastSampleAt: s.last.UTC(), ObservedMaxGapNanoseconds: observedGap})
 	}
-	out.SampleCoverage = &HFMemorySampleCoverage{Version: "ccp/hf-memory-sample-coverage/v1", Status: "DIGEST_MATCHED_SAMPLES", WindowStart: start.UTC(), WindowEnd: obs.ObservedAt.UTC(), MaxGapNanoseconds: int64(maxGap), SampleCount: total, RankCount: uint64(len(ranks))}
+	out.SampleCoverage = coverage
 	out.Unknowns = []string{"sample bytes and declared coverage match; collector authenticity, device identity, exclusivity and deployment are unverified", "sampled peaks may miss actual peaks; no hardware or capacity guarantee"}
 	return out, nil
 }
