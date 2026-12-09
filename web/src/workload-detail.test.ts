@@ -1,5 +1,4 @@
-import { it } from "vitest";
-import assert from "node:assert/strict";
+import { expect, it } from "vitest";
 import { projectWorkloadDetail } from "./workload-detail";
 
 const scope = { projectID: "project-a", workloadID: "workload-a" };
@@ -12,58 +11,58 @@ const payload = {
 
 it("keeps workload, allocation and operation state separate; success does not establish release", () => {
   const result = projectWorkloadDetail(payload, scope);
-  assert.equal(result.workload.observed_phase, "RELEASING");
-  assert.equal(result.allocations[0].phase, "RELEASING");
-  assert.equal(result.operations[0].status, "SUCCEEDED");
-  assert.equal(result.executionEvidence.release, "UNKNOWN");
-  assert.equal(result.executionEvidence.running, "UNKNOWN");
+  expect(result.workload.observed_phase).toBe("RELEASING");
+  expect(result.allocations[0].phase).toBe("RELEASING");
+  expect(result.operations[0].status).toBe("SUCCEEDED");
+  expect(result.executionEvidence.release).toBe("UNKNOWN");
+  expect(result.executionEvidence.running).toBe("UNKNOWN");
 });
 it("retains older unknown operations and history truncation without guessing current allocation", () => {
   const result = projectWorkloadDetail({ ...payload, allocations: [], history_truncated: true, operations: [{ ...payload.operations[0], desired_generation: 1, status: "UNKNOWN" }] }, scope);
-  assert.equal(result.history_truncated, true);
-  assert.equal(result.latestAllocation, undefined);
-  assert.equal(result.operations[0].status, "UNKNOWN");
-  assert.equal(result.operations[0].desired_generation, 1);
+  expect(result.history_truncated).toBe(true);
+  expect(result.latestAllocation).toBe(undefined);
+  expect(result.operations[0].status).toBe("UNKNOWN");
+  expect(result.operations[0].desired_generation).toBe(1);
 });
 it("rejects mismatched workload or project scope", () => {
-  assert.throws(() => projectWorkloadDetail(payload, { ...scope, projectID: "other" }));
-  assert.throws(() => projectWorkloadDetail(payload, { ...scope, workloadID: "other" }));
+  expect(() => projectWorkloadDetail(payload, { ...scope, projectID: "other" })).toThrow();
+  expect(() => projectWorkloadDetail(payload, { ...scope, workloadID: "other" })).toThrow();
 });
 it("rejects invalid and unsafe numeric versions", () => {
   for (const version of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, "2"]) {
-    assert.throws(() => projectWorkloadDetail({ ...payload, workload: { ...payload.workload, version } }, scope));
+    expect(() => projectWorkloadDetail({ ...payload, workload: { ...payload.workload, version } }, scope)).toThrow();
   }
 });
 it("rejects repeated identities and future-generation history", () => {
-  assert.throws(() => projectWorkloadDetail({ ...payload, allocations: [...payload.allocations, ...payload.allocations] }, scope));
-  assert.throws(() => projectWorkloadDetail({ ...payload, operations: [...payload.operations, ...payload.operations] }, scope));
-  assert.throws(() => projectWorkloadDetail({ ...payload, operations: [{ ...payload.operations[0], desired_generation: 3 }] }, scope));
+  expect(() => projectWorkloadDetail({ ...payload, allocations: [...payload.allocations, ...payload.allocations] }, scope)).toThrow();
+  expect(() => projectWorkloadDetail({ ...payload, operations: [...payload.operations, ...payload.operations] }, scope)).toThrow();
+  expect(() => projectWorkloadDetail({ ...payload, operations: [{ ...payload.operations[0], desired_generation: 3 }] }, scope)).toThrow();
 });
 it("rejects malformed history and flags", () => {
   for (const operations of [null, {}, Array(101).fill(payload.operations[0]), [{ ...payload.operations[0], cleanup_required: "true" }]]) {
-    assert.throws(() => projectWorkloadDetail({ ...payload, operations }, scope));
+    expect(() => projectWorkloadDetail({ ...payload, operations }, scope)).toThrow();
   }
 });
 it("does not infer a phase from an undocumented status", () => {
   const result = projectWorkloadDetail({ ...payload, workload: { ...payload.workload, observed_phase: "RUNNING" }, operations: [{ ...payload.operations[0], status: "NEW_STATUS" }] }, scope);
-  assert.equal(result.workload.observed_phase, "UNKNOWN");
-  assert.equal(result.operations[0].status, "UNKNOWN");
-  assert.equal(result.executionEvidence.running, "UNKNOWN");
+  expect(result.workload.observed_phase).toBe("UNKNOWN");
+  expect(result.operations[0].status).toBe("UNKNOWN");
+  expect(result.executionEvidence.running).toBe("UNKNOWN");
 });
 it("projects only exposed fields and resolves latest allocation by exact ID", () => {
   const result = projectWorkloadDetail({ ...payload, workload: { ...payload.workload, tenant_id: "not-in-view" }, operations: [{ ...payload.operations[0], lease_owner: "not-in-view" }] }, scope);
-  assert.equal(result.latestAllocation?.pool_id, "pool-a");
-  assert.equal("tenant_id" in result.workload, false);
-  assert.equal("lease_owner" in result.operations[0], false);
+  expect(result.latestAllocation?.pool_id).toBe("pool-a");
+  expect("tenant_id" in result.workload).toBe(false);
+  expect("lease_owner" in result.operations[0]).toBe(false);
 });
 
 it("distinguishes a resolved latest allocation from an absent reference", () => {
-  assert.equal(projectWorkloadDetail(payload, scope).latestAllocationEvidence, "PRESENT");
+  expect(projectWorkloadDetail(payload, scope).latestAllocationEvidence).toBe("PRESENT");
   const result = projectWorkloadDetail({ ...payload, workload: { ...payload.workload, latest_allocation_id: undefined }, allocations: [] }, scope);
-  assert.equal(result.latestAllocationEvidence, "NOT_REFERENCED");
-  assert.equal(result.executionEvidence.release, "UNKNOWN");
+  expect(result.latestAllocationEvidence).toBe("NOT_REFERENCED");
+  expect(result.executionEvidence.release).toBe("UNKNOWN");
 });
 it("distinguishes truncated history from a missing referenced allocation", () => {
-  assert.equal(projectWorkloadDetail({ ...payload, allocations: [], history_truncated: true }, scope).latestAllocationEvidence, "HISTORY_TRUNCATED");
-  assert.equal(projectWorkloadDetail({ ...payload, allocations: [] }, scope).latestAllocationEvidence, "REFERENCE_UNVERIFIED");
+  expect(projectWorkloadDetail({ ...payload, allocations: [], history_truncated: true }, scope).latestAllocationEvidence).toBe("HISTORY_TRUNCATED");
+  expect(projectWorkloadDetail({ ...payload, allocations: [] }, scope).latestAllocationEvidence).toBe("REFERENCE_UNVERIFIED");
 });
