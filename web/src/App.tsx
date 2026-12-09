@@ -11,8 +11,8 @@ import {
 import {
   deriveDisplayStatus,
   deriveFreshness,
-  deriveQuantityState,
-  formatQuantity,
+  deriveGPUReportEvidence,
+  observationIdentity,
   type ObservationItem,
   type ObservationSnapshot,
   type ObservationStatus,
@@ -226,7 +226,7 @@ function Clusters({ items }: { items: ObservationItem[] }) {
           </thead>
           <tbody>
             {nodes.map((item) => (
-              <tr key={logicalKey(item)}>
+              <tr key={observationIdentity(item)}>
                 <td>
                   <strong>{item.resource.name}</strong>
                   <span className="cell-subtitle">{item.resource.cluster_id}</span>
@@ -278,16 +278,11 @@ function GPUs({ items }: { items: ObservationItem[] }) {
             </thead>
             <tbody>
               {reports.map((item) => {
-                const quantity = deriveQuantityState(item.reported_quantity);
+                const evidence = deriveGPUReportEvidence(item);
+                const { quantity, capacity, allocatable } = evidence;
                 const freshness = deriveFreshness(item, new Date());
-                const capacity = quantity.kind === "UNVERIFIED"
-                  ? "未验证"
-                  : formatQuantity(item.reported_quantity?.capacity);
-                const allocatable = quantity.kind === "UNVERIFIED"
-                  ? "未验证"
-                  : formatQuantity(item.reported_quantity?.allocatable);
                 return (
-                  <tr key={logicalKey(item)}>
+                  <tr key={observationIdentity(item)}>
                     <td><strong>{item.resource.name}</strong><span className="cell-subtitle">{item.resource.cluster_id}</span></td>
                     <td className="mono">{item.reported_quantity?.resource_name || "未上报"}</td>
                     <td className="numeric">{capacity}</td>
@@ -309,6 +304,16 @@ function GPUs({ items }: { items: ObservationItem[] }) {
                     <td className="mono">
                       {item.resource.node_uid || "Node UID 未上报"}
                       <span className="cell-subtitle">RV {item.resource.resource_version || "未上报"}</span>
+                      <details>
+                        <summary>查看上报证据</summary>
+                        <div className="cell-subtitle">来源：{evidence.source}</div>
+                        <div className="cell-subtitle">来源版本：{evidence.sourceRevision}</div>
+                        <div className="cell-subtitle">诊断原因：{evidence.reasonCode}</div>
+                        <div className="cell-subtitle">诊断消息：{evidence.message}</div>
+                        <div className="cell-subtitle">观察时间：{formatTime(item.observed_at)}</div>
+                        <div className="cell-subtitle">有效截止：{formatTime(item.expires_at)}</div>
+                        <div className="cell-subtitle">设备身份、型号、驱动、显存：未取得设备级证据</div>
+                      </details>
                     </td>
                   </tr>
                 );
@@ -319,16 +324,6 @@ function GPUs({ items }: { items: ObservationItem[] }) {
       </section>
     </>
   );
-}
-
-function logicalKey(item: ObservationItem): string {
-  return [
-    item.project_id,
-    item.resource.cluster_id,
-    item.resource.namespace ?? "",
-    item.resource.kind,
-    item.resource.name,
-  ].join("/");
 }
 
 export function App() {

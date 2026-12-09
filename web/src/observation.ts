@@ -69,6 +69,17 @@ const statuses = new Set<ObservationStatus>([
   "STALE",
 ]);
 
+// Use one unambiguous tuple for both snapshot validation and React row keys.
+export function observationIdentity(item: ObservationItem): string {
+  return JSON.stringify([
+    item.project_id,
+    item.resource.cluster_id,
+    item.resource.namespace ?? "",
+    item.resource.kind,
+    item.resource.name,
+  ]);
+}
+
 // Validate the wire shape and reject duplicate logical resources. UID and
 // resourceVersion are evidence fields, not part of the logical identity.
 export function validateSnapshot(value: unknown): ObservationSnapshot {
@@ -96,17 +107,14 @@ export function validateSnapshot(value: unknown): ObservationSnapshot {
         (raw.reported_quantity !== undefined && !isReportedQuantity(raw.reported_quantity)) ||
         typeof raw.status !== "string" || !statuses.has(raw.status as ObservationStatus) ||
         typeof raw.source !== "string" ||
+        !isOptionalString(raw.reason_code) ||
+        !isOptionalString(raw.message) ||
+        !isOptionalString(raw.source_revision) ||
         typeof raw.observed_at !== "string" ||
         typeof raw.expires_at !== "string") {
       throw new Error("invalid observation item");
     }
-    const identity = JSON.stringify([
-      raw.project_id,
-      resource.cluster_id,
-      resource.namespace ?? "",
-      resource.kind,
-      resource.name,
-    ]);
+    const identity = observationIdentity(raw as unknown as ObservationItem);
     if (seen.has(identity)) throw new ObservationConflictError();
     seen.add(identity);
   }
@@ -119,7 +127,7 @@ export function deriveFreshness(item: ObservationItem, now: Date): Freshness {
   const expires = Date.parse(item.expires_at);
   const current = now.getTime();
 
-  if (!Number.isFinite(observed) || !Number.isFinite(expires) ||
+  if (!Number.isFinite(observed) || !Number.isFinite(expires) || !Number.isFinite(current) ||
       expires <= observed || current < observed) {
     return "UNKNOWN";
   }
@@ -160,5 +168,19 @@ export function deriveQuantityState(quantity: ReportedQuantity | undefined): Qua
     kind: "VALID",
     capacity: quantity.capacity,
     allocatable: quantity.allocatable,
+  };
+}
+
+// Individual reported counters remain evidence even when their pair is invalid.
+// Neither the pair nor these source fields establishes physical GPU identity.
+export function deriveGPUReportEvidence(item: ObservationItem) {
+  return {
+    quantity: deriveQuantityState(item.reported_quantity),
+    capacity: formatQuantity(item.reported_quantity?.capacity),
+    allocatable: formatQuantity(item.reported_quantity?.allocatable),
+    source: item.source || "未上报",
+    sourceRevision: item.source_revision || "未上报",
+    reasonCode: item.reason_code || "未上报",
+    message: item.message || "未上报",
   };
 }

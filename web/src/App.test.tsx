@@ -210,3 +210,69 @@ it("marks expired observations stale without waiting for a network refresh", asy
   expect(await screen.findByText("来源报告正常")).toBeInTheDocument();
   expect(await screen.findByText("观察过期", {}, { timeout: 3000 })).toBeInTheDocument();
 });
+
+it("shows an individual zero and expandable GPU report evidence without claiming physical devices", async () => {
+  const gpu = {
+    ...demoSnapshot.items[1],
+    reported_quantity: { resource_name: "nvidia.com/gpu", capacity: "0", allocatable: "" },
+    source_revision: "42",
+    reason_code: "NODE_ALLOCATABLE_NOT_FREE_CAPACITY",
+  };
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ ...demoSnapshot, items: [gpu] })));
+  renderConsole("demo");
+  await screen.findByText("Demo 数据已加载");
+  fireEvent.click(screen.getByRole("button", { name: /GPUs/ }));
+  expect(await screen.findByText("0")).toBeInTheDocument();
+  expect(screen.getByText("未上报或无效")).toBeInTheDocument();
+  expect(screen.getByText("查看上报证据").closest("details")).not.toBeNull();
+  expect(screen.getByText("来源版本：42")).toBeInTheDocument();
+  expect(screen.getByText("诊断原因：NODE_ALLOCATABLE_NOT_FREE_CAPACITY")).toBeInTheDocument();
+  expect(screen.getByText("设备身份、型号、驱动、显存：未取得设备级证据")).toBeInTheDocument();
+});
+
+it("withdraws expanded Live GPU evidence during refresh, denial and recovery", async () => {
+  const fetcher = stubLive();
+  const oldGPU = { ...liveSnapshot.items[1], source_revision: "old-private-revision", message: "old-private-evidence" };
+  const current = { ...liveSnapshot, items: [oldGPU] };
+  fetcher.mockImplementation((path: string) => Promise.resolve(response(path.endsWith("/session") ? liveSession : current)));
+  renderConsole("live");
+  await screen.findByText("Live 会话与项目范围已验证");
+  fireEvent.click(screen.getByRole("button", { name: /GPUs/ }));
+  const summary = await screen.findByText("查看上报证据");
+  const details = summary.closest("details")!;
+  details.open = true;
+  expect(screen.getByText("诊断消息：old-private-evidence")).toBeInTheDocument();
+
+  let finish!: (value: Response) => void;
+  fetcher.mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; }));
+  fireEvent.click(screen.getByRole("button", { name: "刷新观察" }));
+  await screen.findByText("正在验证数据源与观察快照…");
+  expect(screen.queryByText("诊断消息：old-private-evidence")).not.toBeInTheDocument();
+  expect(screen.queryByText("查看上报证据")).not.toBeInTheDocument();
+  finish(response({}, 403));
+  await screen.findByText("诊断代码：FORBIDDEN");
+  expect(screen.queryByText("来源版本：old-private-revision")).not.toBeInTheDocument();
+
+  const updated = { ...current, items: [{ ...oldGPU, source_revision: "new-private-revision", message: "new-private-evidence" }] };
+  fetcher.mockImplementation((path: string) => Promise.resolve(response(path.endsWith("/session") ? liveSession : updated)));
+  fireEvent.click(screen.getByRole("button", { name: "重新验证" }));
+  await screen.findByText("来源版本：new-private-revision");
+  expect(screen.queryByText("诊断消息：old-private-evidence")).not.toBeInTheDocument();
+  expect(screen.getByText("查看上报证据").closest("details")!.open).toBe(false);
+});
+
+it("marks an expanded GPU report stale at expiry without claiming device health", async () => {
+  const now = Date.now();
+  const gpu = { ...demoSnapshot.items[1], observed_at: new Date(now - 1000).toISOString(), expires_at: new Date(now + 1500).toISOString() };
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ ...demoSnapshot, items: [gpu] })));
+  renderConsole("demo");
+  await screen.findByText("Demo 数据已加载");
+  fireEvent.click(screen.getByRole("button", { name: /GPUs/ }));
+  const details = (await screen.findByText("查看上报证据")).closest("details")!;
+  details.open = true;
+  expect(screen.getByText(/观察新鲜度：CURRENT/)).toBeInTheDocument();
+  await screen.findByText("观察过期", {}, { timeout: 3000 });
+  expect(screen.getByText(/观察新鲜度：STALE/)).toBeInTheDocument();
+  expect(details.open).toBe(true);
+  expect(screen.getByText("设备身份、型号、驱动、显存：未取得设备级证据")).toBeInTheDocument();
+});
