@@ -12,9 +12,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,6 +29,31 @@ import (
 // execute-only PostgreSQL login. All administrative writes provision disposable
 // fixtures; no production listener, enrollment authority or GPU proof is added.
 func TestHostSessionIngressRestrictedPostgresLifecycle(t *testing.T) {
+	testHostSessionIngressRestrictedPostgresLifecycle(t, false, false, false)
+}
+
+func TestHostSessionIngressDualPostgresRuntimeLifecycle(t *testing.T) {
+	if os.Getenv("CCP_DISPOSABLE_HOST_CRL_TEST") != "1" {
+		t.Skip("explicit disposable dual PostgreSQL acceptance required")
+	}
+	testHostSessionIngressRestrictedPostgresLifecycle(t, true, false, false)
+}
+
+func TestHostSessionListenerDualPostgresLifecycle(t *testing.T) {
+	if os.Getenv("CCP_DISPOSABLE_HOST_CRL_TEST") != "1" {
+		t.Skip("explicit disposable dual PostgreSQL acceptance required")
+	}
+	testHostSessionIngressRestrictedPostgresLifecycle(t, true, true, false)
+}
+
+func TestHostSessionListenerNetworkAnchorDualPostgres(t *testing.T) {
+	if os.Getenv("CCP_DISPOSABLE_HOST_CRL_TEST") != "1" {
+		t.Skip("explicit disposable dual PostgreSQL acceptance required")
+	}
+	testHostSessionIngressRestrictedPostgresLifecycle(t, true, true, true)
+}
+
+func testHostSessionIngressRestrictedPostgresLifecycle(t *testing.T, dual, managed, network bool) {
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
 		t.Skip("DATABASE_URL not configured; disposable PostgreSQL required")
@@ -36,14 +63,14 @@ func TestHostSessionIngressRestrictedPostgresLifecycle(t *testing.T) {
 		t.Fatal("disposable PostgreSQL URL required")
 	}
 	writerURL.User = url.UserPassword("ccp_host_session_writer", "host-session-ci-only")
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 
 	admin, err := sql.Open("pgx", dsn)
 	if err != nil {
 		t.Fatal("open disposable administrative database")
 	}
-	defer admin.Close()
+	t.Cleanup(func() { _ = admin.Close() })
 	adminRepo, err := postgres.NewRepository(admin)
 	if err != nil {
 		t.Fatal(err)
@@ -103,7 +130,10 @@ func TestHostSessionIngressRestrictedPostgresLifecycle(t *testing.T) {
 				t.Fatalf("writer did not deny %q: %v", statement, err)
 			}
 		}
-		repo, err := postgres.NewRepository(db)
+		if _, err := postgres.NewCheckedHostSessionRepository(ctx, admin); err == nil {
+			t.Fatal("startup accepted administrative HostSession connection")
+		}
+		repo, err := postgres.NewCheckedHostSessionRepository(ctx, db)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -126,6 +156,7 @@ func TestHostSessionIngressRestrictedPostgresLifecycle(t *testing.T) {
 		}
 		return handler
 	}
+	requireReusedConnection := false
 	post := func(client *http.Client, serverURL, path, key, body string, wantStatus int, wantCode string, dst any) {
 		t.Helper()
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, serverURL+path, strings.NewReader(body))
@@ -138,11 +169,18 @@ func TestHostSessionIngressRestrictedPostgresLifecycle(t *testing.T) {
 		}
 		// Caller-supplied forwarding identity must never select a DB subject.
 		req.Header.Set("X-Forwarded-Client-Cert", other.Subject)
+		var reused atomic.Bool
+		req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+			GotConn: func(info httptrace.GotConnInfo) { reused.Store(info.Reused) },
+		}))
 		resp, err := client.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer resp.Body.Close()
+		if requireReusedConnection && !reused.Load() {
+			t.Fatal("expected existing TLS connection after CRL refresh")
+		}
 		if resp.StatusCode != wantStatus || resp.TLS == nil || resp.TLS.Version != tls.VersionTLS13 ||
 			resp.Header.Get("Cache-Control") != "no-store" {
 			t.Fatalf("%s: HTTP %d, want %d (verified TLS 1.3 and no-store required)", path, resp.StatusCode, wantStatus)
@@ -300,6 +338,152 @@ func TestHostSessionIngressRestrictedPostgresLifecycle(t *testing.T) {
 	if err := admin.QueryRowContext(ctx, `SELECT string_agg(action,',' ORDER BY event_id)
 		FROM public.compute_host_identity_subject_grant_audit WHERE subject=$1`, first.Subject).Scan(&actions); err != nil || actions != "GRANTED,REVOKED" {
 		t.Fatalf("expected immutable grant/revoke audit: %q err=%v", actions, err)
+	}
+	// The opted-in runtime mode must also reach the actual restricted writer
+	// and deny subsequent requests on the same TLS connection after CRL refresh.
+	var runtime *hostidentity.HostRevocationRuntime
+	var runtimeReader *ingressRuntimeReader
+	var dualFixture *ingressDualCRLFixture
+	if dual {
+		dualFixture = newIngressDualCRLFixture(t, ctx, authority, admin, network)
+		runtime = dualFixture.runtime
+	} else {
+		runtime, runtimeReader = newIngressRevocationRuntime(t, authority)
+	}
+	if managed {
+		l := startManagedDualHostSessionListener(t, ctx, HostSessionIngressDependencies{
+			HostTrustRoots: authority.roots, HostTrustDomain: "ccp.example",
+			HostRevocationRuntime: runtime, Now: time.Now, Repository: repo,
+		})
+		l.waitReady(t, ctx, true)
+		trusted := l.client(t, otherCert)
+		otherHB := fmt.Sprintf(`{"epoch":1,"session_id":%q,"sequence":1,"agent_version":"fixture-v1"}`, otherSession.SessionID)
+		var replay session
+		post(trusted, l.base, hostSessionStartPath, startKey+"-other", startBody, http.StatusCreated, "", &replay)
+		var receipt heartbeat
+		post(trusted, l.base, hostHeartbeatPath, "", otherHB, http.StatusOK, "", &receipt)
+		if replay.SessionID != otherSession.SessionID || receipt.Disposition != hostidentity.Replay || !receipt.RecordedAt.Equal(otherAccepted.RecordedAt) {
+			t.Fatal("managed listener changed durable replay")
+		}
+
+		if network {
+			// An actual HTTPS response failure must close admission even
+			// while both durable checkpoints still agree.
+			dualFixture.anchorPaused.Store(true)
+			l.waitReady(t, ctx, false)
+			l.requireLive(t)
+			requireReusedConnection = true
+			post(trusted, l.base, hostSessionStartPath, startKey+"-other", startBody, http.StatusServiceUnavailable, "HOST_SESSION_UNAVAILABLE", nil)
+			post(trusted, l.base, hostHeartbeatPath, "", strings.Replace(otherHB, `"sequence":1`, `"sequence":2`, 1), http.StatusServiceUnavailable, "HOST_SESSION_UNAVAILABLE", nil)
+			requireReusedConnection = false
+			dualFixture.anchorPaused.Store(false)
+			l.waitReady(t, ctx, true)
+			var restored heartbeat
+			post(trusted, l.base, hostHeartbeatPath, "", otherHB, http.StatusOK, "", &restored)
+			if restored.Disposition != hostidentity.Replay || !restored.RecordedAt.Equal(otherAccepted.RecordedAt) {
+				t.Fatal("anchor HTTPS recovery changed durable receipt")
+			}
+		}
+
+		now := time.Now()
+		raw := authority.revocationList(t, now.Add(-time.Minute), now.Add(time.Hour), 3)
+		dualFixture.publishOnly(t, ctx, raw)
+		// No manual Refresh: the supervisor must observe the independently
+		// committed anchor while the primary still serves the old revision.
+		l.waitReady(t, ctx, false)
+		l.requireLive(t)
+		requireReusedConnection = true
+		post(trusted, l.base, hostSessionStartPath, startKey+"-other", startBody, http.StatusServiceUnavailable, "HOST_SESSION_UNAVAILABLE", nil)
+		post(trusted, l.base, hostHeartbeatPath, "", strings.Replace(otherHB, `"sequence":1`, `"sequence":2`, 1), http.StatusServiceUnavailable, "HOST_SESSION_UNAVAILABLE", nil)
+		requireReusedConnection = false
+
+		dualFixture.reconcileOnly(t, ctx)
+		l.waitReady(t, ctx, true)
+		requireReusedConnection = true
+		post(trusted, l.base, hostSessionStartPath, startKey+"-other", startBody, http.StatusUnauthorized, "HOST_UNAUTHENTICATED", nil)
+		post(trusted, l.base, hostHeartbeatPath, "", strings.Replace(otherHB, `"sequence":1`, `"sequence":2`, 1), http.StatusUnauthorized, "HOST_UNAUTHENTICATED", nil)
+		requireReusedConnection = false
+		replacement := l.client(t, authority.issue(t, other.Subject, 6))
+		var recovered heartbeat
+		post(replacement, l.base, hostHeartbeatPath, "", otherHB, http.StatusOK, "", &recovered)
+		if recovered.Disposition != hostidentity.Replay || !recovered.RecordedAt.Equal(otherAccepted.RecordedAt) {
+			t.Fatal("managed recovery changed durable receipt")
+		}
+		l.close(t)
+		var sessions, receipts int
+		if err := admin.QueryRowContext(ctx, `SELECT
+			(SELECT count(*) FROM public.compute_host_sessions WHERE host_id=$1),
+			(SELECT count(*) FROM public.compute_host_session_heartbeats WHERE host_id=$1)`, other.HostID).
+			Scan(&sessions, &receipts); err != nil || sessions != 1 || receipts != 1 {
+			t.Fatalf("managed listener changed durable rows: %d/%d err=%v", sessions, receipts, err)
+		}
+		if runtime.Ready() || runtime.Running() || runtime.Refresh(ctx) == nil {
+			t.Fatal("closed listener reopened runtime")
+		}
+		t.Log("host_session_managed_dual=PASS tls=1.3 clusters=2 writer=restricted refresh=automatic stale=503 recovered=true revoked=401 connection=reused rows=unchanged shutdown=closed production=false")
+		if network {
+			t.Log("host_session_network_dual=PASS tls=1.3 clusters=2 anchor=https signer=committed reader=restricted writer=restricted unavailable=503 recovered=true stale=503 revoked=401 connection=reused rows=unchanged shutdown=closed production=false")
+		}
+		return
+	}
+	if err := runtime.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	runtimeHandler, err := NewHostSessionIngressHandler(HostSessionIngressDependencies{
+		HostTrustRoots: authority.roots, HostTrustDomain: "ccp.example",
+		HostRevocationRuntime: runtime, Now: time.Now, Repository: repo,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtimeServer, runtimeClient := startHostSessionIngressTLSServer(t, runtimeHandler, authority.roots, &otherCert)
+	var runtimeReplay session
+	post(runtimeClient, runtimeServer.URL, hostSessionStartPath, startKey+"-other", startBody, http.StatusCreated, "", &runtimeReplay)
+	if runtimeReplay.SessionID != otherSession.SessionID {
+		t.Fatal("runtime mode did not preserve durable start replay")
+	}
+	otherHB := fmt.Sprintf("{\"epoch\":1,\"session_id\":%q,\"sequence\":1,\"agent_version\":\"fixture-v1\"}", otherSession.SessionID)
+	var runtimeHeartbeat heartbeat
+	post(runtimeClient, runtimeServer.URL, hostHeartbeatPath, "", otherHB, http.StatusOK, "", &runtimeHeartbeat)
+	if runtimeHeartbeat.Disposition != hostidentity.Replay || !runtimeHeartbeat.RecordedAt.Equal(otherAccepted.RecordedAt) {
+		t.Fatal("runtime mode changed durable heartbeat replay")
+	}
+	if dual {
+		now := time.Now()
+		raw := authority.revocationList(t, now.Add(-time.Minute), now.Add(time.Hour), 3)
+		dualFixture.publish(t, ctx, raw)
+		requireReusedConnection = true
+		post(runtimeClient, runtimeServer.URL, hostSessionStartPath, startKey+"-other", startBody, http.StatusUnauthorized, "HOST_UNAUTHENTICATED", nil)
+		post(runtimeClient, runtimeServer.URL, hostHeartbeatPath, "", strings.Replace(otherHB, `"sequence":1`, `"sequence":2`, 1), http.StatusUnauthorized, "HOST_UNAUTHENTICATED", nil)
+		requireReusedConnection = false
+		dualFixture.recover(t, ctx)
+	} else {
+		advanceIngressRevocationRuntime(t, authority, runtime, runtimeReader, 3)
+	}
+	requireReusedConnection = true
+	post(runtimeClient, runtimeServer.URL, hostSessionStartPath, startKey+"-other", startBody, http.StatusUnauthorized, "HOST_UNAUTHENTICATED", nil)
+	post(runtimeClient, runtimeServer.URL, hostHeartbeatPath, "", strings.Replace(otherHB, `"sequence":1`, `"sequence":2`, 1), http.StatusUnauthorized, "HOST_UNAUTHENTICATED", nil)
+	requireReusedConnection = false
+	var runtimeSessions, runtimeReceipts int
+	if err := admin.QueryRowContext(ctx, `SELECT
+		(SELECT count(*) FROM public.compute_host_sessions WHERE host_id=$1),
+		(SELECT count(*) FROM public.compute_host_session_heartbeats WHERE host_id=$1)`, other.HostID).
+		Scan(&runtimeSessions, &runtimeReceipts); err != nil || runtimeSessions != 1 || runtimeReceipts != 1 {
+		t.Fatalf("revoked runtime request changed rows: %d/%d err=%v", runtimeSessions, runtimeReceipts, err)
+	}
+	if dual {
+		// A separately issued, unrevoked credential for the same authorized
+		// host must recover access without rewriting its original receipt.
+		replacement := authority.issue(t, other.Subject, 6)
+		replacementServer, replacementClient := startHostSessionIngressTLSServer(t, runtimeHandler, authority.roots, &replacement)
+		var recovered heartbeat
+		post(replacementClient, replacementServer.URL, hostHeartbeatPath, "", otherHB, http.StatusOK, "", &recovered)
+		if recovered.Disposition != hostidentity.Replay || !recovered.RecordedAt.Equal(otherAccepted.RecordedAt) {
+			t.Fatal("recovery changed durable receipt")
+		}
+		t.Log("host_session_dual_crl=PASS tls=1.3 clusters=2 signer=committed reader=restricted writer=restricted stale=denied recovery=verified revoked=denied connection=reused rows=unchanged replay=stable production=false")
+	} else {
+		t.Log("host_session_runtime_fence=PASS tls=1.3 connection=reused postgres=real writer=restricted replay=stable revoked=denied rows=unchanged anchor=fixture production=false")
 	}
 	t.Log("host_session_ingress=PASS tls=1.3 postgres=real writer=restricted identity=bound restart=replayed foreign=denied revoked=denied audit=verified physical_gpu=false")
 }
