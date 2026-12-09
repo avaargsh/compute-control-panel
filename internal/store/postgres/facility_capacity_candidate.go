@@ -283,9 +283,10 @@ func (r *Repository) reserveOrCommitFacilityCandidate(ctx context.Context, p fac
 }
 
 type facilitySignedReservation struct {
-	evidence observation.VerifiedFacilityAssessment
-	mapping  *facility.CanonicalMapping
-	permitID string
+	evidence     observation.VerifiedFacilityAssessment
+	mapping      *facility.CanonicalMapping
+	permitID     string
+	recoveryOnly bool
 }
 
 // signedFacilityRequestDigest binds a non-actuating replay to the exact
@@ -389,10 +390,22 @@ func (r *Repository) reserveSignedFacilityCandidate(ctx context.Context, p facil
 // unmounted candidate: callers cannot supply an unverified assessment and
 // the database independently enforces atomic claim and receipt insertion.
 func (r *Repository) reserveSignedFacilityWithPermitCandidate(ctx context.Context, p facilityReserveRequest, v observation.VerifiedFacilityAssessment, mapping *facility.CanonicalMapping, permitID string) (bool, error) {
+	return r.signedFacilityReservationPermitCandidate(ctx, p, v, mapping, permitID, false)
+}
+
+// recoverSignedFacilityReservationPermitCandidate only confirms an exact
+// historical hold using its original evidence and consumed permit. A missing
+// receipt returns false without attempting a new reservation. A true result
+// is not current approval, timely-commit proof, promotion or release authority.
+func (r *Repository) recoverSignedFacilityReservationPermitCandidate(ctx context.Context, p facilityReserveRequest, v observation.VerifiedFacilityAssessment, mapping *facility.CanonicalMapping, permitID string) (bool, error) {
+	return r.signedFacilityReservationPermitCandidate(ctx, p, v, mapping, permitID, true)
+}
+
+func (r *Repository) signedFacilityReservationPermitCandidate(ctx context.Context, p facilityReserveRequest, v observation.VerifiedFacilityAssessment, mapping *facility.CanonicalMapping, permitID string, recoveryOnly bool) (bool, error) {
 	if !validSHA256Digest(permitID) || !v.Allocation().Valid() || mapping.Digest() == "" {
 		return false, errFacilityFence
 	}
-	return r.reserveOrCommitFacilityWithSignedCandidate(ctx, p, false, &facilitySignedReservation{evidence: v, mapping: mapping, permitID: permitID})
+	return r.reserveOrCommitFacilityWithSignedCandidate(ctx, p, false, &facilitySignedReservation{evidence: v, mapping: mapping, permitID: permitID, recoveryOnly: recoveryOnly})
 }
 
 const facilityPermitClaimSQL = `SELECT public.compute_facility_claim_reservation_permit($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`
@@ -449,7 +462,8 @@ func (r *Repository) checkCommittedSignedFacilityReservationPermitCandidate(ctx 
 }
 
 func (r *Repository) reserveOrCommitFacilityWithSignedCandidate(ctx context.Context, p facilityReserveRequest, commit bool, signed *facilitySignedReservation) (bool, error) {
-	if commit && signed != nil {
+	recoveryOnly := signed != nil && signed.recoveryOnly
+	if (commit && signed != nil) || (recoveryOnly && !validSHA256Digest(signed.permitID)) {
 		return false, errFacilityFence
 	}
 	requestDigest, err := signedFacilityRequestDigest(signed)
@@ -517,10 +531,16 @@ func (r *Repository) reserveOrCommitFacilityWithSignedCandidate(ctx context.Cont
 			}
 		}
 		if !commit || existingState == "COMMITTED" {
-			return false, tx.Commit()
+			if err := tx.Commit(); err != nil {
+				return false, err
+			}
+			return recoveryOnly, nil
 		}
 	} else if commit {
 		return false, errFacilityFence
+	} else if recoveryOnly {
+		// Do not enter the new reservation or claim path on recovery.
+		return false, nil
 	}
 	if !scope.current(p) || scope.phase != "PENDING" {
 		return false, errFacilityFence

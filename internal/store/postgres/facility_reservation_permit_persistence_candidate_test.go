@@ -102,6 +102,22 @@ func checkFacilityPermitPersistenceCandidate(t *testing.T, ctx context.Context, 
 		t.Fatalf("unissued permit: created=%v err=%v", created, err)
 	}
 
+	// Recovery is lookup-only, even when there is a valid permit and enough
+	// capacity to create a new reservation.
+	for i, p := range requests {
+		found, err := r.recoverSignedFacilityReservationPermitCandidate(ctx, p, verified[i], mapping, issued[i][0].(string))
+		if err != nil || found {
+			t.Fatalf("missing historical hold: found=%v err=%v", found, err)
+		}
+	}
+	var beforeClaims, beforeHolds int
+	if err := admin.QueryRowContext(ctx, `SELECT
+		(SELECT count(*) FROM public.compute_facility_reservation_permit_claims),
+		(SELECT count(*) FROM public.compute_facility_capacity_reservations)`).Scan(&beforeClaims, &beforeHolds); err != nil ||
+		beforeClaims != 0 || beforeHolds != 0 {
+		t.Fatalf("recovery wrote claims=%d holds=%d err=%v", beforeClaims, beforeHolds, err)
+	}
+
 	type result struct {
 		index   int
 		created bool
@@ -218,12 +234,19 @@ func checkFacilityPermitPersistenceCandidate(t *testing.T, ctx context.Context, 
 		}
 	}
 	replay(winningID, nil)
+	recovered, err := r.recoverSignedFacilityReservationPermitCandidate(ctx, requests[winner], verified[winner], mapping, winningID)
+	if err != nil || !recovered {
+		t.Fatalf("durable hold recovery found=%v err=%v", recovered, err)
+	}
 	another := slices.Clone(issued[winner])
 	another[0] = testDigest([]byte("alternate-" + winningID))
 	if _, err := verifier.ExecContext(ctx, facilityPermitFixtureInsertSQL, another...); err != nil {
 		t.Fatal(err)
 	}
 	replay(another[0].(string), ErrIdempotencyConflict)
+	if found, err := r.recoverSignedFacilityReservationPermitCandidate(ctx, requests[winner], verified[winner], mapping, another[0].(string)); found || !errors.Is(err, ErrIdempotencyConflict) {
+		t.Fatalf("alternate permit recovery found=%v err=%v", found, err)
+	}
 	checkCurrent(another[0].(string), false, "", "")
 	var alternateObservation sql.NullTime
 	if err := verifier.QueryRowContext(ctx, facilityPermitReadObservationSQL, another[:11]...).Scan(&alternateObservation); err != nil || alternateObservation.Valid {
@@ -246,6 +269,9 @@ func checkFacilityPermitPersistenceCandidate(t *testing.T, ctx context.Context, 
 		t.Fatal(err)
 	}
 	replay(winningID, nil)
+	if found, err := r.recoverSignedFacilityReservationPermitCandidate(ctx, requests[winner], verified[winner], mapping, winningID); err != nil || !found {
+		t.Fatalf("revoked historical recovery found=%v err=%v", found, err)
+	}
 	checkCurrent(winningID, false, "55000", "signer not current")
 	var historical sql.NullTime
 	if err := verifier.QueryRowContext(ctx, facilityPermitReadObservationSQL, issued[winner][:11]...).Scan(&historical); err != nil || !historical.Valid || !historical.Time.Equal(observed) {
@@ -258,6 +284,7 @@ func checkFacilityPermitPersistenceCandidate(t *testing.T, ctx context.Context, 
 		t.Fatalf("revoked new hold created=%v err=%v", created, err)
 	}
 	assertDurable()
+	t.Log("facility_historical_hold_recovery=PASS postgres=real missing=no_write exact=found alternate=denied revoked=historical dispatch=false production=false")
 	t.Log("facility_reservation_permit_observation=PASS postgres=real verifier=restricted timely=recorded immutable=true own_uncommitted=denied reconnect=verified duplicate=no_write alternate=denied revoked_replay=historical revoked_append=denied consumer=denied writer=denied raw_verifier=denied dispatch=false production=false")
 	t.Log("facility_reservation_permit_committed_check=PASS postgres=real login=restricted fresh=validated wrong_caller_scope=denied alternate=denied authority_drift=denied exact_restore=validated approval_revoked=denied signer_revoked=denied historical_replay=no_write private_validator=denied non_consumer=denied repeatable_read=denied dispatch=false production=false")
 	t.Log("facility_reservation_permit_persistence=PASS postgres=real verifier=restricted consumer=restricted tenants=2 winners=1 claims=1 power_held=8000 cooling_held=8000 exact_replay=no_write alternate_permit=denied duplicate_claim=denied inflight_replay=denied legacy_bypass=denied revoked_replay=no_write revoked_new=denied production=false")
