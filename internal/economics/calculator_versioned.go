@@ -31,7 +31,21 @@ func CalculateVersioned(usage UsageInterval, rates []ProviderRateCard, version s
 		if usage.AttributionMethod != "ALLOCATION_BOUNDARY" || usage.EvidenceSetID != "" || usage.EvidenceDigest != "" || usage.CapabilityProfileID != "" {
 			return CalculationResult{}, fmt.Errorf("%w: cost-v1 cannot encode device evidence identity", ErrInvalidUsage)
 		}
-		return calculateWithDigest(usage, rates, documentedCostDigest)
+		result, err := calculateWithDigest(usage, rates, documentedCostDigest)
+		if err != nil {
+			return CalculationResult{}, err
+		}
+		// The documented digest treats equivalent decimal spellings as one
+		// identity. Return the same canonical rate in the candidate segment
+		// so exact replay is stable without changing legacy Calculate output.
+		for i := range result.Segments {
+			rate, err := canonicalDecimal(result.Segments[i].RateAmount)
+			if err != nil {
+				return CalculationResult{}, fmt.Errorf("canonicalize cost-v1 segment rate: %w", err)
+			}
+			result.Segments[i].RateAmount = rate
+		}
+		return result, nil
 	default:
 		return CalculationResult{}, ErrUnsupportedCalculationVersion
 	}

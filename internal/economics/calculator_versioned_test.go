@@ -40,10 +40,21 @@ func TestVersionedCostV1Compatibility(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(replay.Segments) != len(got.Segments) {
+		t.Fatalf("replay segment count changed: %d", len(replay.Segments))
+	}
 	for i, s := range replay.Segments {
-		if s.CalculationInputDigest != want[i] {
-			t.Fatalf("equivalent input changed digest: %s", s.CalculationInputDigest)
+		if s != got.Segments[i] {
+			t.Errorf("equivalent input changed segment %d: first=%+v replay=%+v", i, got.Segments[i], s)
 		}
+	}
+	for i, canonical := range []string{"10", "12"} {
+		if got.Segments[i].RateAmount != canonical || legacy.Segments[i].RateAmount != canonical+".00" {
+			t.Errorf("segment %d rate: canonical=%q legacy=%q", i, got.Segments[i].RateAmount, legacy.Segments[i].RateAmount)
+		}
+	}
+	if rates[0].RateAmount != "10.000" || rates[1].RateAmount != "12" {
+		t.Fatal("calculation mutated source rate cards")
 	}
 }
 
