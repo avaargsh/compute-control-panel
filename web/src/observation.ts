@@ -96,6 +96,9 @@ export function validateSnapshot(value: unknown): ObservationSnapshot {
         (raw.reported_quantity !== undefined && !isReportedQuantity(raw.reported_quantity)) ||
         typeof raw.status !== "string" || !statuses.has(raw.status as ObservationStatus) ||
         typeof raw.source !== "string" ||
+        !isOptionalString(raw.reason_code) ||
+        !isOptionalString(raw.message) ||
+        !isOptionalString(raw.source_revision) ||
         typeof raw.observed_at !== "string" ||
         typeof raw.expires_at !== "string") {
       throw new Error("invalid observation item");
@@ -119,7 +122,7 @@ export function deriveFreshness(item: ObservationItem, now: Date): Freshness {
   const expires = Date.parse(item.expires_at);
   const current = now.getTime();
 
-  if (!Number.isFinite(observed) || !Number.isFinite(expires) ||
+  if (!Number.isFinite(observed) || !Number.isFinite(expires) || !Number.isFinite(current) ||
       expires <= observed || current < observed) {
     return "UNKNOWN";
   }
