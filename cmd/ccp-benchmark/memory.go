@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -85,6 +86,7 @@ func runMemory(args []string, out, diagnostic io.Writer) error {
 	flags.SetOutput(diagnostic)
 	var config, request, weights, weightsDigest, contentDigest string
 	var index, indexDigest, shardPins string
+	var estimateSHA256 bool
 	flags.StringVar(&config, "config", "", "pinned Hugging Face config.json")
 	flags.StringVar(&request, "request", "", "HFMemoryRequest JSON with explicit rank residency and runtime evidence references")
 	flags.StringVar(&weights, "weights", "", "optional unsharded unquantized Safetensors file")
@@ -93,6 +95,7 @@ func runMemory(args []string, out, diagnostic io.Writer) error {
 	flags.StringVar(&index, "weights-index", "", "optional Hugging Face Safetensors index JSON")
 	flags.StringVar(&indexDigest, "weights-index-sha256", "", "independently supplied index SHA-256")
 	flags.StringVar(&shardPins, "weights-shard-pins", "", "JSON object mapping shard basenames to independently supplied header SHA-256")
+	flags.BoolVar(&estimateSHA256, "estimate-sha256", false, "print only the base estimate SHA-256 used by calibrate, after validating inputs")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -179,6 +182,14 @@ func runMemory(args []string, out, diagnostic io.Writer) error {
 			return err
 		}
 		report.ShardedWeightInventory = &inventory
+	}
+	if estimateSHA256 {
+		digest, err := capacity.HFMemoryEstimateSHA256V1(report)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(out, digest)
+		return err
 	}
 	return json.NewEncoder(out).Encode(report)
 }

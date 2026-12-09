@@ -90,4 +90,39 @@ func TestMemoryShardedWeightsCLI(t *testing.T) {
 			}
 		})
 	}
+	var baseReport bytes.Buffer
+	if err := run(base, &baseReport, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("%x\n", sha256.Sum256(bytes.TrimSuffix(baseReport.Bytes(), []byte("\n"))))
+	header := []byte(`{"all":{"dtype":"F16","shape":[1024],"data_offsets":[0,2048]}}`)
+	data := make([]byte, 8+len(header)+2048)
+	binary.LittleEndian.PutUint64(data, uint64(len(header)))
+	copy(data[8:], header)
+	single := []string{"-weights", write("single.safetensors", data), "-weights-header-sha256", fmt.Sprintf("%x", sha256.Sum256(header))}
+	for _, tc := range []struct {
+		name  string
+		args  []string
+		valid bool
+	}{
+		{"base digest", nil, true},
+		{"sharded digest", shards, true},
+		{"single digest", single, true},
+		{"content verified digest", append(append([]string{}, single...), "-weights-sha256", fmt.Sprintf("%x", sha256.Sum256(data))), true},
+		{"invalid content digest", append(append([]string{}, single...), "-weights-sha256", strings.Repeat("0", 64)), false},
+		{"invalid shard digest", []string{"-weights-index", indexPath, "-weights-index-sha256", strings.Repeat("0", 64), "-weights-shard-pins", pinPath}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			args := append(append(append([]string{}, base...), tc.args...), "-estimate-sha256")
+			err := run(args, &out, &bytes.Buffer{})
+			if tc.valid {
+				if err != nil || out.String() != want {
+					t.Fatalf("digest: %v %q want %q", err, out.String(), want)
+				}
+			} else if err == nil || out.Len() != 0 {
+				t.Fatalf("invalid input produced digest: %v %q", err, out.String())
+			}
+		})
+	}
 }
