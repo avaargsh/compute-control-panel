@@ -21,7 +21,8 @@ type HFMemoryRank struct {
 
 // HFMemoryRequest pins model config bytes and records caller-declared runtime
 // and weight-layout digests. The latter two digests are not authenticated here.
-// TotalParameters must count all model weights, including inactive MoE experts.
+// TotalParameters counts unique model weights, including inactive MoE experts.
+// Rank residency must include additional locally replicated K/V projections.
 // WeightFormat must match the actual deployed representation. WeightOverheadBytes
 // includes quantization metadata, padding and all higher-precision weight bytes
 // beyond the nominal bits-per-parameter calculation. CandidateBytes are per-device
@@ -275,6 +276,21 @@ func EstimateHFMemoryV1(raw []byte, req HFMemoryRequest) (HFMemoryReport, error)
 	replica, e := EstimateReplicaMemoryV1(inputs)
 	if e != nil {
 		return fail("invalid or incomplete rank layout or memory inputs")
+	}
+	// The full-KV V1 layout assumes locally resident K/V projection weights.
+	// When TP exceeds the KV head count, the rank-local floor includes one
+	// KV head per rank. The aggregate must also cover the additional copies
+	// beyond the unique model parameters, not just the unreplicated total.
+	if req.TP > g.KVHeads {
+		minimum := hfAttentionFloor(g, g.Layers, 0, req.TP-g.KVHeads)
+		minimum.Add(minimum, new(big.Int).SetUint64(req.TotalParameters))
+		resident := new(big.Int)
+		for _, r := range req.Ranks {
+			resident.Add(resident, new(big.Int).SetUint64(r.ResidentParameters))
+		}
+		if resident.Cmp(minimum) < 0 {
+			return fail("replica parameters below replicated KV projection minimum")
+		}
 	}
 	req.Ranks = append([]HFMemoryRank(nil), req.Ranks...)
 	req.CandidateBytes = append([]uint64(nil), req.CandidateBytes...)
