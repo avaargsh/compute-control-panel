@@ -4,8 +4,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
-	"unicode"
 
 	"github.com/avaargsh/compute-control-panel/internal/capacity"
 )
@@ -20,6 +18,9 @@ func readShardedWeights(indexPath, indexDigest, pinPath string, req capacity.HFM
 	if err != nil {
 		return fail(err)
 	}
+	if !capacity.ValidWeightIndexDigest(index, indexDigest) {
+		return fail(errors.New("weight index digest mismatch"))
+	}
 	var pins map[string]string
 	if err := readCalibrationJSON(pinPath, &pins); err != nil {
 		return fail(err)
@@ -28,7 +29,7 @@ func readShardedWeights(indexPath, indexDigest, pinPath string, req capacity.HFM
 		return fail(errors.New("invalid shard pin count"))
 	}
 	for name, digest := range pins {
-		if len(name) <= len(".safetensors") || !strings.HasSuffix(name, ".safetensors") || strings.TrimSpace(name) != name || strings.ContainsAny(name, "/\\:") || strings.IndexFunc(name, unicode.IsControl) >= 0 || len(digest) != 64 {
+		if !capacity.ValidWeightShardPin(name, digest) {
 			return fail(errors.New("invalid shard basename or header pin"))
 		}
 	}

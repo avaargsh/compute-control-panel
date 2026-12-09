@@ -13,6 +13,20 @@ import (
 // MaxWeightShards bounds the number of files opened by inventory callers.
 const MaxWeightShards = 128
 
+// ValidWeightIndexDigest checks the exact bounded index bytes against the pin.
+func ValidWeightIndexDigest(index []byte, digest string) bool {
+	return len(index) > 0 && len(index) <= MaxHFConfigBytes && fmt.Sprintf("%x", sha256.Sum256(index)) == digest
+}
+
+func validWeightShardName(file string) bool {
+	return len(file) > len(".safetensors") && strings.HasSuffix(file, ".safetensors") && strings.TrimSpace(file) == file && !strings.ContainsAny(file, "/\\:") && strings.IndexFunc(file, unicode.IsControl) < 0
+}
+
+// ValidWeightShardPin checks basename and digest syntax before opening a file.
+func ValidWeightShardPin(name, digest string) bool {
+	return validWeightShardName(name) && hfHex(digest, 32)
+}
+
 // ShardedWeightExpectation binds caller-declared model identity and independent
 // index pin to the expected stored parameter count. It does not authenticate
 // the revision or prove that the checkpoint contains every required weight.
@@ -45,7 +59,7 @@ type ShardedWeightInventory struct {
 // is required in both directions. Only header-level evidence is returned.
 func VerifyShardedWeightInventoryV1(index []byte, expected ShardedWeightExpectation, shards map[string]WeightShard) (ShardedWeightInventory, error) {
 	fail := func(reason string) (ShardedWeightInventory, error) { return ShardedWeightInventory{}, hfError(reason) }
-	if len(index) == 0 || len(index) > MaxHFConfigBytes || !hfHex(expected.ModelRevision, 20) || !hfHex(expected.IndexSHA256, 32) || fmt.Sprintf("%x", sha256.Sum256(index)) != expected.IndexSHA256 || expected.TotalParameters == 0 || len(shards) == 0 || len(shards) > MaxWeightShards {
+	if !ValidWeightIndexDigest(index, expected.IndexSHA256) || !hfHex(expected.ModelRevision, 20) || expected.TotalParameters == 0 || len(shards) == 0 || len(shards) > MaxWeightShards {
 		return fail("invalid sharded inventory expectation")
 	}
 	fields, err := hfObject(index)
@@ -71,7 +85,7 @@ func VerifyShardedWeightInventoryV1(index []byte, expected ShardedWeightExpectat
 	files := make(map[string]bool)
 	for tensor, raw := range mapping {
 		var file string
-		if tensor == "" || tensor == "__metadata__" || json.Unmarshal(raw, &file) != nil || len(file) <= len(".safetensors") || !strings.HasSuffix(file, ".safetensors") || strings.TrimSpace(file) != file || strings.ContainsAny(file, "/\\:") || strings.IndexFunc(file, unicode.IsControl) >= 0 {
+		if tensor == "" || tensor == "__metadata__" || json.Unmarshal(raw, &file) != nil || !validWeightShardName(file) {
 			return fail("invalid tensor or shard filename")
 		}
 		remaining[tensor] = file
