@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/big"
 	"strings"
 	"unicode/utf8"
 )
@@ -221,6 +222,17 @@ func hfGeometry(raw []byte) (HFModelGeometry, error) {
 	return g, nil
 }
 
+// hfAttentionFloor counts only Q, K, V and output projection weights for
+// the supported conventional decoder layouts. It omits MLPs, experts,
+// embeddings, biases and norms; passing this check does not prove residency.
+func hfAttentionFloor(g HFModelGeometry, layers, queryHeads, kvHeads uint64) *big.Int {
+	n := new(big.Int).Add(new(big.Int).SetUint64(queryHeads), new(big.Int).SetUint64(kvHeads))
+	for _, v := range []uint64{2, g.HiddenSize, g.HeadDimension, layers} {
+		n.Mul(n, new(big.Int).SetUint64(v))
+	}
+	return n
+}
+
 // EstimateHFMemoryV1 converts only supported full-KV Hugging Face decoder
 // geometry, then delegates all byte arithmetic to the existing V1 estimators.
 func EstimateHFMemoryV1(raw []byte, req HFMemoryRequest) (HFMemoryReport, error) {
@@ -235,8 +247,26 @@ func EstimateHFMemoryV1(raw []byte, req HFMemoryRequest) (HFMemoryReport, error)
 	if req.WeightFormat != g.WeightFormat || req.ContextTokens > g.MaxContext || len(req.Ranks) == 0 || len(req.Ranks) > 1024 || len(req.CandidateBytes) > 64 {
 		return fail("incompatible representation, context or rank/candidate count")
 	}
+	if hfAttentionFloor(g, g.Layers, g.AttentionHeads, g.KVHeads).Cmp(new(big.Int).SetUint64(req.TotalParameters)) > 0 {
+		return fail("total parameters below attention projection minimum")
+	}
+	if req.TP == 0 || g.AttentionHeads%req.TP != 0 {
+		return fail("unsupported attention head sharding")
+	}
+	var rankKVHeads uint64
+	switch {
+	case g.KVHeads%req.TP == 0:
+		rankKVHeads = g.KVHeads / req.TP
+	case req.TP%g.KVHeads == 0:
+		rankKVHeads = 1
+	default:
+		return fail("unsupported KV head sharding")
+	}
 	inputs := make([]MemoryRankInput, 0, len(req.Ranks))
 	for _, r := range req.Ranks {
+		if hfAttentionFloor(g, r.LocalLayers, g.AttentionHeads/req.TP, rankKVHeads).Cmp(new(big.Int).SetUint64(r.ResidentParameters)) > 0 {
+			return fail("rank parameters below attention projection minimum")
+		}
 		in := MemoryEstimateInput{Architecture: g.Architecture, AttentionLayout: g.AttentionLayout, WeightFormat: req.WeightFormat, Runtime: req.Runtime, RuntimeVersion: req.RuntimeVersion, ModelRevision: req.ModelRevision, TotalParameters: req.TotalParameters, ResidentParameters: r.ResidentParameters, WeightOverheadBytes: r.WeightOverheadBytes, AttentionHeads: g.AttentionHeads, KVHeads: g.KVHeads, HeadDimension: g.HeadDimension, Layers: g.Layers, LocalLayers: r.LocalLayers, TP: req.TP, PP: req.PP, ContextTokens: req.ContextTokens, ConcurrentSequences: req.ConcurrentSequences, BlockTokens: req.BlockTokens, KVBits: req.KVBits, RuntimeOverheadBytes: r.RuntimeOverheadBytes, MarginBPS: req.MarginBPS}
 		inputs = append(inputs, MemoryRankInput{TPRank: r.TPRank, PPRank: r.PPRank, Input: in})
 	}

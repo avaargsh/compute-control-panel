@@ -11,7 +11,7 @@ const hfQwen2 = `{"architectures":["Qwen2ForCausalLM"],"model_type":"qwen2","hid
 const hfMoE = `{"architectures":["Qwen3MoeForCausalLM"],"model_type":"qwen3_moe","hidden_size":2048,"head_dim":128,"num_attention_heads":32,"num_key_value_heads":4,"num_hidden_layers":48,"max_position_embeddings":40960,"torch_dtype":"bfloat16","num_experts":128,"num_experts_per_tok":8,"sliding_window":null,"use_sliding_window":false}`
 
 func hfRequest(raw string) HFMemoryRequest {
-	return HFMemoryRequest{ModelRevision: strings.Repeat("a", 40), ConfigSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(raw))), Runtime: "vllm", RuntimeVersion: "0.10.0", RuntimeConfigSHA256: strings.Repeat("b", 64), WeightLayoutSHA256: strings.Repeat("c", 64), WeightFormat: "bf16", TotalParameters: 1000, TP: 1, PP: 1, ContextTokens: 128, ConcurrentSequences: 2, BlockTokens: 16, KVBits: 16, MarginBPS: 1000, Ranks: []HFMemoryRank{{LocalLayers: 28, ResidentParameters: 1000, RuntimeOverheadBytes: 100}}, CandidateBytes: []uint64{100, 1 << 30}}
+	return HFMemoryRequest{ModelRevision: strings.Repeat("a", 40), ConfigSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(raw))), Runtime: "vllm", RuntimeVersion: "0.10.0", RuntimeConfigSHA256: strings.Repeat("b", 64), WeightLayoutSHA256: strings.Repeat("c", 64), WeightFormat: "bf16", TotalParameters: 8_000_000_000, TP: 1, PP: 1, ContextTokens: 128, ConcurrentSequences: 2, BlockTokens: 16, KVBits: 16, MarginBPS: 1000, Ranks: []HFMemoryRank{{LocalLayers: 28, ResidentParameters: 8_000_000_000, RuntimeOverheadBytes: 100}}, CandidateBytes: []uint64{100, 64 << 30}}
 }
 
 func TestHFMemoryConfigAndReport(t *testing.T) {
@@ -23,7 +23,7 @@ func TestHFMemoryConfigAndReport(t *testing.T) {
 	r = hfRequest(hfMoE)
 	r.Ranks[0].LocalLayers = 48
 	got, err = EstimateHFMemoryV1([]byte(hfMoE), r)
-	if err != nil || got.Model.HeadDimension != 128 || got.Model.HiddenSize != 2048 || got.Model.Experts != 128 || got.Model.ActiveExperts != 8 || got.Model.Architecture != "moe" || got.Ranks[0].Estimate.WeightBytes != 2000 {
+	if err != nil || got.Model.HeadDimension != 128 || got.Model.HiddenSize != 2048 || got.Model.Experts != 128 || got.Model.ActiveExperts != 8 || got.Model.Architecture != "moe" || got.Ranks[0].Estimate.WeightBytes != 16_000_000_000 {
 		t.Fatalf("moe: %+v %v", got, err)
 	}
 }
@@ -34,9 +34,9 @@ func TestHFMemoryUnevenRanksAndQuantization(t *testing.T) {
 	r.WeightFormat = "gptq-int4"
 	r.TP = 2
 	r.PP = 2
-	r.Ranks = []HFMemoryRank{{LocalLayers: 12, ResidentParameters: 200, WeightOverheadBytes: 40, RuntimeOverheadBytes: 100}, {TPRank: 1, LocalLayers: 12, ResidentParameters: 200, WeightOverheadBytes: 40, RuntimeOverheadBytes: 100}, {PPRank: 1, LocalLayers: 16, ResidentParameters: 300, WeightOverheadBytes: 60, RuntimeOverheadBytes: 200}, {TPRank: 1, PPRank: 1, LocalLayers: 16, ResidentParameters: 300, WeightOverheadBytes: 60, RuntimeOverheadBytes: 200}}
+	r.Ranks = []HFMemoryRank{{LocalLayers: 12, ResidentParameters: 1_500_000_000, WeightOverheadBytes: 40, RuntimeOverheadBytes: 100}, {TPRank: 1, LocalLayers: 12, ResidentParameters: 1_500_000_000, WeightOverheadBytes: 40, RuntimeOverheadBytes: 100}, {PPRank: 1, LocalLayers: 16, ResidentParameters: 2_500_000_000, WeightOverheadBytes: 60, RuntimeOverheadBytes: 200}, {TPRank: 1, PPRank: 1, LocalLayers: 16, ResidentParameters: 2_500_000_000, WeightOverheadBytes: 60, RuntimeOverheadBytes: 200}}
 	got, err := EstimateHFMemoryV1([]byte(raw), r)
-	if err != nil || got.Model.WeightFormat != "gptq-int4" || got.Ranks[2].Estimate.WeightBytes != 210 || got.Replica.MaxRequiredBytes != got.Ranks[2].Estimate.RequiredBytes || got.Ranks[0].Estimate.RequiredBytes >= got.Replica.MaxRequiredBytes {
+	if err != nil || got.Model.WeightFormat != "gptq-int4" || got.Ranks[2].Estimate.WeightBytes != 1_250_000_060 || got.Replica.MaxRequiredBytes != got.Ranks[2].Estimate.RequiredBytes || got.Ranks[0].Estimate.RequiredBytes >= got.Replica.MaxRequiredBytes {
 		t.Fatalf("quantized uneven: %+v %v", got, err)
 	}
 	r.Ranks[0].WeightOverheadBytes = 0
@@ -102,7 +102,7 @@ func TestHFMemorySupportedOtherGeometry(t *testing.T) {
 	req = hfRequest(raw)
 	req.WeightFormat = "awq-int4"
 	req.Ranks[0].WeightOverheadBytes = 40
-	if got, err := EstimateHFMemoryV1([]byte(raw), req); err != nil || got.Ranks[0].Estimate.WeightBytes != 540 {
+	if got, err := EstimateHFMemoryV1([]byte(raw), req); err != nil || got.Ranks[0].Estimate.WeightBytes != 4_000_000_040 {
 		t.Fatalf("qwen3 awq: %+v %v", got, err)
 	}
 	raw = strings.TrimSuffix(hfQwen2, "}") + `,"head_dim":64}`
@@ -126,5 +126,64 @@ func TestHFMemoryCandidateExactByteBoundary(t *testing.T) {
 	req.CandidateBytes = []uint64{peak, peak}
 	if _, err = EstimateHFMemoryV1([]byte(hfQwen2), req); err == nil {
 		t.Fatal("duplicate candidate accepted")
+	}
+}
+
+func TestHFMemoryRejectsImpossibleAttentionParameterCounts(t *testing.T) {
+	r := hfRequest(hfQwen2)
+	r.TotalParameters, r.Ranks[0].ResidentParameters = 1000, 1000
+	if got, err := EstimateHFMemoryV1([]byte(hfQwen2), r); err == nil || got.Version != "" {
+		t.Fatalf("impossible total accepted: %+v %v", got, err)
+	}
+	r = hfRequest(hfQwen2)
+	r.TotalParameters = 8_000_000_000
+	r.TP = 2
+	r.Ranks = []HFMemoryRank{{LocalLayers: 28, ResidentParameters: 1, RuntimeOverheadBytes: 100}, {TPRank: 1, LocalLayers: 28, ResidentParameters: 8_000_000_000, RuntimeOverheadBytes: 100}}
+	if got, err := EstimateHFMemoryV1([]byte(hfQwen2), r); err == nil || got.Version != "" {
+		t.Fatalf("impossible rank accepted: %+v %v", got, err)
+	}
+}
+
+func TestHFMemoryAttentionFloorBoundary(t *testing.T) {
+	const floor = 822_083_584
+	r := hfRequest(hfQwen2)
+	r.TotalParameters, r.Ranks[0].ResidentParameters = floor, floor
+	if got, err := EstimateHFMemoryV1([]byte(hfQwen2), r); err != nil || got.Ranks[0].Estimate.WeightBytes != 2*floor {
+		t.Fatalf("minimum: %+v %v", got, err)
+	}
+	r.TotalParameters, r.Ranks[0].ResidentParameters = floor-1, floor-1
+	if _, err := EstimateHFMemoryV1([]byte(hfQwen2), r); err == nil {
+		t.Fatal("accepted one parameter below minimum")
+	}
+	// Qwen3 permits head_dim independent of hidden_size; use an enormous
+	// explicit dimension to exercise exact arithmetic before uint64 conversion.
+	raw := strings.Replace(hfMoE, `"head_dim":128`, `"head_dim":18446744073709551615`, 1)
+	r = hfRequest(raw)
+	r.TotalParameters, r.Ranks[0].ResidentParameters = ^uint64(0), ^uint64(0)
+	r.Ranks[0].LocalLayers = 48
+	if _, err := EstimateHFMemoryV1([]byte(raw), r); err == nil || !strings.Contains(err.Error(), "total parameters below") {
+		t.Fatalf("overflow floor: %v", err)
+	}
+}
+
+func TestHFMemoryReplicatedKVRankFloor(t *testing.T) {
+	// Qwen3 geometry: 32 query heads, 4 KV heads, TP=8. Each rank
+	// must retain 4 query heads and one replicated KV head per layer.
+	r := hfRequest(hfMoE)
+	r.TP = 8
+	r.Ranks = nil
+	const rankFloor = 125_829_120
+	for i := uint64(0); i < r.TP; i++ {
+		r.Ranks = append(r.Ranks, HFMemoryRank{TPRank: i, LocalLayers: 48, ResidentParameters: 1_000_000_000, RuntimeOverheadBytes: 100})
+	}
+	r.Ranks[0].ResidentParameters = rankFloor
+	r.Ranks[1].ResidentParameters = 2_000_000_000 - rankFloor
+	if _, err := EstimateHFMemoryV1([]byte(hfMoE), r); err != nil {
+		t.Fatalf("replicated KV boundary: %v", err)
+	}
+	r.Ranks[0].ResidentParameters--
+	r.Ranks[1].ResidentParameters++
+	if _, err := EstimateHFMemoryV1([]byte(hfMoE), r); err == nil || !strings.Contains(err.Error(), "rank parameters below") {
+		t.Fatalf("replicated KV floor: %v", err)
 	}
 }
