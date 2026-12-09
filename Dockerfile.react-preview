@@ -1,0 +1,13 @@
+# Build only via scripts/package-react-container.sh, with the verified
+# extracted preview as the entire context. No builder or OS dependencies.
+FROM scratch
+ARG CCP_SOURCE_REVISION
+ARG CCP_PREVIEW_ARCHIVE_SHA256
+LABEL org.opencontainers.image.revision="${CCP_SOURCE_REVISION}" \
+      io.ccp.react.preview.archive.sha256="${CCP_PREVIEW_ARCHIVE_SHA256}"
+COPY --chown=0:0 . /opt/ccp-react-preview/
+ENV PATH=""
+USER 65532:65532
+WORKDIR /opt/ccp-react-preview
+ENTRYPOINT ["/opt/ccp-react-preview/bin/ccp-console"]
+CMD ["-check-config"]

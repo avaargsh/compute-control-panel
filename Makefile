@@ -10,7 +10,7 @@
 # Go 1.27.0 or newer. Local targets use the SDK already selected on PATH.
 override export GOTOOLCHAIN := local
 
-.PHONY: help build package lint test demo clean
+.PHONY: help build build-react package lint test demo clean
 
 # Keep build and clean inside the documented repository-local output directory.
 override BIN_DIR := bin
@@ -28,7 +28,7 @@ help:
 	@echo "  make build  - compile ccp-demo, ccp-console, compute-control-panel, migrate, kueue-observe, and ccp-pd-cleanup into $(BIN_DIR)/"
 	@echo "               VERSION defaults to git describe --tags --always --dirty, or dev when git is unavailable."
 	@echo "               Override with: make build VERSION=<version>"
-	@echo "  make package - build an unsigned native Linux candidate bundle in dist/ (clean source, no bin/)"
+	@printf '%s\n' "  make build-react - build opt-in embedded React Console binaries in $(BIN_DIR)/react/ (run npm ci in web/ first)" "  make package - build an unsigned native Linux candidate bundle in dist/ (clean source, no bin/)"
 	@echo "  make lint   - gofmt -l ., go vet ./..., and go mod verify (no database, no cluster)"
 	@echo "  make test   - go test -race -count=1 ./... (PostgreSQL tests skip without DATABASE_URL)"
 	@echo "  make demo   - synthetic Demo Console on 127.0.0.1:8081 (loopback only, not authenticated)"
@@ -65,3 +65,15 @@ demo:
 
 clean:
 	rm -rf $(BIN_DIR)
+
+# Dependencies must have been installed with npm ci from web/package-lock.json.
+# Keep preview binaries distinct from the existing default release candidates.
+build-react:
+	cd web && CCP_CONSOLE_MODE=demo CCP_API_TARGET=http://127.0.0.1:8081 npm run build
+	@set -e; \
+	  build_date=$$(sh scripts/build-date.sh); \
+	  mkdir -p $(BIN_DIR)/react; \
+	  flags='$(LDFLAGS) -X github.com/avaargsh/compute-control-panel/internal/buildinfo.Date='"$$build_date"; \
+	  for binary in ccp-demo ccp-console; do \
+	    go build -mod=readonly -tags ccp_react -ldflags "$$flags" -o "$(BIN_DIR)/react/$$binary" "./cmd/$$binary"; \
+	  done

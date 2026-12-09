@@ -102,7 +102,8 @@ def collect_release(installed, revision, version, sums):
 
 
 def collect_tree(installed, revision, arch, sums, root, *,
-                 binary_names=licenses.BINARIES, source_archive=False, **binding):
+                 binary_names=licenses.BINARIES, source_archive=False,
+                 scope="linked Go binaries only", **binding):
     components, edges, linked = [], [], {}
     info = dict(line.split("=", 1) for line in (installed / "BUILD-INFO.txt").read_text().splitlines())
     if any(info.get(key) != value for key, value in {
@@ -149,7 +150,7 @@ def collect_tree(installed, revision, arch, sums, root, *,
     return {"bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
             "metadata": {"component": root,
                 "properties": properties(source_sha=revision,
-                    scope="linked Go binaries only", graph="flattened linked modules",
+                    scope=scope, graph="flattened linked modules",
                     production="false", **binding)},
             "components": components, "dependencies": edges,
             "compositions": [{"aggregate": "incomplete", "assemblies": [root_ref],

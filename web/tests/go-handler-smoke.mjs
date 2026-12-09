@@ -1,0 +1,132 @@
+// Actual built React assets served by Go, against its real read-only handlers.
+// Demo is synthetic; Live uses the actual session and inventory adapter with a
+// disposable Kubernetes HTTPS fixture, not a real cluster or physical GPU.
+import assert from "node:assert/strict";
+import { launchChromium, until } from "./chromium.mjs";
+
+const [chrome, mode, origin, pin, delivery] = process.argv.slice(2);
+assert.ok(delivery === undefined || delivery === "embedded");
+const embedded = delivery === "embedded";
+assert.ok(mode === "demo" || mode === "live");
+assert.match(origin, mode === "live" ? /^https:\/\/127\.0\.0\.1:\d+$/ : /^http:\/\/127\.0\.0\.1:\d+$/);
+assert.equal(Boolean(pin), mode === "live");
+
+const browser = await launchChromium(chrome, pin || undefined);
+const { send, evaluate, contains, absent, click, exceptions, fillLogin } = browser;
+const status = (path, options = {}) => evaluate(`fetch(${JSON.stringify(path)}, ${JSON.stringify(options)}).then(r => r.status)`);
+const rows = () => evaluate(`[...document.querySelectorAll("tbody tr")].map(row => [...row.cells].map(cell => cell.innerText))`);
+
+// Keep the actual read-only router aligned with the disabled Workloads page.
+// These are deliberate test-only reads, after checking no implicit UI request.
+async function assertUnmountedWorkloadReads(status) {
+  for (const path of ["/api/v1/workloads", "/api/v1/workloads/fixture-workload"]) {
+    assert.equal(await status(path), 404, "unmounted Workload read: " + path);
+  }
+}
+
+try {
+  await browser.navigate(origin + "/");
+  if (mode === "demo") {
+    await contains("Demo 数据已加载");
+    assert.equal(await evaluate("document.body.dataset.mode"), "demo");
+    await absent("管理员登录");
+    await click("Workloads");
+    await contains("DEMO_UNSUPPORTED");
+    assert.equal(await evaluate("[...document.querySelectorAll('.workload-actions button')].length === 2 && [...document.querySelectorAll('.workload-actions button')].every(b => b.disabled)"), true);
+    assert.equal(await evaluate("performance.getEntriesByType('resource').some(e => new URL(e.name).pathname.startsWith('/api/v1/workloads'))"), false);
+    await assertUnmountedWorkloadReads(status);
+    await click("Clusters");
+    await contains("demo-cpu-01");
+    assert.equal((await rows()).length, 3);
+    await click("GPUs");
+    await contains("huawei.com/Ascend910");
+    const reports = await rows();
+    assert.deepEqual(reports.map(row => [row[1], row[2], row[3]]).sort(), [
+      ["huawei.com/Ascend910", "8", "6"], ["nvidia.com/gpu", "4", "4"],
+    ]);
+    assert.ok(reports.every(row => row[5].includes("物理设备状态：未验证")));
+    assert.equal(await status("/api/v1/console/session"), 404);
+    assert.equal(await status("/live.html"), 404);
+    assert.equal(await status("/api/v1/observations?project_id=other"), 400);
+    console.log(embedded ? "react_embedded_demo=PASS source=synthetic physical_gpu=false" : "react_go_demo=PASS source=synthetic handler=actual physical_gpu=false");
+  } else {
+    await contains("管理员登录");
+    assert.equal(await evaluate("document.body.dataset.mode"), "live");
+    await absent("browser-react-node");
+    assert.equal(await status("/api/v1/observations"), 401);
+    assert.equal(await status("/index.html"), 404);
+    await fillLogin("admin", "incorrect-fixture-password");
+    await contains("登录失败");
+    await absent("browser-react-node");
+    await fillLogin("admin", "browser-fixture-password");
+    await contains("Live 会话与项目范围已验证");
+
+    // The actual Go session must be Secure, HttpOnly and SameSite=Strict.
+    const cookies = (await send("Network.getAllCookies")).cookies;
+    const session = cookies.find(cookie => cookie.name === "__Host-ccp_session");
+    assert.ok(session && session.httpOnly && session.secure && session.sameSite === "Strict");
+    assert.equal(await evaluate("document.cookie"), "");
+    assert.equal(await evaluate("localStorage.length + sessionStorage.length"), 0);
+    await click("Workloads");
+    await contains("API_UNAVAILABLE");
+    assert.equal(await evaluate("[...document.querySelectorAll('.workload-actions button')].length === 2 && [...document.querySelectorAll('.workload-actions button')].every(b => b.disabled)"), true);
+    assert.equal(await evaluate("performance.getEntriesByType('resource').some(e => new URL(e.name).pathname.startsWith('/api/v1/workloads'))"), false);
+    await assertUnmountedWorkloadReads(status);
+    await click("Clusters");
+    await contains("browser-react-node");
+    await contains("project-a");
+    await click("GPUs");
+    await contains("huawei.com/Ascend910");
+    const reports = await rows();
+    assert.deepEqual(reports.map(row => [row[1], row[2], row[3]]).sort(), [
+      ["huawei.com/Ascend910", "4", "3"], ["nvidia.com/gpu", "0", "0"],
+    ]);
+    assert.ok(reports.every(row => row[5].includes("物理设备状态：未验证")));
+    assert.equal(await status("/api/v1/console/logout", { method: "POST" }), 403);
+    assert.equal(await status("/api/v1/console/session"), 200);
+
+    // Upstream inventory denial is a 502 source failure, not an empty snapshot.
+    await click("刷新观察");
+    await contains("当前数据不可用");
+    await contains("诊断代码：HTTP_ERROR");
+    await absent("browser-react-node");
+    await absent("project-a");
+    await click("重新验证");
+    await contains("browser-react-node");
+    await click("退出登录");
+    await contains("管理员登录");
+    // The rendered login panel appears before revocation finishes: poll the
+    // actual server status instead of mistaking local withdrawal for logout.
+    await until(async () => (await status("/api/v1/console/session")) === 401, "server-side logout");
+    assert.equal(await status("/api/v1/observations"), 401);
+    await absent("project-a");
+    await absent("browser-react-node");
+
+    if (!embedded) {
+      await fillLogin("admin", "browser-fixture-password");
+      await contains("Live 会话与项目范围已验证");
+      await contains("browser-react-node");
+      // The upstream fixture advances the server clock during this read; a
+      // failed/stale inventory response must not leave the previous facts visible.
+      await click("刷新观察");
+      await contains("当前数据不可用");
+      await absent("browser-react-node");
+      await click("重新验证");
+      await contains("管理员登录");
+      assert.equal(await status("/api/v1/console/session"), 401);
+      await absent("project-a");
+      await absent("browser-react-node");
+      console.log("react_go_live=PASS handler=actual auth=actual inventory=https-fixture expiry=verified physical_gpu=false");
+    } else {
+      console.log("react_embedded_live=PASS auth=actual inventory=https-fixture logout=401 physical_gpu=false");
+    }
+  }
+  for (const width of [320, 390, 768, 1440]) {
+    await send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
+    await until(() => evaluate(`innerWidth === ${width}`), "viewport " + width);
+    assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth"), true, "layout " + width);
+  }
+  assert.deepEqual(exceptions, [], "uncaught browser exceptions");
+} finally {
+  await browser.close();
+}
