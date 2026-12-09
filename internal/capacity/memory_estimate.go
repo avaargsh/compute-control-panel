@@ -39,6 +39,11 @@ func EstimateMemoryV1(in MemoryEstimateInput) (MemoryEstimate, error) {
 		in.AttentionHeads%in.KVHeads != 0 || in.AttentionHeads%in.TP != 0 || in.ContextTokens == 0 || in.ConcurrentSequences == 0 || in.BlockTokens == 0 || (in.KVBits != 8 && in.KVBits != 16) || in.RuntimeOverheadBytes == 0 || in.MarginBPS == 0 || in.MarginBPS > 10000 {
 		return unknown()
 	}
+	// V1 has no expert-parallel or weight-offload layout. Without TP or PP,
+	// every model parameter must reside on the single rank, including all experts.
+	if in.TP == 1 && in.PP == 1 && in.ResidentParameters != in.TotalParameters {
+		return unknown()
+	}
 	var weightBits uint64
 	switch in.WeightFormat {
 	case "fp32":

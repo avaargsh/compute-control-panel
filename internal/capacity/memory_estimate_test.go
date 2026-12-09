@@ -42,3 +42,21 @@ func TestMemoryEstimateRejectsUnprovenLayout(t *testing.T) {
 		})
 	}
 }
+
+func TestMemoryEstimateSingleRankRequiresAllWeights(t *testing.T) {
+	for _, architecture := range []string{"dense", "moe"} {
+		t.Run(architecture, func(t *testing.T) {
+			in := memoryInput()
+			in.Architecture = architecture
+			in.TP, in.PP, in.LocalLayers = 1, 1, in.Layers
+			if got, err := EstimateMemoryV1(in); err == nil || got != (MemoryEstimate{}) {
+				t.Fatalf("accepted incomplete single-rank residency: %+v, %v", got, err)
+			}
+			in.ResidentParameters = in.TotalParameters
+			got, err := EstimateMemoryV1(in)
+			if err != nil || got.WeightBytes != 2000 || got.KVBytes != 2048 || got.RequiredBytes != 4563 {
+				t.Fatalf("complete single-rank estimate: %+v, %v", got, err)
+			}
+		})
+	}
+}
