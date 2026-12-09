@@ -1,0 +1,107 @@
+name: Bug report
+description: A problem running the synthetic Demo, the Docker Demo, the native Linux candidate bundle, or the migrate CLI.
+title: "Bug: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a problem with a user-runnable surface that exists on `main`.
+
+        The Demo is synthetic and localhost-only. `make demo`, `cmd/ccp-demo`, the Docker image from `Dockerfile`, and the Demo inside the native Linux candidate (`make package`) do not access a cluster, PostgreSQL, or devices. Nothing in this repository asserts physical GPU readiness.
+
+        Do not paste credentials, `DATABASE_URL` passwords, kubeconfigs, tokens, or private keys. A suspected vulnerability belongs in GitHub private vulnerability reporting (`SECURITY.md`), not in this issue.
+
+        Guides for the surfaces below:
+
+        - [`make demo` / `cmd/ccp-demo`](https://github.com/avaargsh/compute-control-panel/blob/main/docs/product/DEMO-CONSOLE-QUICKSTART.md) (`docs/product/DEMO-CONSOLE-QUICKSTART.md`)
+        - [Docker-only Demo](https://github.com/avaargsh/compute-control-panel/blob/main/docs/operations/docker-demo.md) (`docs/operations/docker-demo.md`, `Dockerfile`)
+        - [Native Linux candidate bundle](https://github.com/avaargsh/compute-control-panel/blob/main/docs/operations/CANDIDATE-BUNDLE.md) (`make package`, `docs/operations/CANDIDATE-BUNDLE.md`)
+        - migrate CLI (`cmd/migrate`, `migrations`, `Makefile`)
+
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Which surface
+      description: Select the surface that failed. The guides linked above are the procedures for those surfaces.
+      options:
+        - make demo / cmd/ccp-demo
+        - Docker-only Demo
+        - Native Linux candidate bundle
+        - migrate CLI
+    validations:
+      required: true
+
+  - type: input
+    id: revision
+    attributes:
+      label: Commit or bundle version
+      description: From a Git checkout, paste the full output of `git rev-parse HEAD`. From a Docker image, paste the `org.opencontainers.image.revision` label (or `unknown`). From an extracted candidate bundle, paste the source SHA in the archive name or the version line printed by the binary you ran.
+      placeholder: 40-character commit, image revision, or candidate version line
+    validations:
+      required: true
+
+  - type: textarea
+    id: toolchain
+    attributes:
+      label: Go and Docker versions
+      description: Paste `go version` for `make demo`, `cmd/ccp-demo`, or a from-source `cmd/migrate` (`go.mod` requires Go 1.27.0 or newer). Paste `docker version` for the Docker-only Demo. An extracted candidate bundle does not need Go to run; say so and paste the binary version line instead.
+      render: text
+    validations:
+      required: true
+
+  - type: input
+    id: os_arch
+    attributes:
+      label: OS and architecture
+      description: Paste `uname -srm`, or `go env GOOS` and `go env GOARCH`. For Docker, also say whether the daemon is rootful Linux Engine, rootless Linux Engine, or Docker Desktop.
+      placeholder: Linux 6.x x86_64, rootful Docker Engine
+    validations:
+      required: true
+
+  - type: textarea
+    id: command
+    attributes:
+      label: Exact command
+      description: Paste the complete command line and the working directory. Include arguments such as `-addr`. Omit secret environment values.
+      render: shell
+    validations:
+      required: true
+
+  - type: textarea
+    id: output
+    attributes:
+      label: Full output
+      description: Paste the complete stdout and stderr. If a Demo or Docker process started, include the relevant log lines. Redact secrets before pasting.
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What you expected the command, page, or migration run to do.
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: What happened instead, including the exit status when you have it.
+      render: text
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Before submitting
+      options:
+        - label: I removed credentials, DATABASE_URL passwords, kubeconfigs, tokens, and private keys from this report.
+          required: true
+        - label: I understand the Demo is synthetic and localhost-only, and that this report does not claim physical GPU readiness.
+          required: true

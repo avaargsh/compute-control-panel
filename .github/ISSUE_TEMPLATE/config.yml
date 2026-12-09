@@ -1,0 +1,14 @@
+# Structured bug reports use bug_report.yml. Blank issues stay available for
+# problems outside those four surfaces. The links below open the quickstart
+# documents rather than filing an issue.
+blank_issues_enabled: true
+contact_links:
+  - name: Demo Console quickstart
+    url: https://github.com/avaargsh/compute-control-panel/blob/main/docs/product/DEMO-CONSOLE-QUICKSTART.md
+    about: Synthetic localhost Demo via make demo and cmd/ccp-demo. This does not show physical GPU readiness.
+  - name: Docker-only Demo
+    url: https://github.com/avaargsh/compute-control-panel/blob/main/docs/operations/docker-demo.md
+    about: Same synthetic localhost Demo using Docker Engine on Linux, without a local Go toolchain.
+  - name: Native Linux candidate bundle
+    url: https://github.com/avaargsh/compute-control-panel/blob/main/docs/operations/CANDIDATE-BUNDLE.md
+    about: Unsigned non-production native Linux archive from make package, including the migrate CLI.
