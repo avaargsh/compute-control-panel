@@ -66,3 +66,19 @@ it("distinguishes truncated history from a missing referenced allocation", () =>
   expect(projectWorkloadDetail({ ...payload, allocations: [], history_truncated: true }, scope).latestAllocationEvidence).toBe("HISTORY_TRUNCATED");
   expect(projectWorkloadDetail({ ...payload, allocations: [] }, scope).latestAllocationEvidence).toBe("REFERENCE_UNVERIFIED");
 });
+
+it("rejects non-RFC3339 or impossible persisted timestamps", () => {
+  for (const created_at of ["2026", "2026-12-04", "2026-12-04T00:00:00", "2026-02-30T00:00:00Z", "2026-12-04T24:00:00Z"]) {
+    expect(() => projectWorkloadDetail({ ...payload, workload: { ...payload.workload, created_at } }, scope)).toThrow();
+  }
+});
+it("rejects a persisted update preceding creation even within a millisecond", () => {
+  const workload = { ...payload.workload, created_at: "2026-12-04T00:00:00.123456789Z", updated_at: "2026-12-04T00:00:00.123456788Z" };
+  expect(() => projectWorkloadDetail({ ...payload, workload }, scope)).toThrow();
+});
+it("preserves Go RFC3339Nano timestamps and equivalent offsets", () => {
+  const workload = { ...payload.workload, created_at: "2026-12-04T00:00:00.123456789Z", updated_at: "2026-12-04T08:00:00.123456789+08:00" };
+  const result = projectWorkloadDetail({ ...payload, workload }, scope);
+  expect(result.workload.created_at).toBe(workload.created_at);
+  expect(result.workload.updated_at).toBe(workload.updated_at);
+});
