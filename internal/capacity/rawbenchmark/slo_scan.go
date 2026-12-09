@@ -3,6 +3,13 @@ package rawbenchmark
 const maxScanPoints = 64
 const maxScanBytes = 64 << 20
 
+// Scan input limits are shared with file-based callers before allocating raw artifacts.
+const (
+	MaxScanPoints        = maxScanPoints
+	MaxScanBytes         = maxScanBytes
+	MaxScanArtifactBytes = maxArtifactBytes
+)
+
 const (
 	ScanPass                = "PASS"
 	ScanMiss                = "SLO_MISS"
