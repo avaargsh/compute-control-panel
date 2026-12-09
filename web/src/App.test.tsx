@@ -309,3 +309,14 @@ it("does not infer Workload permission from the verified Live observation sessio
   expect(screen.queryByText("API_UNAVAILABLE")).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "创建 Workload" })).not.toBeInTheDocument();
 });
+
+it.each([undefined, "", "preview", "LIVE"])("does not mount the console or read data for invalid entry mode %s", (mode) => {
+  if (mode === undefined) document.body.removeAttribute("data-mode");
+  else document.body.dataset.mode = mode;
+  const fetcher = vi.fn();
+  vi.stubGlobal("fetch", fetcher);
+  render(<App />);
+  expect(screen.getByRole("alert")).toHaveTextContent("CONSOLE_MODE_UNVERIFIED");
+  expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
+  expect(fetcher).not.toHaveBeenCalled();
+});
