@@ -53,6 +53,9 @@ func CollectNvidiaSMI(ctx context.Context, executable string) (Snapshot, error) 
 	var out boundedOutput
 	cmd.Stdout = &out
 	if err := cmd.Run(); err != nil {
+		if cause := ctx.Err(); cause != nil {
+			return Snapshot{}, cause
+		}
 		return Snapshot{}, fmt.Errorf("GPU query failed: %w", err)
 	}
 	finish := time.Now().UTC()
