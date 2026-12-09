@@ -402,3 +402,78 @@ same-name successor rejection and closed-connection failure. This reads the
 durable CREATE pin; it does NOT persist the capacity snapshot, establish
 current desired generation, or perform a ledger transaction/CAS. No schema,
 production grants, Allocation authority, release or quota writes are added.
+
+#### Transactional capacity evidence candidate (not a budget writer)
+
+The unnumbered `migrations/candidates/kueue_capacity_evidence.sql` is not
+installed by the migration runner and grants no runtime privileges.
+`RecordKueueCapacityEvidenceCandidate` is unmounted. The trusted caller
+must supply a transaction and an independently authenticated source, mapping
+and exact CREATE request. It locks current Workload, Allocation, successful
+CREATE and immutable CREATE pin before reading the candidate snapshot. Only
+the active generation with the exact acknowledged resource UID is accepted.
+An unconfirmed CREATE or superseded/DELETE generation is inconclusive, not
+zero capacity.
+
+The candidate intentionally supports one absolute logical byte snapshot per
+Allocation, not one additive row per read, mapping revision or Job name.
+Foreign keys bind the source lineage. A digest over the canonical typed
+snapshot protects reload consistency; the existing pinned projection
+revalidates the prior and proposed values. Identical replays cause no DML.
+A later conclusive read can only advance the sequence with the same charge,
+mapping and identities; a sequence/digest CAS and SQL guards block charge
+rewrites, nonmonotonic updates and deletion or truncation. The caller owns
+commit and must roll back on error. No result can authorize budget return,
+physical GPU readiness, or an Allocation state transition.
+
+The exact-source Go CI runs the candidate inside a disposable PostgreSQL
+transaction, checks first write, rollback and retry, replay, CAS, stale and
+inconclusive observations, generation drift, raw mutation denial, independent
+connection lock contention and schema rollback. This is not a production
+writer role, durable committed restart/recovery acceptance, aggregate quota
+enforcement, a physical capacity ledger or authority to release.
+
+#### Committed capacity evidence recovery rehearsal
+
+The exact-source CI additionally creates a fresh loopback-only PostgreSQL
+database named `ccp_kueue_capacity_ci`, applies the existing numbered
+migrations and commits the unnumbered candidate schema only there.
+`TestKueueCapacityEvidenceCommittedRecovery` requires distinct active
+backends and PostgreSQL-reported contention on the CREATE lineage. An
+uncommitted snapshot is invisible to another connection; competing exact
+writes commit one snapshot, with the second returning a no-op. The test
+terminates the backend holding an uncommitted newer snapshot and verifies
+the old committed evidence survives and the retry can advance it once.
+After successful commit the caller's result is deliberately discarded and
+a new connection pool replays without mutation. Stale/conflicting sequences
+and UNKNOWN cannot advance or return capacity. An existing restricted
+binding login must still be denied SELECT and UPDATE. CI drops the database
+on exit. This models restart and pre/post-commit failure boundaries, not a
+network-level lost ACK injection, database server crash or production
+writer/aggregate budget authorization.
+
+#### Scoped retained capacity evidence summary (not a quota or permit)
+
+`ReadKueueCapacityEvidenceSummaryCandidate` is a trusted, unmounted
+diagnostic read within a caller-owned transaction. A single SQL statement
+reads retained evidence and the current CCP lineage for exactly one tenant
+and Provider. Each row is digest-checked, compared with the immutable
+CREATE pin and structurally reprojected before aggregation. Subtotals
+separate the full byte mapping (cluster, revision, resource, flavor and
+unit) and ClusterQueue name/UID. No cross-scope global total is reported.
+The same cluster-scoped Job or Kueue Workload UID appearing twice is an
+ambiguous source and rejects the entire result, even across mapping
+revisions. Overflow, malformed evidence or more than 1024 rows also fails
+closed without a partial result.
+
+Evidence whose CCP lineage is no longer current is reported as an
+unconfirmed subset of the retained total; it is not subtracted.
+The read is not a fresh Kueue observation and does not cover workloads
+without retained evidence. Empty results mean no retained rows, not
+zero usage. No available-capacity value, allocation authority, budget
+permit, release or production reader grant is introduced.
+The rollback-only PostgreSQL test verifies tenant and Provider separation,
+cluster/mapping/queue isolation, idempotent replay, retained evidence
+after a superseding generation, whole-result rejection on corrupt digest,
+and schema rollback. Unit tests additionally cover ambiguous source
+UIDs, integer overflow and the read bound.
