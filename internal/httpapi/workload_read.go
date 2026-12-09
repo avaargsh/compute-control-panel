@@ -140,9 +140,10 @@ func (h *WorkloadReadHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Use the same not-found result for another Project in the same Tenant so
-	// callers cannot enumerate Workload IDs outside their granted Project set.
-	if !projectAllowed(principal, details.Workload.ProjectID) {
+	// The repository is tenant-scoped, but verify the returned identity before
+	// authorizing or projecting the snapshot. Hide out-of-scope Workloads.
+	if details.Workload.TenantID != principal.TenantID || details.Workload.WorkloadID != workloadID ||
+		!projectAllowed(principal, details.Workload.ProjectID) {
 		writeWorkloadAPIError(w, http.StatusNotFound, "WORKLOAD_NOT_FOUND", "The requested Workload was not found")
 		return
 	}
@@ -153,6 +154,10 @@ func (h *WorkloadReadHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 
 	allocations := make([]workloadReadAllocationResponse, 0, len(details.Allocations))
 	for _, allocation := range details.Allocations {
+		if allocation.TenantID != principal.TenantID || allocation.WorkloadID != workloadID {
+			writeWorkloadAPIError(w, http.StatusInternalServerError, "WORKLOAD_READ_FAILED", "The Workload state could not be read")
+			return
+		}
 		allocations = append(allocations, workloadReadAllocationResponse{
 			AllocationID:      allocation.AllocationID,
 			ProviderID:        allocation.ProviderID,
@@ -164,6 +169,10 @@ func (h *WorkloadReadHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 	}
 	operations := make([]workloadReadOperationResponse, 0, len(details.Operations))
 	for _, item := range details.Operations {
+		if item.TenantID != principal.TenantID || item.WorkloadID != workloadID {
+			writeWorkloadAPIError(w, http.StatusInternalServerError, "WORKLOAD_READ_FAILED", "The Workload state could not be read")
+			return
+		}
 		operations = append(operations, workloadReadOperationResponse{
 			OperationID:       item.ID,
 			AllocationID:      item.AllocationID,

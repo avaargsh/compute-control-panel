@@ -120,7 +120,7 @@ func TestWorkloadAPIHandlerComposesCreateReadAndDeleteRoutes(t *testing.T) {
 				UpdatedAt:          time.Date(2026, 11, 4, 8, 1, 0, 0, time.UTC),
 			},
 			Allocations: []postgres.Allocation{
-				{AllocationID: "allocation-stable", ProviderID: "provider-server-selected", PoolID: "pool-server-selected", DesiredGeneration: 1, Phase: "PENDING", Version: 1},
+				{AllocationID: "allocation-stable", TenantID: principal.TenantID, WorkloadID: "workload-stable", ProviderID: "provider-server-selected", PoolID: "pool-server-selected", DesiredGeneration: 1, Phase: "PENDING", Version: 1},
 			},
 		},
 	}
