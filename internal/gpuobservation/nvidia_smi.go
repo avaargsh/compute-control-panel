@@ -105,7 +105,8 @@ func parseNvidiaSMI(raw []byte) ([]DeviceObservation, error) {
 		uuid = "GPU-" + strings.ToLower(uuid[4:])
 		total, totalErr := strconv.ParseUint(strings.TrimSpace(fields[1]), 10, 64)
 		used, usedErr := strconv.ParseUint(strings.TrimSpace(fields[2]), 10, 64)
-		if seen[uuid] || totalErr != nil || usedErr != nil || total == 0 || used > total {
+		// Match the downstream byte representation; used <= total also bounds used.
+		if seen[uuid] || totalErr != nil || usedErr != nil || total == 0 || total > ^uint64(0)/(1<<20) || used > total {
 			return nil, errors.New("duplicate GPU UUID or invalid memory observation")
 		}
 		seen[uuid] = true
