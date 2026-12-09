@@ -160,6 +160,10 @@ try {
   assert.equal(await evaluate("document.cookie.includes('ccp_fixture') || localStorage.length || sessionStorage.length"), 0);
   await click("Clusters");
   await contains("fixture-worker");
+  await click("GPUs");
+  await evaluate("document.querySelector('tbody details summary').click()");
+  assert.equal(await evaluate("document.querySelector('tbody details').open"), true);
+  await contains("来源：kubernetes/core/v1/node.status");
   let release;
   hold = new Promise((resolve) => { release = resolve; });
   forbidden = true;
@@ -167,10 +171,12 @@ try {
   await contains("正在验证数据源与观察快照");
   await absent("fixture-worker");
   await absent("fixture-project");
+  assert.equal(await evaluate("document.querySelector('tbody details')"), null);
   release();
   hold = undefined;
   await contains("诊断代码：FORBIDDEN");
   await absent("fixture-project");
+  assert.equal(await evaluate("document.querySelector('tbody details')"), null);
   forbidden = false;
   duplicate = true;
   await click("重新验证");

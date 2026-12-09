@@ -12,6 +12,7 @@ import {
   deriveDisplayStatus,
   deriveFreshness,
   deriveGPUReportEvidence,
+  observationIdentity,
   type ObservationItem,
   type ObservationSnapshot,
   type ObservationStatus,
@@ -225,7 +226,7 @@ function Clusters({ items }: { items: ObservationItem[] }) {
           </thead>
           <tbody>
             {nodes.map((item) => (
-              <tr key={logicalKey(item)}>
+              <tr key={observationIdentity(item)}>
                 <td>
                   <strong>{item.resource.name}</strong>
                   <span className="cell-subtitle">{item.resource.cluster_id}</span>
@@ -281,7 +282,7 @@ function GPUs({ items }: { items: ObservationItem[] }) {
                 const { quantity, capacity, allocatable } = evidence;
                 const freshness = deriveFreshness(item, new Date());
                 return (
-                  <tr key={logicalKey(item)}>
+                  <tr key={observationIdentity(item)}>
                     <td><strong>{item.resource.name}</strong><span className="cell-subtitle">{item.resource.cluster_id}</span></td>
                     <td className="mono">{item.reported_quantity?.resource_name || "未上报"}</td>
                     <td className="numeric">{capacity}</td>
@@ -323,16 +324,6 @@ function GPUs({ items }: { items: ObservationItem[] }) {
       </section>
     </>
   );
-}
-
-function logicalKey(item: ObservationItem): string {
-  return [
-    item.project_id,
-    item.resource.cluster_id,
-    item.resource.namespace ?? "",
-    item.resource.kind,
-    item.resource.name,
-  ].join("/");
 }
 
 export function App() {

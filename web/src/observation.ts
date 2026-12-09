@@ -69,6 +69,17 @@ const statuses = new Set<ObservationStatus>([
   "STALE",
 ]);
 
+// Use one unambiguous tuple for both snapshot validation and React row keys.
+export function observationIdentity(item: ObservationItem): string {
+  return JSON.stringify([
+    item.project_id,
+    item.resource.cluster_id,
+    item.resource.namespace ?? "",
+    item.resource.kind,
+    item.resource.name,
+  ]);
+}
+
 // Validate the wire shape and reject duplicate logical resources. UID and
 // resourceVersion are evidence fields, not part of the logical identity.
 export function validateSnapshot(value: unknown): ObservationSnapshot {
@@ -103,13 +114,7 @@ export function validateSnapshot(value: unknown): ObservationSnapshot {
         typeof raw.expires_at !== "string") {
       throw new Error("invalid observation item");
     }
-    const identity = JSON.stringify([
-      raw.project_id,
-      resource.cluster_id,
-      resource.namespace ?? "",
-      resource.kind,
-      resource.name,
-    ]);
+    const identity = observationIdentity(raw as unknown as ObservationItem);
     if (seen.has(identity)) throw new ObservationConflictError();
     seen.add(identity);
   }
