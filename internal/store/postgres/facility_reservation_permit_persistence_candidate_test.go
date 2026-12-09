@@ -174,13 +174,19 @@ func checkFacilityPermitPersistenceCandidate(t *testing.T, ctx context.Context, 
 	assertDurable()
 	if earlyExpiryControl {
 		checkFacilityPermitEarlyExpiryNegativeControl(t, ctx, admin, verifier, consumer, r,
-			requests[winner], requests[loser], issued[loser])
+			requests[winner], requests[loser], issued[loser], verified[loser], mapping)
 		return
 	}
 
 	// Force a new connection for historical replay; the prior transaction and
 	// its session-local locks are gone. Another issued ID is not an exact retry.
 	consumer.SetMaxIdleConns(0)
+	// Reconstruct the repository rather than relying on its original instance.
+	// This exercises a fresh repository/connection, not a process restart.
+	r, err = NewRepository(consumer)
+	if err != nil {
+		t.Fatal(err)
+	}
 	winningID := issued[winner][0].(string)
 	checkCurrent := func(id string, want bool, code, message string) {
 		t.Helper()
@@ -378,7 +384,7 @@ func checkFacilityPermitDurableObservation(t *testing.T, ctx context.Context, ad
 // Deliberately reproduce the time-of-check/time-of-commit gap under the real
 // restricted SQL identity. The caller is a separately opted-in test in a
 // dedicated database; no other acceptance case reuses this late hold.
-func checkFacilityPermitEarlyExpiryNegativeControl(t *testing.T, ctx context.Context, admin, verifier, consumer *sql.DB, r *Repository, winner, loser facilityReserveRequest, issued []any) {
+func checkFacilityPermitEarlyExpiryNegativeControl(t *testing.T, ctx context.Context, admin, verifier, consumer *sql.DB, r *Repository, winner, loser facilityReserveRequest, issued []any, verified observation.VerifiedFacilityAssessment, mapping *facility.CanonicalMapping) {
 	t.Helper()
 	demands, err := canonicalFacilityDemands(loser)
 	if err != nil {
@@ -500,6 +506,21 @@ func checkFacilityPermitEarlyExpiryNegativeControl(t *testing.T, ctx context.Con
 	if changed, err := r.commitFacilityCandidate(ctx, loser); changed || !errors.Is(err, ErrIdempotencyConflict) {
 		t.Fatalf("late hold legacy promotion: changed=%v err=%v", changed, err)
 	}
+	// Reconstruct the repository and confirm the existing historical hold
+	// without restoring current authority or creating another reservation.
+	consumer.SetMaxIdleConns(0)
+	recoveredRepo, err := NewRepository(consumer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err := recoveredRepo.recoverSignedFacilityReservationPermitCandidate(ctx, loser, verified, mapping, short[0].(string))
+	if err != nil || !found {
+		t.Fatalf("retained historical recovery found=%v err=%v", found, err)
+	}
+	current, err = recoveredRepo.checkCommittedSignedFacilityReservationPermitCandidate(ctx, loser, verified, mapping, short[0].(string))
+	if current || err == nil || !strings.Contains(err.Error(), "expired at commit fence") {
+		t.Fatalf("historical recovery restored authority: current=%v err=%v", current, err)
+	}
 	// Re-read the accounting projection after the rejected promotion and
 	// historical replay. A retained hold must still consume its full share
 	// of every shared and private domain; existence of rows alone is not enough.
@@ -546,6 +567,7 @@ func checkFacilityPermitEarlyExpiryNegativeControl(t *testing.T, ctx context.Con
 	if err := audit.Rollback(); err != nil {
 		t.Fatal(err)
 	}
+	t.Log("facility_retained_hold_recovery=PASS postgres=real repository=reconstructed historical=found current=denied dispatch=false production=false")
 	t.Log("facility_retained_hold_accounting=PASS postgres=real shared_held=16000 shared_available=4000 production=false")
 	t.Log("facility_reservation_permit_early_expiry_negative_control=REPRODUCED postgres=real login=restricted early_constraints=accepted commit_after_expiry=accepted hold_retained=true legacy_promotion=denied safe=false production=false")
 }
