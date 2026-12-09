@@ -106,6 +106,17 @@ func runMemory(args []string, out, diagnostic io.Writer) error {
 	if flags.NArg() != 0 || config == "" || request == "" {
 		return errors.New("-config and -request are required")
 	}
+	// An explicitly requested verification must never silently fall back to
+	// an unverified or header-only report when a caller supplies an empty pin.
+	var emptyWeightFlag string
+	flags.Visit(func(f *flag.Flag) {
+		if (f.Name == "weights" || strings.HasPrefix(f.Name, "weights-")) && f.Value.String() == "" && emptyWeightFlag == "" {
+			emptyWeightFlag = f.Name
+		}
+	})
+	if emptyWeightFlag != "" {
+		return fmt.Errorf("-%s must not be empty when supplied", emptyWeightFlag)
+	}
 	if (weights == "") != (weightsDigest == "") {
 		return errors.New("-weights and -weights-header-sha256 must be supplied together")
 	}
