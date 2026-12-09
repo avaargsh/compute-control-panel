@@ -89,8 +89,8 @@ func TestWorkloadDeleteRestrictedPostgres(t *testing.T) {
 		v.User = url.UserPassword(role, "provider-http-ci-only")
 		return open(v.String(), role), role
 	}
-	directory, _ := login("delete_dir_", "GRANT SELECT ON public.compute_service_identities,public.compute_service_project_grants")
-	workloads, _ := login("delete_work_", "GRANT SELECT ON public.compute_providers", "GRANT UPDATE(provider_id) ON public.compute_providers",
+	directory, directoryRole := login("delete_dir_", "GRANT SELECT ON public.compute_service_identities,public.compute_service_project_grants")
+	workloads, workloadRole := login("delete_work_", "GRANT SELECT ON public.compute_providers", "GRANT UPDATE(provider_id) ON public.compute_providers",
 		"GRANT SELECT,INSERT ON public.compute_workloads,public.compute_allocations,public.compute_operations,public.compute_outbox_events",
 		"GRANT UPDATE(latest_allocation_id,desired_generation,desired_state,observed_phase,version,updated_at) ON public.compute_workloads",
 		"GRANT UPDATE(phase,version,updated_at) ON public.compute_allocations",
@@ -131,44 +131,81 @@ func TestWorkloadDeleteRestrictedPostgres(t *testing.T) {
 		}
 	}
 	grantProject()
-	adminRepo, appRepo := repo(admin), repo(workloads)
+	adminRepo := repo(admin)
 	if _, _, err := adminRepo.RegisterProvider(ctx, postgres.ProviderRegistration{
 		ProviderID: providerID, ClusterScope: "fixture-cluster", AdapterSource: "kubernetes",
 		AdapterVersion: "v1", CapabilityDigest: "sha256:" + strings.Repeat("a", 64),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	policy := &deleteFixturePolicy{}
-	policy.allow.Store(true)
-	ready := &atomic.Bool{}
 	ca := p03NewTestCA(t, "workload PostgreSQL fixture CA")
 	roots := x509.NewCertPool()
 	roots.AddCert(ca.cert)
 	cert, key, _ := ca.leaf(t, "", true)
-	server, err := NewWorkloadMTLSServer(ready, WorkloadMTLSDependencies{
-		IdentityResolver: repo(directory),
-		Create: WorkloadCreateDependencies{Authorizer: &testWorkloadAuthorizer{},
-			ProviderSelector: &testProviderSelector{selection: WorkloadProviderSelection{ProviderID: providerID, PoolID: "fixture-pool"}}, Repository: appRepo},
-		Read:   WorkloadReadDependencies{Authorizer: &testWorkloadReadAuthorizer{}, Repository: appRepo},
-		Delete: WorkloadDeleteDependencies{Authorizer: policy, Repository: appRepo},
-	}, WorkloadMTLSOptions{CertificatePEM: cert, PrivateKeyPEM: key, ClientRoots: roots, TrustDomain: "fixture"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() { done <- server.ServeTLS(listener, "", "") }()
-	t.Cleanup(func() {
-		ready.Store(false)
-		_ = server.Close()
-		if err := <-done; !errors.Is(err, http.ErrServerClosed) {
-			t.Errorf("workload TLS server: %v", err)
+	var policy *deleteFixturePolicy
+	var ready *atomic.Bool
+	var serverURL string
+	var stopService func()
+	var selector *testProviderSelector
+	startService := func() {
+		t.Helper()
+		ready = &atomic.Bool{}
+		policy = &deleteFixturePolicy{}
+		policy.allow.Store(true)
+		selector = &testProviderSelector{selection: WorkloadProviderSelection{ProviderID: providerID, PoolID: "fixture-pool"}}
+		appRepo := repo(workloads)
+		deps := WorkloadMTLSDependencies{
+			IdentityResolver: repo(directory),
+			Create: WorkloadCreateDependencies{Authorizer: &testWorkloadAuthorizer{},
+				ProviderSelector: selector, Repository: appRepo},
+			Read:   WorkloadReadDependencies{Authorizer: &testWorkloadReadAuthorizer{}, Repository: appRepo},
+			Delete: WorkloadDeleteDependencies{Authorizer: policy, Repository: appRepo},
 		}
-	})
-	serverURL := "https://" + listener.Addr().String()
+		opts := WorkloadMTLSOptions{CertificatePEM: cert, PrivateKeyPEM: key, ClientRoots: roots, TrustDomain: "fixture"}
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		serviceCtx, stop := context.WithCancel(ctx)
+		done := make(chan error, 1)
+		serviceReady := ready
+		go func() { done <- ServeWorkloadMTLS(serviceCtx, listener, serviceReady, deps, opts) }()
+		stopped := false
+		stopService = func() {
+			t.Helper()
+			if stopped {
+				return
+			}
+			stopped = true
+			stop()
+			select {
+			case err := <-done:
+				if err != nil || serviceReady.Load() {
+					t.Errorf("workload service shutdown: %v ready=%v", err, serviceReady.Load())
+				}
+			case <-time.After(16 * time.Second):
+				t.Error("workload service did not stop")
+			}
+		}
+		t.Cleanup(stopService)
+		serverURL = "https://" + listener.Addr().String()
+	}
+	reconnect := func(role string) *sql.DB {
+		t.Helper()
+		v := *u
+		v.User = url.UserPassword(role, "provider-http-ci-only")
+		return open(v.String(), role)
+	}
+	restartService := func() {
+		t.Helper()
+		stopService()
+		if err := errors.Join(directory.Close(), workloads.Close()); err != nil {
+			t.Fatal(err)
+		}
+		directory, workloads = reconnect(directoryRole), reconnect(workloadRole)
+		startService()
+	}
+	startService()
 	clientFor := func(subject string) *http.Client {
 		t.Helper()
 		_, _, leaf := ca.leaf(t, subject, false)
@@ -215,7 +252,15 @@ func TestWorkloadDeleteRestrictedPostgres(t *testing.T) {
 	ready.Store(true)
 	want(call(serverURL, unknownClient, http.MethodPost, "/api/v1/workloads", validCreateBody(), "first"), 401)
 	first := want(call(serverURL, client, http.MethodPost, "/api/v1/workloads", validCreateBody(), "first"), 202)
+	// Recreate the listener, server, resolver, repository and independent DB
+	// sessions. Replays must not consult a new Provider selection.
+	restartService()
+	want(call(serverURL, client, http.MethodPost, "/api/v1/workloads", validCreateBody(), "first"), 503)
+	ready.Store(true)
 	createdAgain := want(call(serverURL, client, http.MethodPost, "/api/v1/workloads", validCreateBody(), "first"), 202)
+	if selector.calls != 0 {
+		t.Fatal("CREATE replay consulted Provider selection after service restart")
+	}
 	if string(createdAgain) != string(first) {
 		t.Fatal("CREATE replay changed receipt")
 	}
@@ -246,6 +291,15 @@ func TestWorkloadDeleteRestrictedPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	restartService()
+	ready.Store(true)
+	state := want(call(serverURL, client, http.MethodGet, path, "", ""), 200)
+	var pending workloadReadResponse
+	if err := json.Unmarshal(state, &pending); err != nil || len(pending.Operations) != 1 ||
+		pending.Operations[0].OperationID != unknown.ID || pending.Operations[0].Status != operation.Unknown {
+		t.Fatalf("UNKNOWN not retained across service restart: %s", state)
+	}
+	want(call(serverURL, client, http.MethodDelete, path, body, "delete"), 409)
 	reconciling, err := adminRepo.BeginOperationReconciliation(ctx, tenant, o.ID, unknown.Version, "", 0, "fixture-reconciler", time.Minute)
 	if err != nil {
 		t.Fatal(err)
@@ -278,6 +332,9 @@ func TestWorkloadDeleteRestrictedPostgres(t *testing.T) {
 	if err := json.Unmarshal(deleted, &receipt); err != nil || receipt.DesiredGeneration != 2 || receipt.DesiredState != "DELETE_REQUESTED" || receipt.WorkloadID != accepted.WorkloadID || receipt.StatusURL != path || receipt.ComputeOperationID == "" {
 		t.Fatalf("bad DELETE receipt: %s", deleted)
 	}
+	restartService()
+	want(call(serverURL, client, http.MethodDelete, path, body, "delete"), 503)
+	ready.Store(true)
 	policy.allow.Store(false)
 	want(call(serverURL, client, http.MethodDelete, path, body, "delete"), 403)
 	policy.allow.Store(true)
@@ -302,6 +359,13 @@ func TestWorkloadDeleteRestrictedPostgres(t *testing.T) {
 		remove.ProviderID != providerID || remove.AllocationID != "" || remove.TargetResourceID != resourceID || remove.TargetResourceUID != resourceUID {
 		t.Fatalf("incorrect durable DELETE target: %v", err)
 	}
+	var creates, workloadCount, allocationCount int
+	if err := admin.QueryRowContext(ctx, `SELECT
+		(SELECT count(*) FROM public.compute_operations WHERE tenant_id=$1 AND operation_kind='CREATE'),
+		(SELECT count(*) FROM public.compute_workloads WHERE tenant_id=$1),
+		(SELECT count(*) FROM public.compute_allocations WHERE tenant_id=$1)`, tenant).Scan(&creates, &workloadCount, &allocationCount); err != nil || creates != 1 || workloadCount != 1 || allocationCount != 1 {
+		t.Fatalf("duplicate durable acceptance: %d/%d/%d err=%v", creates, workloadCount, allocationCount, err)
+	}
 	var deletes, events, leaked int
 	if err := admin.QueryRowContext(ctx, `SELECT
 		(SELECT count(*) FROM public.compute_operations WHERE tenant_id=$1 AND operation_kind='DELETE'),
@@ -310,5 +374,5 @@ func TestWorkloadDeleteRestrictedPostgres(t *testing.T) {
 		tenant, remove.ID).Scan(&deletes, &events, &leaked); err != nil || deletes != 1 || events != 2 || leaked != 0 {
 		t.Fatalf("unexpected writes or proof leakage: %d/%d/%d err=%v", deletes, events, leaked, err)
 	}
-	t.Log("workload_delete_http=PASS mtls=1.3 postgres=real logins=separate unresolved=409 foreign=404 policy=403 revoked=404 replay=stable writes=1/2 allocation=RELEASING guard=fixture provider=fixture physical_gpu=false entry=explicit-ServeTLS create_replay=stable readiness=503 unknown=401")
+	t.Log("workload_delete_http=PASS mtls=1.3 postgres=real logins=separate unresolved=409 foreign=404 policy=403 revoked=404 replay=stable writes=1/2 allocation=RELEASING guard=fixture provider=fixture physical_gpu=false entry=explicit-ServeTLS create_replay=stable readiness=503 unknown=401 service_restarts=3 fresh_db_logins=true unknown_persisted=true create_rows=1/1/1")
 }

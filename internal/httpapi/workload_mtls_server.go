@@ -1,9 +1,11 @@
 package httpapi
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"net"
 	"net/http"
 	"sync/atomic"
 	"time"
@@ -29,7 +31,7 @@ type WorkloadMTLSDependencies struct {
 }
 
 // NewWorkloadMTLSServer prepares an explicitly configured HTTPS server, not
-// a default listener. The composition owner must call ServeTLS, supervise the
+// a default listener. The composition owner may use ServeWorkloadMTLS, supervise the
 // durable dependencies and worker lifecycle, set ready only when usable, and
 // clear it before draining. A valid TLS certificate alone is not permission
 // to create/read/delete a Workload; the existing authorizers remain required.
@@ -85,4 +87,51 @@ func NewWorkloadMTLSServer(ready *atomic.Bool, deps WorkloadMTLSDependencies, op
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    1 << 16,
 	}, nil
+}
+
+// ServeWorkloadMTLS owns the supplied listener until return and supervises the
+// existing HTTPS server. The caller controls readiness based on durable
+// dependency and worker health; this function never grants readiness itself.
+// On shutdown or startup failure it clears readiness and closes the listener.
+func ServeWorkloadMTLS(ctx context.Context, listener net.Listener, ready *atomic.Bool, deps WorkloadMTLSDependencies, opts WorkloadMTLSOptions) error {
+	if ready != nil {
+		defer ready.Store(false)
+	}
+	if listener == nil {
+		return errors.New("workload HTTPS requires a listener")
+	}
+	defer listener.Close()
+	if ctx == nil {
+		return errors.New("workload HTTPS requires a lifecycle context")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	server, err := NewWorkloadMTLSServer(ready, deps, opts)
+	if err != nil {
+		return err
+	}
+	stopped := make(chan error, 1)
+	go func() { stopped <- server.ServeTLS(listener, "", "") }()
+	var serveErr error
+	serving := true
+	select {
+	case serveErr = <-stopped:
+		serving = false
+	case <-ctx.Done():
+	}
+	ready.Store(false)
+	drain, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	shutdownErr := server.Shutdown(drain)
+	if shutdownErr != nil {
+		_ = server.Close()
+	}
+	if serving {
+		serveErr = <-stopped
+	}
+	if errors.Is(serveErr, http.ErrServerClosed) {
+		serveErr = nil
+	}
+	return errors.Join(serveErr, shutdownErr)
 }
