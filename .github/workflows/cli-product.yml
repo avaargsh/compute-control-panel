@@ -294,6 +294,37 @@ jobs:
           fi
           test ! -s "$work/out"
           git diff --exit-code -- go.mod go.sum
+          python3 - "$binary" "$work" <<'PY'
+          import hashlib
+          import json
+          import pathlib
+          import subprocess
+          import sys
+
+          binary = pathlib.Path(sys.argv[1]).resolve(strict=True)
+          work = pathlib.Path(sys.argv[2]).resolve(strict=True)
+          # Synthetic fixture from cmd/ccp-benchmark/main_test.go; no hardware claim.
+          raw = b'{"run_id":"r","request_id":"a","scenario":"s","model_revision":"m","success":true,"input_tokens":100,"output_tokens":3,"start_ms":0,"end_ms":1000,"first_content_token_ms":200}'
+          path = work / "benchmark-raw.jsonl"
+          path.write_bytes(raw)
+          digest = hashlib.sha256(raw).hexdigest()
+          args = [str(binary), "-raw", str(path), "-sha256", digest,
+                  "-run", "r", "-scenario", "s", "-model-revision", "m"]
+          result = subprocess.run(args, cwd=work, capture_output=True, timeout=15, check=True)
+          report = json.loads(result.stdout)
+          if (result.stderr or report["version"] != "ccp/benchmark-report/v1"
+                  or report["evidence_status"] != "UNATTESTED"
+                  or report["expectation"] != {"SHA256": digest, "RunID": "r", "Scenario": "s", "ModelRevision": "m"}
+                  or report["report"]["P95E2Ems"] != 1000
+                  or report["report"]["SuccessRate"] != 1
+                  or report["report"]["ITLAvailable"] is not False):
+              raise SystemExit("unexpected benchmark report or evidence status")
+          args[4] = "0" * 64
+          rejected = subprocess.run(args, cwd=work, capture_output=True, timeout=15)
+          if rejected.returncode == 0 or rejected.stdout or path.read_bytes() != raw:
+              raise SystemExit("benchmark digest rejection or source preservation failed")
+          print("benchmark_raw_process=PASS fixture=synthetic evidence=UNATTESTED digest_rejection=verified input=preserved production=false")
+          PY
           printf 'benchmark_source_build=PASS source_sha=%s version=verified modes=report,memory,scan,calibrate packaged=false production=false\n' "$EXPECTED_SOURCE_SHA"
       - name: Rehearse real Go release packaging in isolated local Git fixture (not for distribution)
         shell: bash
