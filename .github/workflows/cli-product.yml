@@ -17,6 +17,7 @@ on:
       - 'scripts/cli-product-smoke.sh'
       - 'scripts/installed-console-smoke.py'
       - 'scripts/installed-node-nvidia-smoke.py'
+      - 'scripts/installed-metax-smoke.py'
       - 'scripts/package-candidate.sh'
       - 'scripts/check-release-identity.sh'
       - 'scripts/test-release-identity.sh'
@@ -56,6 +57,7 @@ on:
       - 'scripts/cli-product-smoke.sh'
       - 'scripts/installed-console-smoke.py'
       - 'scripts/installed-node-nvidia-smoke.py'
+      - 'scripts/installed-metax-smoke.py'
       - 'scripts/package-candidate.sh'
       - 'scripts/check-release-identity.sh'
       - 'scripts/test-release-identity.sh'
@@ -254,6 +256,78 @@ jobs:
           python3 scripts/test-release-bundle.py
           python3 scripts/test-collect-candidate-sbom.py
           printf 'release_contract_tests=PASS source_sha=%s\n' "$EXPECTED_SOURCE_SHA"
+      - name: Verify opt-in Benchmark source build (not a release artifact)
+        shell: bash
+        env:
+          EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          GOTOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_SHA"
+          test "$(go env GOVERSION)" = go1.27.4
+          test ! -L bin
+          binary=bin/ccp-benchmark
+          test ! -e "$binary" && test ! -L "$binary"
+          work="$(mktemp -d)"
+          trap 'rm -f -- "$binary"; rm -rf -- "$work"' EXIT
+          export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
+          version="benchmark-preview-$EXPECTED_SOURCE_SHA"
+          build_date="$(sh scripts/build-date.sh)"
+          make build-benchmark VERSION="$version"
+          expected="ccp-benchmark $version (commit $EXPECTED_SOURCE_SHA, built $build_date)"
+          test "$("$binary" -version)" = "$expected"
+          test "$("$binary" --version)" = "$expected"
+          go version -m "$binary" > "$work/buildinfo"
+          grep -F "vcs.revision=$EXPECTED_SOURCE_SHA" "$work/buildinfo"
+          grep -F 'vcs.modified=false' "$work/buildinfo"
+          grep -F 'CGO_ENABLED=0' "$work/buildinfo"
+          "$binary" -help > "$work/out" 2> "$work/err"
+          test ! -s "$work/out"
+          for mode in memory scan calibrate; do
+            "$binary" "$mode" -help > "$work/out" 2> "$work/err"
+            test ! -s "$work/out"
+            if "$binary" "$mode" > "$work/out" 2> "$work/err"; then
+              echo "unexpected acceptance of missing $mode inputs" >&2; exit 1
+            fi
+            test ! -s "$work/out"
+          done
+          if "$binary" --version extra > "$work/out" 2> "$work/err"; then
+            echo 'unexpected acceptance of mixed version arguments' >&2; exit 1
+          fi
+          test ! -s "$work/out"
+          git diff --exit-code -- go.mod go.sum
+          python3 - "$binary" "$work" <<'PY'
+          import hashlib
+          import json
+          import pathlib
+          import subprocess
+          import sys
+
+          binary = pathlib.Path(sys.argv[1]).resolve(strict=True)
+          work = pathlib.Path(sys.argv[2]).resolve(strict=True)
+          # Synthetic fixture from cmd/ccp-benchmark/main_test.go; no hardware claim.
+          raw = b'{"run_id":"r","request_id":"a","scenario":"s","model_revision":"m","success":true,"input_tokens":100,"output_tokens":3,"start_ms":0,"end_ms":1000,"first_content_token_ms":200}'
+          path = work / "benchmark-raw.jsonl"
+          path.write_bytes(raw)
+          digest = hashlib.sha256(raw).hexdigest()
+          args = [str(binary), "-raw", str(path), "-sha256", digest,
+                  "-run", "r", "-scenario", "s", "-model-revision", "m"]
+          result = subprocess.run(args, cwd=work, capture_output=True, timeout=15, check=True)
+          report = json.loads(result.stdout)
+          if (result.stderr or report["version"] != "ccp/benchmark-report/v1"
+                  or report["evidence_status"] != "UNATTESTED"
+                  or report["expectation"] != {"SHA256": digest, "RunID": "r", "Scenario": "s", "ModelRevision": "m"}
+                  or report["report"]["P95E2Ems"] != 1000
+                  or report["report"]["SuccessRate"] != 1
+                  or report["report"]["ITLAvailable"] is not False):
+              raise SystemExit("unexpected benchmark report or evidence status")
+          args[4] = "0" * 64
+          rejected = subprocess.run(args, cwd=work, capture_output=True, timeout=15)
+          if rejected.returncode == 0 or rejected.stdout or path.read_bytes() != raw:
+              raise SystemExit("benchmark digest rejection or source preservation failed")
+          print("benchmark_raw_process=PASS fixture=synthetic evidence=UNATTESTED digest_rejection=verified input=preserved production=false")
+          PY
+          printf 'benchmark_source_build=PASS source_sha=%s version=verified modes=report,memory,scan,calibrate packaged=false production=false\n' "$EXPECTED_SOURCE_SHA"
       - name: Rehearse real Go release packaging in isolated local Git fixture (not for distribution)
         shell: bash
         env:
