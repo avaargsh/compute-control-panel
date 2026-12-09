@@ -45,6 +45,9 @@ func runNodeMetaXReport(ctx context.Context, out io.Writer, build, raw string, i
 		if includeStatus && (status.StartedAt.Before(c.FinishedAt) || status.FinishedAt.Before(status.StartedAt) || confirmation.StartedAt.Before(status.FinishedAt) || confirmation.FinishedAt.Before(confirmation.StartedAt) || confirmation.FinishedAt.After(observation.FinishedAt) || confirmation.ExpiresAt.Before(observation.ExpiresAt) || status.SourceVersion != c.SourceVersion || confirmation.SourceVersion != c.SourceVersion) {
 			return gpuobservation.MarkFailure(gpuobservation.FailureConflict, errors.New("inconsistent MetaX status bracket"))
 		}
+		if !gpuobservation.MatchNodeMetaXCapabilityDevices(observation, expected) {
+			return gpuobservation.MarkFailure(gpuobservation.FailureConflict, errors.New("inconsistent MetaX capability device set"))
+		}
 		return nil
 	}
 	if err := check(); err != nil {
