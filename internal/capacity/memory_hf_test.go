@@ -177,7 +177,8 @@ func TestHFMemoryReplicatedKVRankFloor(t *testing.T) {
 		r.Ranks = append(r.Ranks, HFMemoryRank{TPRank: i, LocalLayers: 48, ResidentParameters: 1_000_000_000, RuntimeOverheadBytes: 100})
 	}
 	r.Ranks[0].ResidentParameters = rankFloor
-	r.Ranks[1].ResidentParameters = 2_000_000_000 - rankFloor
+	// Account for four extra K/V projection heads across all 48 layers.
+	r.Ranks[1].ResidentParameters = 2_000_000_000 - rankFloor + 100_663_296
 	if _, err := EstimateHFMemoryV1([]byte(hfMoE), r); err != nil {
 		t.Fatalf("replicated KV boundary: %v", err)
 	}
