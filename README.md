@@ -98,6 +98,16 @@ migrate candidate-<full SHA> (commit <full SHA>, built <UTC timestamp>)
 
 The timestamp is the source commit time in UTC. `ccp-demo`, `ccp-console`, `compute-control-panel`, and `kueue-observe` print the same `candidate-<full SHA>` form. `sha256sum -c` prints `<archive>: OK`.
 
+For a downloaded CI candidate, obtain its source SHA and inner archive SHA-256 independently from the trusted installation-validation record (not the archive's adjacent checksum file). Verify the exact bytes and their manifest with the trusted checkout's verifier before running any binary:
+
+```bash
+python3 scripts/verify-candidate.py "dist/$archive" \
+  --expect-source "$trusted_source_sha" \
+  --expect-archive-sha256 "$trusted_archive_sha256"
+```
+
+Both variables must be the independently recorded values for the downloaded candidate. A mismatched digest fails before extraction. The candidate verifier does not establish a production release or a verified release signature; candidate bundles remain non-production.
+
 ### Apply the database migrations
 
 The installed `migrate` binary requires **PostgreSQL 16 or newer** and rejects older servers before applying any migration. It does not include the SQL files. Use the `migrations/` directory from the **same checkout** used to build the binary. `make package` above leaves that binary at `bin/migrate`. This section installs the numbered schema on a disposable database. It is not the race and SIGKILL reproduction in [Local PostgreSQL validation](docs/operations/LOCAL-POSTGRES-VALIDATION.md).

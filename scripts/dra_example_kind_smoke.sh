@@ -5,15 +5,29 @@
 set -Eeuo pipefail
 
 [[ "${CCP_DISPOSABLE_KIND_SMOKE:-}" == "1" ]] || { echo "disposable opt-in required" >&2; exit 2; }
-[[ "$(kubectl config current-context)" == "kind-ccp-kueue-smoke" ]] || {
+for tool in kubectl jq; do command -v "$tool" >/dev/null || exit 2; done
+mode="${1:-standalone}"
+case "$mode" in
+  standalone)
+    [[ $# -le 1 ]] || exit 2
+    context=kind-ccp-kueue-smoke
+    ns=ccp-dra-smoke ;;
+  setup-kueue)
+    [[ $# == 1 ]] || exit 2
+    context=kind-ccp-kueue-smoke
+    ns=ccp-kueue-smoke ;;
+  setup-kueue-v21)
+    # Called only from the v0.21 smoke with its private kubeconfig and
+    # freshly created random Kind cluster. Never accept an arbitrary context.
+    [[ $# == 3 && "$2" =~ ^ccp-kueue-v21-[0-9]+-[0-9]+$ &&
+       "${KUBECONFIG:-}" == "$3/kubeconfig" && -f "$KUBECONFIG" ]] || exit 2
+    context="kind-$2"
+    ns=ccp-kueue-v21-dra ;;
+  *) echo "unknown DRA smoke mode" >&2; exit 2 ;;
+esac
+[[ "$(kubectl config current-context)" == "$context" ]] || {
   echo "refusing to use a non-disposable Kubernetes context" >&2; exit 2
 }
-for tool in kubectl jq; do command -v "$tool" >/dev/null || exit 2; done
-
-mode="${1:-standalone}"
-[[ "$mode" == standalone || "$mode" == setup-kueue ]] || { echo "unknown DRA smoke mode" >&2; exit 2; }
-ns="ccp-dra-smoke"
-[[ "$mode" != setup-kueue ]] || ns="ccp-kueue-smoke"
 claim="ccp-example-gpu"
 pod="ccp-dra-consumer"
 # v0.2.0 resolved by real kind/Kubelet imageID at PR head 67ee16dc.
@@ -157,7 +171,7 @@ echo "simulated_dra_resource_slice=$(printf '%s\n' "$slice_json" | jq -c '{uid:.
 # Kueue v0.19 accepts DRA claims from ResourceClaimTemplates. Pre-created
 # ResourceClaims make the Workload inadmissible, even if the scheduler could
 # allocate such a Claim for a standalone Pod.
-if [[ "$mode" == setup-kueue ]]; then
+if [[ "$mode" == setup-kueue || "$mode" == setup-kueue-v21 ]]; then
   kubectl apply --server-side -f - <<YAML
 apiVersion: resource.k8s.io/v1
 kind: ResourceClaimTemplate
