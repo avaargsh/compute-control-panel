@@ -10,7 +10,8 @@ import (
 	"unicode"
 )
 
-const maxWeightShards = 128
+// MaxWeightShards bounds the number of files opened by inventory callers.
+const MaxWeightShards = 128
 
 // ShardedWeightExpectation binds caller-declared model identity and independent
 // index pin to the expected stored parameter count. It does not authenticate
@@ -44,7 +45,7 @@ type ShardedWeightInventory struct {
 // is required in both directions. Only header-level evidence is returned.
 func VerifyShardedWeightInventoryV1(index []byte, expected ShardedWeightExpectation, shards map[string]WeightShard) (ShardedWeightInventory, error) {
 	fail := func(reason string) (ShardedWeightInventory, error) { return ShardedWeightInventory{}, hfError(reason) }
-	if len(index) == 0 || len(index) > MaxHFConfigBytes || !hfHex(expected.ModelRevision, 20) || !hfHex(expected.IndexSHA256, 32) || fmt.Sprintf("%x", sha256.Sum256(index)) != expected.IndexSHA256 || expected.TotalParameters == 0 || len(shards) == 0 || len(shards) > maxWeightShards {
+	if len(index) == 0 || len(index) > MaxHFConfigBytes || !hfHex(expected.ModelRevision, 20) || !hfHex(expected.IndexSHA256, 32) || fmt.Sprintf("%x", sha256.Sum256(index)) != expected.IndexSHA256 || expected.TotalParameters == 0 || len(shards) == 0 || len(shards) > MaxWeightShards {
 		return fail("invalid sharded inventory expectation")
 	}
 	fields, err := hfObject(index)
