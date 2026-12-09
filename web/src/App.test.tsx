@@ -320,3 +320,13 @@ it.each([undefined, "", "preview", "LIVE"])("does not mount the console or read 
   expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
   expect(fetcher).not.toHaveBeenCalled();
 });
+
+it("shows impossible GPU observation timestamps as unverified instead of normalizing them", async () => {
+  const gpu = { ...demoSnapshot.items[1], observed_at: "2026-02-30T00:00:00Z" };
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ ...demoSnapshot, items: [gpu] })));
+  renderConsole("demo");
+  await screen.findByText("Demo 数据已加载");
+  fireEvent.click(screen.getByRole("button", { name: /GPUs/ }));
+  expect(screen.getByText(/观察新鲜度：UNKNOWN/)).toBeInTheDocument();
+  expect(screen.getByText("观察时间：时间未验证")).toBeInTheDocument();
+});

@@ -1,3 +1,5 @@
+import { parseRFC3339Nano } from "./timestamp";
+
 export type ObservationMode = "demo" | "live";
 export type ObservationStatus = "AVAILABLE" | "DEGRADED" | "UNAVAILABLE" | "UNKNOWN" | "STALE";
 export type Freshness = "CURRENT" | "UNKNOWN" | "STALE";
@@ -123,16 +125,30 @@ export function validateSnapshot(value: unknown): ObservationSnapshot {
 }
 
 export function deriveFreshness(item: ObservationItem, now: Date): Freshness {
-  const observed = Date.parse(item.observed_at);
-  const expires = Date.parse(item.expires_at);
-  const current = now.getTime();
-
-  if (!Number.isFinite(observed) || !Number.isFinite(expires) || !Number.isFinite(current) ||
-      expires <= observed || current < observed) {
-    return "UNKNOWN";
-  }
-  if (item.status === "STALE" || current >= expires) return "STALE";
+  const observed = parseRFC3339Nano(item.observed_at);
+  const expires = parseRFC3339Nano(item.expires_at);
+  if (!observed || !expires || !Number.isFinite(now.getTime())) return "UNKNOWN";
+  const current = BigInt(now.getTime()) * 1_000_000n;
+  if (expires.nanos <= observed.nanos || current < observed.nanos) return "UNKNOWN";
+  if (item.status === "STALE" || current >= expires.nanos) return "STALE";
   return "CURRENT";
+}
+
+// Browser timers use integer milliseconds. Round future wire-time boundaries up
+// rather than missing a transition or displaying a future observation early.
+export function nextFreshnessDelay(items: ObservationItem[], now: Date): number | undefined {
+  if (!Number.isFinite(now.getTime())) return undefined;
+  const current = BigInt(now.getTime()) * 1_000_000n;
+  let next: bigint | undefined;
+  for (const item of items) {
+    for (const value of [item.observed_at, item.expires_at]) {
+      const parsed = parseRFC3339Nano(value);
+      if (parsed && parsed.nanos > current && (next === undefined || parsed.nanos < next)) next = parsed.nanos;
+    }
+  }
+  if (next === undefined) return undefined;
+  const delay = (next - current + 999_999n) / 1_000_000n;
+  return Number(delay > 2_147_483_647n ? 2_147_483_647n : delay);
 }
 
 export function deriveDisplayStatus(item: ObservationItem, now: Date): ObservationStatus {
