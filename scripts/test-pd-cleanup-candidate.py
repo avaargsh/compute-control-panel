@@ -128,5 +128,21 @@ class Contract(unittest.TestCase):
             self.verify()
 
 
+class Guide(unittest.TestCase):
+    def test_worker_and_chart_guides_distinguish_source_and_download_layouts(self):
+        root = Path(__file__).resolve().parent.parent
+        worker = (root / "docs/operations/PD-CLEANUP-WORKER.md").read_text(encoding="utf-8")
+        chart = (root / "charts/ccp-pd-cleanup/README.md").read_text(encoding="utf-8")
+        self.assertNotIn("](../../", worker)
+        self.assertNotIn("](PD-CLEANUP-CANDIDATE.md)", worker)
+        self.assertIn("`docs/operations/PD-CLEANUP-CANDIDATE.md`", worker)
+        self.assertIn("`README.md` in the downloaded candidate directory", worker)
+        self.assertIn("`ccp-pd-cleanup/README.md`", worker)
+        self.assertNotIn("](../../", chart)
+        self.assertIn("`docs/operations/PD-CLEANUP-WORKER.md`", chart)
+        self.assertIn("`PD-CLEANUP-WORKER.md` in the downloaded candidate directory", chart)
+        self.assertIn("`cleanup-chart.tgz`", chart)
+
+
 if __name__ == "__main__":
     unittest.main()

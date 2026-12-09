@@ -14,11 +14,13 @@ make build
 bin/ccp-pd-cleanup --version
 ```
 The executable is source-built; the existing five-binary unsigned release
-candidate archive is unchanged. This is not a production release. For Kubernetes, see the separately built
-[PD cleanup worker image and Helm chart](../../charts/ccp-pd-cleanup/README.md).
-The chart does not provision database credentials or change the candidate
-release archive. The [downloadable cleanup candidate guide](PD-CLEANUP-CANDIDATE.md)
-explains verification and use of the exact Kind-tested image and chart.
+candidate archive is unchanged. This is not a production release. In a reviewed
+source checkout, see `charts/ccp-pd-cleanup/README.md` and
+`docs/operations/PD-CLEANUP-CANDIDATE.md` for verification and installation.
+For the downloaded candidate, start with `README.md` in the downloaded candidate directory;
+after verifying and extracting the accompanying `cleanup-chart.tgz`, see
+`ccp-pd-cleanup/README.md` inside the extraction directory. The chart does not
+provision database credentials or change the candidate release archive.
 
 Before starting the process, an independent operator/DBA must:
 
