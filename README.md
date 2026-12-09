@@ -32,6 +32,8 @@ make clean  # deletes bin/ only; it does not clear the Go build cache
 GOBIN="$(pwd)/bin" GOTOOLCHAIN=local go install ./cmd/ccp-demo ./cmd/ccp-console ./cmd/compute-control-panel ./cmd/migrate ./cmd/kueue-observe ./cmd/ccp-pd-cleanup
 ```
 
+The offline Benchmark CLI is an opt-in source build: `make build-benchmark`, then `bin/ccp-benchmark --version`. Use `-help`, `memory -help`, `scan -help`, or `calibrate -help` to inspect its commands. Its analytical and sampled reports are UNATTESTED; it does not authorize resources or attest GPU readiness. It is not included in the five-binary candidate archive. Run `make clean` before packaging.
+
 Checkout installs and `go run` builds leave the linker values unset and fall back to Go build info. For `migrate`, use `-h`/`--help` or `-version`/`--version` alone. All other arguments are rejected before any database access.
 
 `make lint` and `make test` do not start PostgreSQL or a kind cluster. Tests that need `DATABASE_URL` skip when it is unset, so a passing local `make test` is the race command from Go validation, not that whole job. The job also applies migrations, checks schema constraints, and repeats the SIGKILL recovery test. Kind workflows are separate and are not invoked by these targets.
@@ -56,11 +58,11 @@ checks are in the [Candidate bundle guide](docs/operations/CANDIDATE-BUNDLE.md).
 - A clean Git checkout. Any tracked change or untracked file stops it with `candidate packaging requires a clean source checkout`.
 - No `bin/` directory. `make clean` deletes `bin/` only.
 - No existing `dist/ccp-candidate-<full SHA>-linux-<arch>.tar.gz` or adjacent `.sha256` file. `make clean` does not delete `dist/`. An existing pair stops the build with `candidate bundle already exists; refusing to overwrite`. Remove that pair before rebuilding the same revision.
-- A native Linux Go toolchain on `PATH` that satisfies `go.mod` (Go 1.27.0 or newer). The Makefile sets `GOTOOLCHAIN=local` and does not download another toolchain. GitHub Go validation pins Go 1.27.4. Go 1.22.2 stops before any binary is linked:
+- A native Linux Go toolchain on `PATH` that satisfies `go.mod` (Go 1.27.0 or newer). The Makefile sets `GOTOOLCHAIN=local` and does not download another toolchain. GitHub Go validation pins Go 1.27.4. Go 1.22.2 stops before any binary is linked (example Makefile line updated to the current recipe):
 
 ```text
 go: go.mod requires go >= 1.27.0 (running go 1.22.2; GOTOOLCHAIN=local)
-make: *** [Makefile:47: package] Error 2
+make: *** [Makefile:56: package] Error 2
 ```
 
 That failure still creates an empty `bin/`. The next `make package` then stops with `candidate packaging requires no existing bin/; use make clean first`. Run `make clean` before retrying. The first successful build on an empty module cache downloads modules and prints `all modules verified`.
