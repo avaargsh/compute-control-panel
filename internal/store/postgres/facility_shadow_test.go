@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"reflect"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	capacityfacility "github.com/avaargsh/compute-control-panel/internal/capacity/facility"
 	"github.com/avaargsh/compute-control-panel/internal/hostidentity"
 	"github.com/avaargsh/compute-control-panel/internal/observation"
 	"github.com/avaargsh/compute-control-panel/internal/operation"
@@ -71,6 +73,8 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 		powerCap = 12000
 	} else if mode == "cooling" {
 		coolingCap = 10500
+	} else if mode == "cross-ledger" {
+		powerCap, coolingCap = 12000, 12000
 	}
 	limits := []observation.PowerBudgetLimit{
 		{Scope: observation.PowerConstraintScope{Kind: observation.PowerConstraintFacility}, EnvelopeWatts: 100000},
@@ -219,7 +223,11 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 		}
 	}
 
-	v0, v1 := sign(0, 8000, 7000, longExpiry, powerBudget), sign(1, 8000, 7000, longExpiry, powerBudget)
+	heat := int64(7000)
+	if mode == "cross-ledger" {
+		heat = 8000
+	}
+	v0, v1 := sign(0, 8000, heat, longExpiry, powerBudget), sign(1, 8000, heat, longExpiry, powerBudget)
 	if v0.Assessment().Outcome != observation.FacilityBudgetWithinDeclared || v1.Assessment().Outcome != observation.FacilityBudgetWithinDeclared {
 		t.Fatal("concurrent demands must independently fit")
 	}
@@ -272,6 +280,10 @@ func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mod
 		VALUES($1,'topology-1','cooling-1',$2,$3,$4,'power-1',$5,$6)`, facility, d.CoolingBudgetSHA256, coolingBudget.Snapshot.ExpiresAt,
 		d.TopologySHA256, d.PowerBudgetSHA256, powerBudget.Snapshot.ExpiresAt); err != nil {
 		t.Fatal(err)
+	}
+	if mode == "cross-ledger" {
+		checkCrossLedgerNegativeControl(t, ctx, db, r, facility, v0, v1)
+		return
 	}
 	if created, err := r.ReserveThermalShadowCandidate(ctx, v0.CoolingEvidence()); created || !errors.Is(err, ErrThermalShadowUnproven) {
 		t.Fatalf("thermal-only bypass %t %v", created, err)
@@ -612,4 +624,116 @@ func assertLateFacilityChargeDenied(t *testing.T, ctx context.Context, db *sql.D
 			}
 		})
 	}
+}
+
+// TestFacilityCrossLedgerNegativeControlPostgres deliberately demonstrates
+// independent candidate accounting. The fixture mapping is NOT a production
+// topology authority. Do not interpret this PASS as unified capacity safety.
+func TestFacilityCrossLedgerNegativeControlPostgres(t *testing.T) {
+	if os.Getenv("CCP_FACILITY_CROSS_LEDGER_DB_TEST") != "1" {
+		t.Skip("requires dedicated disposable cross-ledger database")
+	}
+	u, err := url.Parse(os.Getenv("DATABASE_URL"))
+	if err != nil || u.Hostname() != "127.0.0.1" || u.Path != "/ccp_facility_cross_ledger_ci" {
+		t.Fatal("expected dedicated disposable loopback database")
+	}
+	db := openIntegrationDB(t)
+	var name string
+	if err := db.QueryRowContext(t.Context(), "SELECT current_database()").Scan(&name); err != nil || name != "ccp_facility_cross_ledger_ci" {
+		t.Fatal("wrong cross-ledger database")
+	}
+	r, err := NewRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkFacilityShadowReservation(t, db, r, "cross-ledger")
+}
+
+func checkCrossLedgerNegativeControl(t *testing.T, ctx context.Context, db *sql.DB, r *Repository, facilityID string, a, b observation.VerifiedFacilityAssessment) {
+	t.Helper()
+	// Explicit fixture-only mapping: same feed and CDU in both candidate
+	// schemas. Global IDs are unique to this synthetic facility.
+	power := facilityDemand{Domain: capacityfacility.Domain{ID: facilityID + "-shared-feed", Kind: capacityfacility.Power}, Revision: 1, Watts: 8000}
+	cooling := facilityDemand{Domain: capacityfacility.Domain{ID: facilityID + "-shared-cdu", Kind: capacityfacility.Cooling}, Revision: 1, Watts: 8000}
+	binding := a.Allocation()
+	scope := binding.Scope
+	if scope.TenantID == b.Allocation().Scope.TenantID {
+		t.Fatal("negative control requires distinct tenants")
+	}
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, d := range []facilityDemand{power, cooling} {
+		exec(`INSERT INTO public.compute_facility_capacity_domains
+			(domain_id,kind,revision,rated_watts,qualified_watts,operational_watts,safety_margin_watts,
+			 unmanaged_watts,actual_managed_watts,evidence_digest,valid_until,telemetry_mode,
+			 qualification_state,qualification_evidence_type,qualification_revision,qualification_evidence_digest,qualification_valid_until)
+			VALUES($1,$2,1,12000,12000,12000,0,0,0,'sha256:' || repeat('a',64),clock_timestamp()+interval '10 minutes','FIXTURE',
+			 'QUALIFIED','REAL',1,'sha256:' || repeat('b',64),clock_timestamp()+interval '10 minutes')`, d.Domain.ID, d.Domain.Kind)
+	}
+	host := "cross-host-" + randomSuffix(t)
+	exec(`INSERT INTO public.compute_host_identity_bindings (host_id,provider_id,cluster_scope,node_uid,subject)
+		SELECT $1,provider_id,cluster_scope,$3,$4 FROM public.compute_providers WHERE provider_id=$2`,
+		host, scope.ProviderID, "node-"+randomSuffix(t), "spiffe://ccp.example/host/"+host)
+	hosts, err := json.Marshal([]facilityTopologyHost{{HostID: host, RackID: "fixture-rack", Domains: []facilityTopologyDomain{
+		{ID: power.Domain.ID, Kind: power.Domain.Kind},
+		{ID: cooling.Domain.ID, Kind: cooling.Domain.Kind},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(`INSERT INTO public.compute_facility_placement_envelopes
+		(allocation_id,workload_id,tenant_id,provider_id,pool_id,desired_generation,create_operation_id,request_digest,
+		 topology_revision,evidence_digest,valid_until,state,power_watts,cooling_watts,hosts)
+		SELECT $1,workload_id,tenant_id,$2,$3,desired_generation,$4,request_digest,
+		 1,'sha256:' || repeat('e',64),clock_timestamp()+interval '10 minutes','ACTIVE',8000,8000,$5::jsonb
+		FROM public.compute_workloads WHERE workload_id=$6 AND tenant_id=$7`,
+		scope.AllocationID, scope.ProviderID, scope.PoolID, binding.CreateOperationID, string(hosts), scope.WorkloadID, scope.TenantID)
+	req := facilityReserveRequest{
+		TenantID: scope.TenantID, ProjectID: scope.ProjectID, WorkloadID: scope.WorkloadID,
+		AllocationID: scope.AllocationID, ProviderID: scope.ProviderID, PoolID: scope.PoolID,
+		Generation: int64(binding.Generation), Demands: []facilityDemand{power, cooling},
+	}
+	if err := db.QueryRowContext(ctx, `SELECT owner_service,owner_resource_type,owner_resource_id FROM public.compute_workloads
+		WHERE tenant_id=$1 AND workload_id=$2`, scope.TenantID, scope.WorkloadID).Scan(&req.Service, &req.ResourceType, &req.ResourceID); err != nil {
+		t.Fatal(err)
+	}
+	start := make(chan struct{})
+	type result struct {
+		created bool
+		err     error
+	}
+	globalResult, shadowResult := make(chan result, 1), make(chan result, 1)
+	go func() {
+		<-start
+		created, err := r.reserveFacilityCandidate(ctx, req)
+		globalResult <- result{created, err}
+	}()
+	go func() {
+		<-start
+		created, err := r.ReserveFacilityShadowCandidate(ctx, b)
+		shadowResult <- result{created, err}
+	}()
+	close(start)
+	global, shadow := <-globalResult, <-shadowResult
+	if !global.created || global.err != nil || !shadow.created || shadow.err != nil {
+		t.Fatalf("independent accounting not reproduced: global=%+v shadow=%+v", global, shadow)
+	}
+	for _, d := range []facilityDemand{power, cooling} {
+		var watts int64
+		if err := db.QueryRowContext(ctx, `SELECT COALESCE(sum(watts),0)::bigint FROM public.compute_facility_capacity_reservations
+			WHERE domain_id=$1 AND kind=$2`, d.Domain.ID, d.Domain.Kind).Scan(&watts); err != nil || watts != 8000 {
+			t.Fatalf("global charge=%d err=%v", watts, err)
+		}
+	}
+	var shadowPower, shadowCooling int64
+	if err := db.QueryRowContext(ctx, `SELECT
+		(SELECT COALESCE(sum(watts),0)::bigint FROM ccp_thermal_shadow_candidate.power_charges WHERE facility_id=$1 AND scope_kind='power-domain'),
+		(SELECT COALESCE(sum(watts),0)::bigint FROM ccp_thermal_shadow_candidate.charges WHERE facility_id=$1 AND scope_kind='cdu')`, facilityID).Scan(&shadowPower, &shadowCooling); err != nil || shadowPower != 8000 || shadowCooling != 8000 {
+		t.Fatalf("shadow charges=%d/%d err=%v", shadowPower, shadowCooling, err)
+	}
+	t.Log("facility_cross_ledger_negative_control=REPRODUCED postgres=real effective_budget=12000 independent_global=8000 independent_shadow=8000 combined=16000 unified_capacity=false production=false")
 }
