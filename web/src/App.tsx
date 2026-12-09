@@ -11,6 +11,7 @@ import {
 import {
   deriveDisplayStatus,
   deriveFreshness,
+  nextFreshnessDelay,
   deriveGPUReportEvidence,
   observationIdentity,
   type ObservationItem,
@@ -20,6 +21,7 @@ import {
 
 import { workloadAccess } from "./workload-access";
 import { resolveConsoleMode, type ConsoleMode } from "./console-mode";
+import { parseRFC3339Nano } from "./timestamp";
 
 type Page = "dashboard" | "clusters" | "gpus" | "workloads";
 interface SnapshotEnvelope {
@@ -40,8 +42,8 @@ const statusLabels: Record<ObservationStatus, string> = {
 };
 
 function formatTime(value: string): string {
+  if (!parseRFC3339Nano(value)) return "时间未验证";
   const time = Date.parse(value);
-  if (!Number.isFinite(time)) return "时间未验证";
   return new Intl.DateTimeFormat("zh-CN", {
     year: "numeric",
     month: "2-digit",
@@ -506,18 +508,11 @@ function Console({ mode }: { mode: ConsoleMode }) {
   const [clockRevision, setClockRevision] = useState(0);
   useEffect(() => {
     if (!snapshot) return;
-    const now = Date.now();
-    let next = Infinity;
-    for (const item of snapshot.items) {
-      for (const value of [item.observed_at, item.expires_at]) {
-        const time = Date.parse(value);
-        if (time > now && time < next) next = time;
-      }
-    }
-    if (!Number.isFinite(next)) return;
+    const delay = nextFreshnessDelay(snapshot.items, new Date());
+    if (delay === undefined) return;
     const timer = window.setTimeout(
       () => setClockRevision((revision) => revision + 1),
-      Math.min(next - now, 2_147_483_647),
+      delay,
     );
     return () => window.clearTimeout(timer);
   }, [snapshot, clockRevision]);
