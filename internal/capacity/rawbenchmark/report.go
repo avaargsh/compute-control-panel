@@ -1,5 +1,7 @@
 package rawbenchmark
 
+import "io"
+
 // Report adds descriptive metrics to the unchanged v1 Summary. Successful
 // request latency excludes failed attempts; the rate denominators include all
 // attempts (success rate) and the entire run wall time (request throughput).
@@ -24,4 +26,17 @@ func VerifyReport(raw []byte, expected Expectation) (Report, error) {
 		return Report{}, err
 	}
 	return report, nil
+}
+
+// VerifyReportReader bounds reads before passing the exact bytes to VerifyReport.
+// The expected digest must be obtained independently of the reader.
+func VerifyReportReader(r io.Reader, expected Expectation) (Report, error) {
+	if r == nil {
+		return Report{}, ErrInvalid
+	}
+	raw, err := io.ReadAll(io.LimitReader(r, maxArtifactBytes+1))
+	if err != nil || len(raw) > maxArtifactBytes {
+		return Report{}, ErrInvalid
+	}
+	return VerifyReport(raw, expected)
 }

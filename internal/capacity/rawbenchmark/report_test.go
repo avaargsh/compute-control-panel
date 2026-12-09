@@ -1,6 +1,10 @@
 package rawbenchmark
 
-import "testing"
+import (
+	"io"
+	"strings"
+	"testing"
+)
 
 func TestReportPreservesSummaryAndReportsSuccessfulE2E(t *testing.T) {
 	failed := `{"run_id":"r","request_id":"c","scenario":"s","model_revision":"m","success":false,"input_tokens":100,"output_tokens":1,"start_ms":1000,"end_ms":4000}`
@@ -25,5 +29,17 @@ func TestReportRejectsInvalidArtifacts(t *testing.T) {
 	}
 	if got, err := VerifyReport([]byte(first), pin(second)); err == nil || got != (Report{}) {
 		t.Fatalf("accepted wrong digest: %+v, %v", got, err)
+	}
+}
+
+func TestReportReaderBounds(t *testing.T) {
+	got, err := VerifyReportReader(strings.NewReader(first), pin(first))
+	if err != nil || got.E2ESamples != 1 {
+		t.Fatalf("reader: %+v %v", got, err)
+	}
+	for _, r := range []io.Reader{nil, strings.NewReader(strings.Repeat(" ", maxArtifactBytes+1))} {
+		if got, err := VerifyReportReader(r, pin(first)); err == nil || got != (Report{}) {
+			t.Fatalf("invalid reader accepted: %+v %v", got, err)
+		}
 	}
 }
