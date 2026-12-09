@@ -37,6 +37,7 @@ type HFMemoryRequest struct {
 type HFModelGeometry struct {
 	ModelType, Architecture, AttentionLayout, DType, WeightFormat                                  string
 	HiddenSize, AttentionHeads, KVHeads, HeadDimension, Layers, MaxContext, Experts, ActiveExperts uint64
+	IntermediateSize                                                                               uint64 `json:",omitempty"`
 }
 
 type HFMemoryRankReport struct {
@@ -198,6 +199,13 @@ func hfGeometry(raw []byte) (HFModelGeometry, error) {
 			}
 		}
 	}
+	// Conventional dense Llama/Qwen MLPs have gate, up and down projections.
+	// Legacy configs that omit intermediate_size remain analytical only.
+	if g.Architecture == "dense" {
+		if _, present := m["intermediate_size"]; present && (!hfRead(m, "intermediate_size", &g.IntermediateSize) || g.IntermediateSize == 0) {
+			return fail("invalid dense intermediate_size")
+		}
+	}
 	var old, new string
 	if hfPresent(m, "torch_dtype") && !hfRead(m, "torch_dtype", &old) || hfPresent(m, "dtype") && !hfRead(m, "dtype", &new) || old != "" && new != "" && old != new {
 		return fail("invalid or conflicting dtype")
@@ -252,6 +260,17 @@ func EstimateHFMemoryV1(raw []byte, req HFMemoryRequest) (HFMemoryReport, error)
 	}
 	if hfAttentionFloor(g, g.Layers, g.AttentionHeads, g.KVHeads).Cmp(new(big.Int).SetUint64(req.TotalParameters)) > 0 {
 		return fail("total parameters below attention projection minimum")
+	}
+	if g.IntermediateSize != 0 {
+		minimum := hfAttentionFloor(g, g.Layers, g.AttentionHeads, g.KVHeads)
+		mlp := big.NewInt(3)
+		for _, v := range []uint64{g.HiddenSize, g.IntermediateSize, g.Layers} {
+			mlp.Mul(mlp, new(big.Int).SetUint64(v))
+		}
+		minimum.Add(minimum, mlp)
+		if minimum.Cmp(new(big.Int).SetUint64(req.TotalParameters)) > 0 {
+			return fail("total parameters below attention and MLP projection minimum")
+		}
 	}
 	if req.TP == 0 || g.AttentionHeads%req.TP != 0 {
 		return fail("unsupported attention head sharding")
