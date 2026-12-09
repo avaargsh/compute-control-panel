@@ -16,17 +16,21 @@ type MetaXDeviceBinding struct {
 }
 
 // NodeMetaXCapabilityObservation associates list-only capabilities with a
-// stable API Node and independent expected tuples. It remains unsigned and
+// stable API Node and independent expected tuples. Optional status is a
+// BDF-only correlation bracketed by two matching lists, not an atomic sample.
+// Its board index is not a list index. It remains unsigned and
 // does not attest the local host, establish physical identity or authorize
 // capacity. The operator must independently bind the host and API origin.
 type NodeMetaXCapabilityObservation struct {
-	NodeName            string                           `json:"node_name"`
-	NodeUID             string                           `json:"node_uid"`
-	NodeResourceVersion string                           `json:"node_resource_version"`
-	StartedAt           time.Time                        `json:"started_at"`
-	FinishedAt          time.Time                        `json:"finished_at"`
-	ExpiresAt           time.Time                        `json:"expires_at"`
-	Capabilities        AcceleratorCapabilityObservation `json:"capabilities"`
+	NodeName            string                            `json:"node_name"`
+	NodeUID             string                            `json:"node_uid"`
+	NodeResourceVersion string                            `json:"node_resource_version"`
+	StartedAt           time.Time                         `json:"started_at"`
+	FinishedAt          time.Time                         `json:"finished_at"`
+	ExpiresAt           time.Time                         `json:"expires_at"`
+	Capabilities        AcceleratorCapabilityObservation  `json:"capabilities"`
+	Status              *MetaXStatusSnapshot              `json:"status,omitempty"`
+	ListConfirmation    *AcceleratorCapabilityObservation `json:"list_confirmation,omitempty"`
 }
 
 func expectedMetaXBindings(expected []MetaXDeviceBinding) (map[string]MetaXDeviceBinding, error) {
@@ -60,6 +64,18 @@ func expectedMetaXBindings(expected []MetaXDeviceBinding) (map[string]MetaXDevic
 // bounded MetaX list collector. An exact expected tuple set is required, not
 // merely matching counts. No partial or expired projection is returned.
 func CollectNodeMetaXCapabilities(ctx context.Context, read IdentityJSONReader, nodeName, nodeUID, executable string, expected []MetaXDeviceBinding, maxAge time.Duration) (NodeMetaXCapabilityObservation, error) {
+	return collectNodeMetaXCapabilities(ctx, read, nodeName, nodeUID, executable, expected, maxAge, false)
+}
+
+// CollectNodeMetaXCapabilitiesWithStatus places status between two matching
+// device lists within the existing Node bracket. Only equal BDF sets and
+// unchanged list model/function/UUID and CLI version can be associated. A
+// status row never acquires a UUID or proves that a PF represents a whole GPU.
+func CollectNodeMetaXCapabilitiesWithStatus(ctx context.Context, read IdentityJSONReader, nodeName, nodeUID, executable string, expected []MetaXDeviceBinding, maxAge time.Duration) (NodeMetaXCapabilityObservation, error) {
+	return collectNodeMetaXCapabilities(ctx, read, nodeName, nodeUID, executable, expected, maxAge, true)
+}
+
+func collectNodeMetaXCapabilities(ctx context.Context, read IdentityJSONReader, nodeName, nodeUID, executable string, expected []MetaXDeviceBinding, maxAge time.Duration, includeStatus bool) (NodeMetaXCapabilityObservation, error) {
 	if ctx == nil || read == nil || !identityDNSName(nodeName) || !validObservationID(nodeUID) || !filepath.IsAbs(executable) || filepath.Clean(executable) != executable || maxAge <= 0 || maxAge > 30*time.Second {
 		return NodeMetaXCapabilityObservation{}, MarkFailure(FailureLocalConfig, errors.New("invalid MetaX Node collection configuration"))
 	}
@@ -90,18 +106,63 @@ func CollectNodeMetaXCapabilities(ctx context.Context, read IdentityJSONReader, 
 			return conflict()
 		}
 	}
+	var status *MetaXStatusSnapshot
+	var confirmation *MetaXListSnapshot
+	lastFinished := snapshot.FinishedAt
+	if includeStatus {
+		observed, err := CollectMetaXSMIStatus(ctx, executable)
+		if err != nil {
+			return NodeMetaXCapabilityObservation{}, MarkFailure(FailureMetaXSMI, err)
+		}
+		if observed.SourceVersion != snapshot.SourceVersion || observed.StartedAt.Before(lastFinished) || len(observed.Devices) != len(want) {
+			return conflict()
+		}
+		for _, d := range observed.Devices {
+			if _, ok := want[d.PCIBDF]; !ok {
+				return conflict()
+			}
+		}
+		again, err := CollectMetaXSMIList(ctx, executable)
+		if err != nil {
+			return NodeMetaXCapabilityObservation{}, MarkFailure(FailureMetaXSMI, err)
+		}
+		if again.SourceVersion != snapshot.SourceVersion || again.StartedAt.Before(observed.FinishedAt) || len(again.Devices) != len(snapshot.Devices) {
+			return conflict()
+		}
+		// BDF locates a function; indices are tool-local enumeration order.
+		initial := make(map[string]MetaXListDevice, len(snapshot.Devices))
+		for _, d := range snapshot.Devices {
+			d.Index = 0
+			initial[d.PCIBDF] = d
+		}
+		for _, d := range again.Devices {
+			d.Index = 0
+			if initial[d.PCIBDF] != d {
+				return conflict()
+			}
+		}
+		status, confirmation, lastFinished = &observed, &again, again.FinishedAt
+	}
 	afterStarted := time.Now().UTC()
 	after, err := readPinnedNodeIdentity(ctx, read, nodeName, nodeUID)
 	if err != nil {
 		return NodeMetaXCapabilityObservation{}, MarkFailure(FailureIdentityAfter, err)
 	}
 	finish := time.Now().UTC()
-	if before.ResourceVersion != after.ResourceVersion || afterStarted.Before(snapshot.FinishedAt) || finish.Before(afterStarted) {
+	if before.ResourceVersion != after.ResourceVersion || afterStarted.Before(lastFinished) || finish.Before(afterStarted) {
 		return conflict()
 	}
 	capabilities, err := ProjectMetaXCapabilities(finish, maxAge, snapshot)
 	if err != nil {
 		return conflict()
+	}
+	var projectedConfirmation *AcceleratorCapabilityObservation
+	if confirmation != nil {
+		projected, err := ProjectMetaXCapabilities(finish, maxAge, *confirmation)
+		if err != nil {
+			return conflict()
+		}
+		projectedConfirmation = &projected
 	}
 	if err := ctx.Err(); err != nil {
 		return NodeMetaXCapabilityObservation{}, err
@@ -112,5 +173,5 @@ func CollectNodeMetaXCapabilities(ctx context.Context, read IdentityJSONReader, 
 		return conflict()
 	}
 	return NodeMetaXCapabilityObservation{NodeName: nodeName, NodeUID: nodeUID, NodeResourceVersion: after.ResourceVersion,
-		StartedAt: start, FinishedAt: finish, ExpiresAt: expires, Capabilities: capabilities}, nil
+		StartedAt: start, FinishedAt: finish, ExpiresAt: expires, Capabilities: capabilities, Status: status, ListConfirmation: projectedConfirmation}, nil
 }
