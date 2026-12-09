@@ -75,17 +75,21 @@ async function responseJSON<T>(response: Response): Promise<T> {
   }
 }
 
+function isResponseObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 async function readSession(fetcher: FetchLike): Promise<ConsoleSession> {
   const response = await request("/api/v1/console/session", { method: "GET" }, fetcher);
-  const value = await responseJSON<Partial<ConsoleSession>>(response);
-  if (value.authenticated !== true ||
+  const value = await responseJSON<unknown>(response);
+  if (!isResponseObject(value) || value.authenticated !== true ||
       typeof value.project_id !== "string" || !value.project_id ||
       value.project_id.trim() !== value.project_id ||
       typeof value.csrf_token !== "string" || !value.csrf_token ||
       value.csrf_token.trim() !== value.csrf_token) {
     throw new ConsoleAPIError("SESSION_UNVERIFIED");
   }
-  return value as ConsoleSession;
+  return { authenticated: true, project_id: value.project_id, csrf_token: value.csrf_token };
 }
 
 async function readSnapshot(
@@ -153,8 +157,8 @@ export async function loginConsole(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ username, password }),
   }, fetcher);
-  const value = await responseJSON<{ authenticated?: boolean }>(response);
-  if (value.authenticated !== true) throw new ConsoleAPIError("LOGIN_UNVERIFIED");
+  const value = await responseJSON<unknown>(response);
+  if (!isResponseObject(value) || value.authenticated !== true) throw new ConsoleAPIError("LOGIN_UNVERIFIED");
 }
 
 export async function logoutConsole(fetcher: FetchLike = fetch): Promise<void> {
