@@ -36,3 +36,30 @@ func (r *KubernetesObservationReader) CollectScopedNodeGPUObservation(ctx contex
 	}
 	return gpuobservation.CollectScopedNodeGPUObservation(ctx, r.read, reader, cfg)
 }
+
+// CollectNodeNVIDIACapabilities uses the same origin-pinned GET-only reader
+// and the existing multi-source Node bracket. It creates no asset authority.
+func (r *KubernetesObservationReader) CollectNodeNVIDIACapabilities(ctx context.Context, nodeName, nodeUID, probe, smi string, expected []string, maxAge time.Duration) (gpuobservation.NodeNVIDIACapabilityObservation, error) {
+	if r == nil {
+		return gpuobservation.NodeNVIDIACapabilityObservation{}, ErrInvalidKueueObservation
+	}
+	return gpuobservation.CollectNodeNVIDIACapabilities(ctx, r.read, nodeName, nodeUID, probe, smi, expected, maxAge)
+}
+
+// CollectNodeMetaXCapabilities reuses the origin-pinned GET-only reader.
+// Matching the configured device tuples does not attest the local host.
+func (r *KubernetesObservationReader) CollectNodeMetaXCapabilities(ctx context.Context, nodeName, nodeUID, executable string, expected []gpuobservation.MetaXDeviceBinding, maxAge time.Duration) (gpuobservation.NodeMetaXCapabilityObservation, error) {
+	if r == nil {
+		return gpuobservation.NodeMetaXCapabilityObservation{}, ErrInvalidKueueObservation
+	}
+	return gpuobservation.CollectNodeMetaXCapabilities(ctx, r.read, nodeName, nodeUID, executable, expected, maxAge)
+}
+
+// CollectNodeMetaXCapabilitiesWithStatus preserves the list/status/list
+// bracket using the same origin-pinned GET-only reader, without attestation.
+func (r *KubernetesObservationReader) CollectNodeMetaXCapabilitiesWithStatus(ctx context.Context, nodeName, nodeUID, executable string, expected []gpuobservation.MetaXDeviceBinding, maxAge time.Duration) (gpuobservation.NodeMetaXCapabilityObservation, error) {
+	if r == nil {
+		return gpuobservation.NodeMetaXCapabilityObservation{}, ErrInvalidKueueObservation
+	}
+	return gpuobservation.CollectNodeMetaXCapabilitiesWithStatus(ctx, r.read, nodeName, nodeUID, executable, expected, maxAge)
+}
