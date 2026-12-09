@@ -77,6 +77,7 @@ func main() {
 		fmt.Println("Append --html to any GPU observation command for a private, offline report (JSON remains the default).")
 		fmt.Println("Configure CCP_NVML_PROBE, CCP_NVIDIA_SMI and independently recorded CCP_EXPECTED_GPU_UUIDS.")
 		fmt.Println("--observe-node-nvidia adds a pinned Kubernetes Node API check; never starts a listener.")
+		fmt.Println("Append --capabilities to --observe-node-nvidia for a separate unsigned device capability JSON report.")
 		fmt.Println("Also configure CCP_GPU_API_SERVER, CCP_GPU_API_CA_FILE, CCP_GPU_API_TOKEN_FILE, CCP_GPU_NODE_NAME and CCP_GPU_NODE_UID.")
 		fmt.Println("--observe-node-gpu adds namespace-scoped kubelet references in the same Node identity bracket (Linux only).")
 		fmt.Println("Also configure CCP_GPU_NAMESPACE and CCP_GPU_PODRESOURCES_SOCKET.")
@@ -84,15 +85,23 @@ func main() {
 	}
 	checkPool := len(args) == 1 && args[0] == "--check-pool-database"
 	htmlReport := len(args) == 2 && args[1] == "--html"
+	capabilityReport := len(args) == 2 && args[0] == "--observe-node-nvidia" && args[1] == "--capabilities"
 	observeNVIDIA := (len(args) == 1 || htmlReport) && args[0] == "--observe-nvidia"
 	observeNodeNVIDIA := (len(args) == 1 || htmlReport) && args[0] == "--observe-node-nvidia"
 	observeNodeGPU := (len(args) == 1 || htmlReport) && args[0] == "--observe-node-gpu"
-	if len(args) != 0 && !checkPool && !observeNVIDIA && !observeNodeNVIDIA && !observeNodeGPU {
+	if len(args) != 0 && !checkPool && !observeNVIDIA && !observeNodeNVIDIA && !observeNodeGPU && !capabilityReport {
 		slog.Error("unsupported arguments; use --help")
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if capabilityReport {
+		if err := runNodeNVIDIACapabilityObservation(ctx, os.Stdout); err != nil {
+			logGPUObservationFailure("Node NVIDIA capability observation failed", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if observeNodeGPU {
 		if err := runScopedNodeGPUObservation(ctx, os.Stdout, htmlReport); err != nil {
 			logGPUObservationFailure("Scoped Node GPU observation failed", err)
