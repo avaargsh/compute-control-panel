@@ -228,3 +228,252 @@ stable quota, identity and PodSet assignment fields (not assuming resourceVersio
 stability across successive observations). This checks conversion/read parity
 on v0.19.6 only, not a v0.21.0 controller or storage migration. The preflight
 target remains HOLD pending full adapter and release/recovery acceptance.
+
+### Fresh v0.21.0 target controller acceptance (not an upgrade)
+
+The existing required Kind workflow also starts a separately named disposable
+Kubernetes 1.36.4 cluster using Kind v0.33.0. The
+[upstream Kind release](https://github.com/kubernetes-sigs/kind/releases/tag/v0.33.0)
+node image and
+[upstream Kueue v0.21.0 release](https://github.com/kubernetes-sigs/kueue/releases/tag/v0.21.0)
+manifest are digest-pinned. The old Kubernetes 1.34 / Kueue v0.19.6 regression
+still runs unchanged first. The new smoke requires:
+
+- Fresh CRD storage metadata CLEAR, current v1beta1 reader HOLD, target upgrade
+  HOLD, and API discovery confirming v1beta1 is absent.
+- A UID-pinned CPU Job observed through the actual v1beta2 API from a
+  namespace-restricted ServiceAccount, before and after Pod placement.
+- The v1beta1 observer fails at the removed endpoint, without falling back.
+- An independent administrator observation after test Job deletion confirms
+  Workload and Pod absence and zero admitted/reserving ClusterQueue counters.
+- Recreation of the same Job name rejects an observer using the old Job UID.
+
+The candidate still exposes no v1beta2 release authority or production writer.
+The deletion/recreation is a disposable test fixture operation, not a CCP
+Allocation RELEASED decision. The test is a **fresh install**, not migration of
+persisted v1beta1 objects, conversion-webhook recovery, or a rollback rehearsal.
+It does not claim DRA/GPU allocation, capacity sharing, or physical readiness.
+The target-wide preflight remains HOLD even if this smoke passes.
+
+### Isolated v1beta2 queue binding and quota-clear candidate
+
+The separate `KueueV1Beta2QueueCandidate` shares the existing bounded UID/RV
+checks but uses only v1beta2 typed reads. Its distinct results carry the API
+pin and are not accepted as release receipts by the existing reader or
+reconciliation wiring. The legacy methods remain explicitly v1beta1-only.
+A missing or malformed list, pagination, wrong object type, HTTP failure,
+changed queue mapping or UID/RV, matching predecessor Workload, or nonzero
+ClusterQueue counters yields no quota-clear observation.
+
+The fresh-install smoke additionally runs the candidate through a separate
+short-lived ServiceAccount token and CA: namespace Pod/Workload lists,
+GET of the exact Job, Workload, LocalQueue and ClusterQueue names, no cross-namespace
+Workload list, no other ClusterQueue GET or cluster-wide queue list, and no
+write verbs. It checks the pinned binding while the CPU Job is placed,
+rejects clearance while its reservation exists, compares the structural
+quota-clear result after independent object disappearance, and rejects a
+stale Job UID after recreation. The prior snapshot is a disposable fixture
+file, not an authenticated durable receipt. The original namespace-only
+observer's permissions are unchanged.
+
+The target preflight and production release/recovery authority remain HOLD.
+This is neither storage migration nor proof of per-tenant quota clearance
+on an active shared queue, DRA device release, or Allocation RELEASED.
+
+### v1beta2 composite release snapshot and controller restart
+
+The isolated candidate also exposes `ReadReleaseSnapshot`, which joins the
+historical placed Pod, Kueue quota and one DRA Claim state using the existing
+two-sweep equality checks. It uses only typed v1beta2 Kueue reads and still
+requires the independently authenticated historical Pod/Claim association.
+A Claim GET 404 alone is not evidence; only a complete stable UID/name-absence
+LIST can corroborate it. A forbidden/malformed read, identity mismatch or
+resourceVersion drift fails closed for the entire composite result. The legacy
+release reader remains v1beta1-only, with no fallback to the candidate.
+
+Both API pins run the same TLS fixture regressions for live Pods, reserved
+quota, allocated or deleted Claims, and cross-source drift. These fixtures
+are not physical DRA or driver evidence. The disposable v0.21 CPU Kind smoke
+also replaces the real Kueue controller Pod while the fixture remains live,
+then requires the same Job, Workload, Pod and queue UIDs, unchanged assignment
+payload, native reservation/admission, a single reserved/admitted Workload,
+and a fresh forward-only structural relist fence. The fixture's prior file
+and read sequence are not the production durable generation CAS. The
+candidate must still reject quota clearance before the Job is deleted.
+
+The target preflight and production release/recovery authority remain HOLD;
+this does not prove a v1beta2 composite release on physical GPU hardware or
+historical stored-version migration.
+
+### Composite v1beta2 release observation: simulated DRA acceptance
+
+The target Kind smoke additionally configures one DeviceClass-to-resource
+mapping and creates a separate namespace, idle-only queue and Job using the
+same digest-pinned simulated DRA example driver as the legacy gate. It requires:
+
+- Real Kueue v1beta2 admission with logical device-count quota of one, a Ready
+  Pod, its actual generated Claim reserved for that Pod UID, a matching
+  simulated ResourceSlice and mock CDI injection.
+- Read-only, exact-name GET plus namespace LIST permissions for the necessary
+  Pod/Workload/Claim evidence; no cross-namespace lists, unrelated queue GET,
+  or write access. The candidate captures the placed Job and associated Claim,
+  and rejects composite clearance while they remain live.
+- After fixture Job deletion, independent admin checks confirm disappearance
+  of the predecessor objects and idle queue. A fresh candidate process reads
+  the pinned fixture history and checks the stable three-source snapshot,
+  including old Pod, Workload and Claim identities and nonempty list RVs.
+
+The disposable history is not an authenticated durable receipt. This checks a
+single logical device count, not consumable capacity, sharing, physical
+isolation, NodeUnprepare attestation, generation CAS or a production hardware
+release. Production upgrade, storage migration and Allocation authority
+remain HOLD. A passing exact-head Kind run is required before claiming the
+simulated-controller acceptance has executed successfully.
+
+### v1beta2 consumable-capacity quota candidate
+
+The separate capacity-only fixture publishes a synthetic 64Gi ResourceSlice
+with `allowMultipleAllocations: true` and a distinct capacity mapping, using
+the [v0.21 upstream configuration contract](https://github.com/kubernetes-sigs/kueue/blob/v0.21.0/site/content/en/docs/tasks/manage/setup_dra.md#set-up-capacity-based-quota-consumable-capacity).
+It does NOT install a driver for that synthetic device. Every test Job has a
+node selector matching no node, and the fixture checks that no Pod is placed
+and no Claim is allocated.
+
+The real controller must reserve 24Gi and 16Gi (40Gi total); a third 32Gi
+request waits due to quota. A controller replacement must preserve all three
+Workload UIDs, the two logical reservation payloads and the aggregate 40Gi.
+After fixture deletion of the 24Gi Job, the original third Workload must be
+admitted with 32Gi; the two remaining reservations must total 48Gi. The
+separate short-lived read-only candidate reads exact Job/Workload/queue
+identities and capacity quantities; its existing idle-queue clearance remains
+rejected while the shared queue is active. No duplicate reservation is
+inferred from re-reading a native reservation.
+
+This is a real-controller logical quota exercise over synthetic capacity, not
+physical sharing, memory isolation, measured usage, a durable CCP ledger,
+generation CAS, or return of a CCP budget. Exact-head Kind execution is
+required; the production upgrade and release authority remain HOLD.
+
+#### Structural capacity reservation byte projection
+
+`AdvanceKueueV1Beta2CapacityReservation` consumes the existing isolated
+v1beta2 queue-binding evidence and a caller-authenticated, versioned mapping
+of cluster, qualified logical resource, flavor and byte unit. It does not
+assume that a resource name or suffix proves memory semantics. The candidate
+retains the exact native quantity and source identities; the single PodSet's
+`resourceUsage` already represents the reservation total, not per-Pod
+usage to multiply again. Positive integral BinarySI/DecimalSI quantities
+are converted with checked int64 arithmetic, never float rounding. Unknown
+units, unsupported spellings (fractional, exponent or milli), malformed
+payloads and overflow fail closed.
+
+The result is an **absolute** reservation snapshot. A replay cannot add
+bytes, and a later read with unchanged logical bytes can advance only with
+the same cluster/mapping, generation, Job, Workload and queues. ResourceVersion
+is opaque, and the read sequence must originate with CCP. Missing or
+inconclusive reads, changed mappings or quantities, conflicting source
+identity and stale observations retain the predecessor without authorizing
+budget return. This narrow candidate does not implement durable storage,
+concurrent CAS, quota resize, tenant budget admission or physical device
+release. Callers must independently authenticate the mapping and prior
+evidence; the candidate is not production-wired.
+
+The capacity-only Kind test also applies this projection to the actual
+v1beta2 reservations before and after restart, repeats a read at the same
+sequence, and checks that pending and missing observations cannot return
+budget. It still requires the exact-head real-controller CI to pass.
+
+#### Durable CREATE identity correlation (read-only)
+
+`AdvancePinnedKueueCapacityReservation` binds the structural reservation to
+the exact immutable CREATE pin read through the existing context-aware
+binding store. The trusted namespace and full CREATE request (including
+tenant, Provider, generation, operation ID, request digest and idempotency
+key) must be supplied independently of the current Kubernetes observation.
+The pinned Job name and UID must match; a same-name replacement, missing pin,
+database error, canceled read, mismatched request or invalid predecessor
+cannot open a new reservation or return an existing charge. The read order
+is bounded by PostgreSQL BIGINT range; the mapping must still be authenticated
+for the Provider and cluster.
+
+The existing Go validation workflow requires the disposable PostgreSQL test
+under the restricted binding login, including reconnect, exact replay,
+same-name successor rejection and closed-connection failure. This reads the
+durable CREATE pin; it does NOT persist the capacity snapshot, establish
+current desired generation, or perform a ledger transaction/CAS. No schema,
+production grants, Allocation authority, release or quota writes are added.
+
+#### Transactional capacity evidence candidate (not a budget writer)
+
+The unnumbered `migrations/candidates/kueue_capacity_evidence.sql` is not
+installed by the migration runner and grants no runtime privileges.
+`RecordKueueCapacityEvidenceCandidate` is unmounted. The trusted caller
+must supply a transaction and an independently authenticated source, mapping
+and exact CREATE request. It locks current Workload, Allocation, successful
+CREATE and immutable CREATE pin before reading the candidate snapshot. Only
+the active generation with the exact acknowledged resource UID is accepted.
+An unconfirmed CREATE or superseded/DELETE generation is inconclusive, not
+zero capacity.
+
+The candidate intentionally supports one absolute logical byte snapshot per
+Allocation, not one additive row per read, mapping revision or Job name.
+Foreign keys bind the source lineage. A digest over the canonical typed
+snapshot protects reload consistency; the existing pinned projection
+revalidates the prior and proposed values. Identical replays cause no DML.
+A later conclusive read can only advance the sequence with the same charge,
+mapping and identities; a sequence/digest CAS and SQL guards block charge
+rewrites, nonmonotonic updates and deletion or truncation. The caller owns
+commit and must roll back on error. No result can authorize budget return,
+physical GPU readiness, or an Allocation state transition.
+
+The exact-source Go CI runs the candidate inside a disposable PostgreSQL
+transaction, checks first write, rollback and retry, replay, CAS, stale and
+inconclusive observations, generation drift, raw mutation denial, independent
+connection lock contention and schema rollback. This is not a production
+writer role, durable committed restart/recovery acceptance, aggregate quota
+enforcement, a physical capacity ledger or authority to release.
+
+#### Committed capacity evidence recovery rehearsal
+
+The exact-source CI additionally creates a fresh loopback-only PostgreSQL
+database named `ccp_kueue_capacity_ci`, applies the existing numbered
+migrations and commits the unnumbered candidate schema only there.
+`TestKueueCapacityEvidenceCommittedRecovery` requires distinct active
+backends and PostgreSQL-reported contention on the CREATE lineage. An
+uncommitted snapshot is invisible to another connection; competing exact
+writes commit one snapshot, with the second returning a no-op. The test
+terminates the backend holding an uncommitted newer snapshot and verifies
+the old committed evidence survives and the retry can advance it once.
+After successful commit the caller's result is deliberately discarded and
+a new connection pool replays without mutation. Stale/conflicting sequences
+and UNKNOWN cannot advance or return capacity. An existing restricted
+binding login must still be denied SELECT and UPDATE. CI drops the database
+on exit. This models restart and pre/post-commit failure boundaries, not a
+network-level lost ACK injection, database server crash or production
+writer/aggregate budget authorization.
+
+#### Scoped retained capacity evidence summary (not a quota or permit)
+
+`ReadKueueCapacityEvidenceSummaryCandidate` is a trusted, unmounted
+diagnostic read within a caller-owned transaction. A single SQL statement
+reads retained evidence and the current CCP lineage for exactly one tenant
+and Provider. Each row is digest-checked, compared with the immutable
+CREATE pin and structurally reprojected before aggregation. Subtotals
+separate the full byte mapping (cluster, revision, resource, flavor and
+unit) and ClusterQueue name/UID. No cross-scope global total is reported.
+The same cluster-scoped Job or Kueue Workload UID appearing twice is an
+ambiguous source and rejects the entire result, even across mapping
+revisions. Overflow, malformed evidence or more than 1024 rows also fails
+closed without a partial result.
+
+Evidence whose CCP lineage is no longer current is reported as an
+unconfirmed subset of the retained total; it is not subtracted.
+The read is not a fresh Kueue observation and does not cover workloads
+without retained evidence. Empty results mean no retained rows, not
+zero usage. No available-capacity value, allocation authority, budget
+permit, release or production reader grant is introduced.
+The rollback-only PostgreSQL test verifies tenant and Provider separation,
+cluster/mapping/queue isolation, idempotent replay, retained evidence
+after a superseding generation, whole-result rejection on corrupt digest,
+and schema rollback. Unit tests additionally cover ambiguous source
+UIDs, integer overflow and the read bound.

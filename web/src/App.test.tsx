@@ -137,6 +137,28 @@ describe("Live snapshot withdrawal", () => {
     expect(screen.queryByText("private-project")).not.toBeInTheDocument();
   });
 
+  it("isolates a malformed resource identity during refresh instead of rendering it", async () => {
+    const fetcher = stubLive();
+    renderConsole("live");
+    await screen.findByText("Live 会话与项目范围已验证");
+    fireEvent.click(screen.getByRole("button", { name: /Clusters/ }));
+    expect(screen.getByText("private-worker")).toBeInTheDocument();
+
+    const malformed = {
+      ...liveSnapshot,
+      items: [{
+        ...liveSnapshot.items[0],
+        resource: { ...liveSnapshot.items[0].resource, uid: { invalid: "uid" } },
+      }],
+    };
+    fetcher.mockImplementation((path: string) =>
+      Promise.resolve(response(path.endsWith("/session") ? liveSession : malformed)));
+    fireEvent.click(screen.getByRole("button", { name: "刷新观察" }));
+    await screen.findByText("诊断代码：OBSERVATION_INVALID");
+    expect(screen.queryByText("private-worker")).not.toBeInTheDocument();
+    expect(screen.queryByText("private-project")).not.toBeInTheDocument();
+  });
+
   it("withdraws private data on pagehide and revalidates on pageshow", async () => {
     const fetcher = stubLive();
     renderConsole("live");

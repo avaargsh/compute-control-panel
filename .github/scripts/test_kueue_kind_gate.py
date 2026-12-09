@@ -105,5 +105,115 @@ class WorkflowVerdictTest(unittest.TestCase):
                 self.assertEqual(result.returncode, expected, result.stderr)
 
 
+class TargetAcceptanceWiringTest(unittest.TestCase):
+    def test_fresh_target_remains_in_required_disposable_job(self):
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        job = workflow.split("  disposable-kind:\n", 1)[1].split("  required-kind:\n", 1)[0]
+        self.assertIn("go install sigs.k8s.io/kind@v0.30.0", job)
+        self.assertIn("go install sigs.k8s.io/kind@v0.33.0", job)
+        self.assertLess(job.index("run: bash scripts/kueue_kind_smoke.sh"),
+                        job.index("run: bash scripts/kueue_v021_kind_smoke.sh"))
+        self.assertIn("bash -n scripts/kueue_v021_kind_smoke.sh", job)
+        self.assertIn("'scripts/kueue_v021_kind_smoke.sh'", workflow)
+        self.assertIn("bash -n scripts/kueue_v021_dra_release_kind_smoke.sh", job)
+        self.assertIn("'scripts/kueue_v021_dra_release_kind_smoke.sh'", workflow)
+        self.assertIn("bash -n scripts/kueue_v021_capacity_kind_smoke.sh", job)
+        self.assertIn("'scripts/kueue_v021_capacity_kind_smoke.sh'", workflow)
+
+    def test_target_queue_candidate_runs_before_and_after_fixture_deletion(self):
+        script = (WORKFLOW.parents[2] / "scripts" / "kueue_v021_kind_smoke.sh").read_text(
+            encoding="utf-8"
+        )
+        self.assertLess(script.index("queue_candidate binding"),
+                        script.index("rollout restart deployment/kueue-controller-manager"))
+        self.assertLess(script.index("rollout restart deployment/kueue-controller-manager"),
+                        script.index("queue_candidate recovered"))
+        self.assertLess(script.index("queue_candidate recovered"),
+                        script.index('delete job "$job"'))
+        self.assertIn('queue_reserved_once', script)
+        self.assertIn('.status.reservingWorkloads == 1 and .status.admittedWorkloads == 1', script)
+        self.assertLess(script.index("wait_for \"controller Workload/Pod absence and idle queue\" released"),
+                        script.index("queue_candidate clear"))
+        self.assertLess(script.index("queue_candidate clear"),
+                        script.index('observe stale "$uid" v1beta2 Failed'))
+        self.assertLess(script.index('observe stale "$uid" v1beta2 Failed'),
+                        script.index("queue_candidate stale"))
+        self.assertIn("resourceNames: [ccp-v21]", script)
+        self.assertIn("resourceNames: [$workload_name]", script)
+        self.assertIn("create token queue-candidate --duration=20m", script)
+        self.assertIn("-test.run '^TestKueueV1Beta2QueueCandidateKind$'", script)
+
+    def test_dra_composite_acceptance_is_required_and_uses_fresh_processes(self):
+        root = WORKFLOW.parents[2]
+        parent = (root / "scripts/kueue_v021_kind_smoke.sh").read_text(encoding="utf-8")
+        script = (root / "scripts/kueue_v021_dra_release_kind_smoke.sh").read_text(encoding="utf-8")
+        self.assertLess(parent.index("queue_candidate stale"),
+                        parent.index('bash scripts/kueue_v021_dra_release_kind_smoke.sh "$name" "$dir"'))
+        self.assertIn('bash scripts/dra_example_kind_smoke.sh setup-kueue-v21 "$name" "$dir"', script)
+        self.assertLess(script.index("dra_candidate capture"), script.index('delete job "$job"'))
+        self.assertLess(script.index('wait_for "simulated DRA Pod/Claim/Workload teardown and idle queue"'),
+                        script.index("dra_candidate released"))
+        self.assertIn("-test.run '^TestKueueV1Beta2DRAReleaseKind$'", script)
+        self.assertIn("create token dra-release-reader --duration=20m", script)
+        self.assertIn("resourceNames: [$claim_name]", script)
+        self.assertIn("resourceNames: [$pod_name]", script)
+        self.assertIn("resourceNames: [$workload_name]", script)
+
+    def test_dra_fixture_refuses_without_opt_in_or_private_context(self):
+        script = WORKFLOW.parents[2] / "scripts" / "kueue_v021_dra_release_kind_smoke.sh"
+        env = dict(os.environ)
+        env.pop("CCP_DISPOSABLE_KIND_SMOKE", None)
+        result = subprocess.run(["bash", str(script)], env=env, capture_output=True,
+                                text=True, check=False)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("explicit disposable v0.21 fixture required", result.stderr)
+        env["CCP_DISPOSABLE_KIND_SMOKE"] = "1"
+        result = subprocess.run(["bash", str(script), "production", "/tmp/not-a-ccp-fixture"],
+                                env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("refusing non-disposable v0.21 context", result.stderr)
+
+    def test_capacity_quota_fixture_is_required_and_never_uses_placement(self):
+        root = WORKFLOW.parents[2]
+        parent = (root / "scripts/kueue_v021_kind_smoke.sh").read_text(encoding="utf-8")
+        config = (root / "scripts/kueue_v021_dra_release_kind_smoke.sh").read_text(encoding="utf-8")
+        script = root / "scripts/kueue_v021_capacity_kind_smoke.sh"
+        source = script.read_text(encoding="utf-8")
+        self.assertLess(parent.index("bash scripts/kueue_v021_dra_release_kind_smoke.sh"),
+                        parent.index("bash scripts/kueue_v021_capacity_kind_smoke.sh"))
+        self.assertIn("name: ccp-capacity.example.com/memory", config)
+        self.assertIn("allowMultipleAllocations: true", source)
+        self.assertIn("nodeSelector: {$selector: 'true'}", source)
+        self.assertIn(".status.allocation == null", source)
+        self.assertIn("queue_at 40 2", source)
+        self.assertIn("queue_at 48 2", source)
+        self.assertLess(source.index("capacity_candidate before"),
+                        source.index("capacity_candidate recovered"))
+        self.assertLess(source.index("capacity_candidate recovered"),
+                        source.index("delete job cap-a"))
+        self.assertLess(source.index("delete job cap-a"), source.index("capacity_candidate readmitted"))
+        self.assertIn("-test.run '^TestKueueV1Beta2CapacityQuotaKind$'", source)
+        env = dict(os.environ)
+        env.pop("CCP_DISPOSABLE_KIND_SMOKE", None)
+        result = subprocess.run(["bash", str(script)], env=env, capture_output=True,
+                                text=True, check=False)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("explicit disposable capacity fixture required", result.stderr)
+        env["CCP_DISPOSABLE_KIND_SMOKE"] = "1"
+        result = subprocess.run(["bash", str(script), "production", "/tmp/not-a-ccp-fixture"],
+                                env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("refusing non-disposable v0.21 context", result.stderr)
+
+    def test_target_script_refuses_without_explicit_opt_in(self):
+        script = WORKFLOW.parents[2] / "scripts" / "kueue_v021_kind_smoke.sh"
+        env = dict(os.environ)
+        env.pop("CCP_DISPOSABLE_KIND_SMOKE", None)
+        result = subprocess.run(["bash", str(script)], env=env, capture_output=True,
+                                text=True, check=False)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("explicit disposable opt-in required", result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
