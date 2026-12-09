@@ -10,7 +10,7 @@ import (
 
 // WeightInventory describes only the metadata of one complete, unquantized
 // Safetensors file. Payload content, model identity and runtime residency are
-// not authenticated. Packed quantization and sharded checkpoints are unsupported.
+// not authenticated. Packed quantization is unsupported.
 type WeightInventory struct {
 	Version, EvidenceStatus, HeaderSHA256, WeightFormat string
 	TensorCount, Parameters, PayloadBytes               uint64
@@ -21,9 +21,25 @@ type WeightInventory struct {
 // The expected header digest must come from an independent source. This is a
 // necessary stored-weight consistency check, not proof of checkpoint completeness.
 func VerifyWeightInventoryV1(r io.ReaderAt, size int64, digest, format string, expectedParameters uint64) (WeightInventory, error) {
+	if expectedParameters == 0 {
+		return WeightInventory{}, hfError("unsupported weight inventory input")
+	}
+	inventory, err := inspectWeightInventoryV1(r, size, digest, format, nil)
+	if err != nil {
+		return WeightInventory{}, err
+	}
+	if inventory.Parameters != expectedParameters {
+		return WeightInventory{}, hfError("weight inventory size or parameter mismatch")
+	}
+	return inventory, nil
+}
+
+// inspectWeightInventoryV1 shares the single-file parser with the sharded
+// inventory verifier. visit, when supplied, checks tensor ownership.
+func inspectWeightInventoryV1(r io.ReaderAt, size int64, digest, format string, visit func(string) bool) (WeightInventory, error) {
 	fail := func(reason string) (WeightInventory, error) { return WeightInventory{}, hfError(reason) }
 	dtype := map[string]string{"fp16": "F16", "bf16": "BF16", "fp32": "F32"}[format]
-	if r == nil || size < 8 || !hfHex(digest, 32) || dtype == "" || expectedParameters == 0 {
+	if r == nil || size < 8 || !hfHex(digest, 32) || dtype == "" {
 		return fail("unsupported weight inventory input")
 	}
 	width := uint64(2)
@@ -80,6 +96,9 @@ func VerifyWeightInventoryV1(r io.ReaderAt, size int64, digest, format string, e
 		if count > ^uint64(0)/width || end < start || end > payload || end-start != count*width || total > ^uint64(0)-count {
 			return fail("invalid tensor byte range")
 		}
+		if visit != nil && !visit(name) {
+			return fail("tensor absent from index or assigned to another shard")
+		}
 		total += count
 		spans = append(spans, span{start, end})
 	}
@@ -91,7 +110,7 @@ func VerifyWeightInventoryV1(r io.ReaderAt, size int64, digest, format string, e
 		}
 		cursor = s.end
 	}
-	if cursor != payload || total != expectedParameters || len(spans) == 0 {
+	if cursor != payload || len(spans) == 0 {
 		return fail("weight inventory size or parameter mismatch")
 	}
 	return WeightInventory{Version: "ccp/weight-inventory/v1", EvidenceStatus: "HEADER_ONLY", HeaderSHA256: digest, WeightFormat: format, TensorCount: uint64(len(spans)), Parameters: total, PayloadBytes: payload}, nil

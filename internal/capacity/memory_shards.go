@@ -1,0 +1,115 @@
+package capacity
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"sort"
+	"strings"
+	"unicode"
+)
+
+const maxWeightShards = 128
+
+// ShardedWeightExpectation binds caller-declared model identity and independent
+// index pin to the expected stored parameter count. It does not authenticate
+// the revision or prove that the checkpoint contains every required weight.
+type ShardedWeightExpectation struct {
+	ModelRevision, IndexSHA256, WeightFormat string
+	TotalParameters                          uint64
+}
+
+// WeightShard is an already opened file with an independently supplied header
+// pin. The verifier does not open paths or read tensor payloads.
+type WeightShard struct {
+	Reader       io.ReaderAt
+	Size         int64
+	HeaderSHA256 string
+}
+
+type WeightShardReport struct {
+	Name      string
+	Inventory WeightInventory
+}
+
+type ShardedWeightInventory struct {
+	Version, EvidenceStatus, ModelRevision, IndexSHA256, WeightFormat string
+	TensorCount, Parameters, PayloadBytes                             uint64
+	Shards                                                            []WeightShardReport
+}
+
+// VerifyShardedWeightInventoryV1 verifies one pinned Hugging Face weight index
+// against every supplied unquantized Safetensors header. Exact tensor ownership
+// is required in both directions. Only header-level evidence is returned.
+func VerifyShardedWeightInventoryV1(index []byte, expected ShardedWeightExpectation, shards map[string]WeightShard) (ShardedWeightInventory, error) {
+	fail := func(reason string) (ShardedWeightInventory, error) { return ShardedWeightInventory{}, hfError(reason) }
+	if len(index) == 0 || len(index) > MaxHFConfigBytes || !hfHex(expected.ModelRevision, 20) || !hfHex(expected.IndexSHA256, 32) || fmt.Sprintf("%x", sha256.Sum256(index)) != expected.IndexSHA256 || expected.TotalParameters == 0 || len(shards) == 0 || len(shards) > maxWeightShards {
+		return fail("invalid sharded inventory expectation")
+	}
+	fields, err := hfObject(index)
+	if err != nil {
+		return ShardedWeightInventory{}, err
+	}
+	if len(fields) != 2 {
+		return fail("unsupported weight index fields")
+	}
+	metadata, err := hfObject(fields["metadata"])
+	if err != nil {
+		return ShardedWeightInventory{}, err
+	}
+	var payload uint64
+	if !hfRead(metadata, "total_size", &payload) || payload == 0 {
+		return fail("missing or invalid index total_size")
+	}
+	mapping, err := hfObject(fields["weight_map"])
+	if err != nil || len(mapping) == 0 {
+		return fail("invalid weight_map")
+	}
+	remaining := make(map[string]string, len(mapping))
+	files := make(map[string]bool)
+	for tensor, raw := range mapping {
+		var file string
+		if tensor == "" || tensor == "__metadata__" || json.Unmarshal(raw, &file) != nil || len(file) <= len(".safetensors") || !strings.HasSuffix(file, ".safetensors") || strings.TrimSpace(file) != file || strings.ContainsAny(file, "/\\:") || strings.IndexFunc(file, unicode.IsControl) >= 0 {
+			return fail("invalid tensor or shard filename")
+		}
+		remaining[tensor] = file
+		files[file] = true
+	}
+	if len(files) != len(shards) {
+		return fail("shard set does not match index")
+	}
+	names := make([]string, 0, len(files))
+	for name := range files {
+		if _, ok := shards[name]; !ok {
+			return fail("missing indexed shard")
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := ShardedWeightInventory{Version: "ccp/sharded-weight-inventory/v1", EvidenceStatus: "HEADER_ONLY", ModelRevision: expected.ModelRevision, IndexSHA256: expected.IndexSHA256, WeightFormat: expected.WeightFormat}
+	for _, name := range names {
+		shard := shards[name]
+		inventory, err := inspectWeightInventoryV1(shard.Reader, shard.Size, shard.HeaderSHA256, expected.WeightFormat, func(tensor string) bool {
+			if remaining[tensor] != name {
+				return false
+			}
+			delete(remaining, tensor)
+			return true
+		})
+		if err != nil {
+			return ShardedWeightInventory{}, err
+		}
+		if inventory.Parameters > expected.TotalParameters-out.Parameters || inventory.PayloadBytes > payload-out.PayloadBytes {
+			return fail("aggregate parameter or byte count exceeds expectation")
+		}
+		out.Parameters += inventory.Parameters
+		out.PayloadBytes += inventory.PayloadBytes
+		out.TensorCount += inventory.TensorCount
+		out.Shards = append(out.Shards, WeightShardReport{Name: name, Inventory: inventory})
+	}
+	if len(remaining) != 0 || out.Parameters != expected.TotalParameters || out.PayloadBytes != payload {
+		return fail("incomplete tensor coverage or aggregate mismatch")
+	}
+	return out, nil
+}
