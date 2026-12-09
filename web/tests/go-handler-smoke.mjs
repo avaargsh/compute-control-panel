@@ -22,6 +22,10 @@ try {
     await contains("Demo 数据已加载");
     assert.equal(await evaluate("document.body.dataset.mode"), "demo");
     await absent("管理员登录");
+    await click("Workloads");
+    await contains("DEMO_UNSUPPORTED");
+    assert.equal(await evaluate("[...document.querySelectorAll('.workload-actions button')].length === 2 && [...document.querySelectorAll('.workload-actions button')].every(b => b.disabled)"), true);
+    assert.equal(await evaluate("performance.getEntriesByType('resource').some(e => new URL(e.name).pathname.startsWith('/api/v1/workloads'))"), false);
     await click("Clusters");
     await contains("demo-cpu-01");
     assert.equal((await rows()).length, 3);
@@ -54,6 +58,10 @@ try {
     assert.ok(session && session.httpOnly && session.secure && session.sameSite === "Strict");
     assert.equal(await evaluate("document.cookie"), "");
     assert.equal(await evaluate("localStorage.length + sessionStorage.length"), 0);
+    await click("Workloads");
+    await contains("API_UNAVAILABLE");
+    assert.equal(await evaluate("[...document.querySelectorAll('.workload-actions button')].length === 2 && [...document.querySelectorAll('.workload-actions button')].every(b => b.disabled)"), true);
+    assert.equal(await evaluate("performance.getEntriesByType('resource').some(e => new URL(e.name).pathname.startsWith('/api/v1/workloads'))"), false);
     await click("Clusters");
     await contains("browser-react-node");
     await contains("project-a");

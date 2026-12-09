@@ -132,6 +132,11 @@ try {
   const navigate = (path, base = origin) => browser.navigate(base + path);
   await navigate("/");
   await contains("Demo 数据已加载");
+  await click("Workloads");
+  await contains("DEMO_UNSUPPORTED");
+  await contains("未读取 Workload 列表，不代表零条记录");
+  assert.equal(await evaluate("[...document.querySelectorAll('.workload-actions button')].length === 2 && [...document.querySelectorAll('.workload-actions button')].every(b => b.disabled)"), true);
+  assert.equal(await evaluate("performance.getEntriesByType('resource').some(e => new URL(e.name).pathname.startsWith('/api/v1/workloads'))"), false);
   await click("Clusters");
   await contains("观察过期");
   await click("GPUs");
@@ -158,6 +163,10 @@ try {
   await fillLogin();
   await contains("Live 会话与项目范围已验证");
   assert.equal(await evaluate("document.cookie.includes('ccp_fixture') || localStorage.length || sessionStorage.length"), 0);
+  await click("Workloads");
+  await contains("API_UNAVAILABLE");
+  assert.equal(await evaluate("[...document.querySelectorAll('.workload-actions button')].length === 2 && [...document.querySelectorAll('.workload-actions button')].every(b => b.disabled)"), true);
+  assert.equal(await evaluate("performance.getEntriesByType('resource').some(e => new URL(e.name).pathname.startsWith('/api/v1/workloads'))"), false);
   await click("Clusters");
   await contains("fixture-worker");
   await click("GPUs");

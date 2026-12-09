@@ -138,3 +138,10 @@ td strong { display: block; color: #30445e; font-size: 10px; }
   .project-label { max-width: 125px; }
   .status-strip { gap: 8px 12px; }
 }
+
+.workload-access { padding: 18px 19px; }
+.workload-access .snapshot-facts { padding: 0 0 18px; }
+.workload-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+@media (max-width: 400px) {
+  .navigation { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
