@@ -18,6 +18,7 @@ const (
 	FailureIdentityBefore FailureStage = "GPU_IDENTITY_BEFORE"
 	FailureNVML           FailureStage = "GPU_NVML_FAILED"
 	FailureSMI            FailureStage = "GPU_SMI_FAILED"
+	FailureMetaXSMI       FailureStage = "GPU_METAX_SMI_FAILED"
 	FailureMismatch       FailureStage = "GPU_INVENTORY_MISMATCH"
 	FailurePodResources   FailureStage = "GPU_PODRESOURCES_FAILED"
 	FailureIdentityAfter  FailureStage = "GPU_IDENTITY_AFTER"
@@ -63,6 +64,8 @@ func PublicFailure(err error) (code, hint string) {
 			return string(failure.stage), "check the trusted NVML helper built from this candidate, driver availability and bounded output"
 		case FailureSMI:
 			return string(failure.stage), "check the trusted nvidia-smi executable, driver availability and bounded output"
+		case FailureMetaXSMI:
+			return string(failure.stage), "check the trusted absolute mx-smi executable, supported list format, driver availability and bounded output"
 		case FailureMismatch:
 			return string(failure.stage), "compare the independent expected UUID set and total memory across both collectors; no inventory was published"
 		case FailurePodResources:
