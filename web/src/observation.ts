@@ -165,19 +165,32 @@ export type QuantityState =
   | { kind: "UNVERIFIED"; reason: "MISSING_OR_INVALID_QUANTITY" }
   | { kind: "CONFLICT"; reason: "ALLOCATABLE_EXCEEDS_CAPACITY" };
 
+// Match the Node reader's uint64 bound, preserving the original decimal text.
+// Bound the significant digits before conversion to avoid unbounded BigInt work.
+function parseReportedQuantity(value: unknown): bigint | undefined {
+  if (typeof value !== "string" || !/^[0-9]+$/.test(value)) return undefined;
+  const digits = value.replace(/^0+/, "") || "0";
+  if (digits.length > 20) return undefined;
+  const parsed = BigInt(digits);
+  return parsed <= 18_446_744_073_709_551_615n ? parsed : undefined;
+}
+
 export function formatQuantity(value: string | undefined): string {
-  return typeof value === "string" && /^[0-9]+$/.test(value) ? value : "未上报或无效";
+  return value !== undefined && parseReportedQuantity(value) !== undefined ? value : "未上报或无效";
 }
 
 export function deriveQuantityState(quantity: ReportedQuantity | undefined): QuantityState {
   if (!isReportedQuantity(quantity) ||
-      !/^[A-Za-z0-9.-]+\/[A-Za-z0-9._-]+$/.test(quantity.resource_name) ||
-      !/^[0-9]+$/.test(quantity.capacity) ||
-      !/^[0-9]+$/.test(quantity.allocatable)) {
+      !/^[A-Za-z0-9.-]+\/[A-Za-z0-9._-]+$/.test(quantity.resource_name)) {
+    return { kind: "UNVERIFIED", reason: "MISSING_OR_INVALID_QUANTITY" };
+  }
+  const capacity = parseReportedQuantity(quantity.capacity);
+  const allocatable = parseReportedQuantity(quantity.allocatable);
+  if (capacity === undefined || allocatable === undefined) {
     return { kind: "UNVERIFIED", reason: "MISSING_OR_INVALID_QUANTITY" };
   }
 
-  if (BigInt(quantity.allocatable) > BigInt(quantity.capacity)) {
+  if (allocatable > capacity) {
     return { kind: "CONFLICT", reason: "ALLOCATABLE_EXCEEDS_CAPACITY" };
   }
   return {
