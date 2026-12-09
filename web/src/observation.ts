@@ -165,3 +165,17 @@ export function deriveQuantityState(quantity: ReportedQuantity | undefined): Qua
     allocatable: quantity.allocatable,
   };
 }
+
+// Individual reported counters remain evidence even when their pair is invalid.
+// Neither the pair nor these source fields establishes physical GPU identity.
+export function deriveGPUReportEvidence(item: ObservationItem) {
+  return {
+    quantity: deriveQuantityState(item.reported_quantity),
+    capacity: formatQuantity(item.reported_quantity?.capacity),
+    allocatable: formatQuantity(item.reported_quantity?.allocatable),
+    source: item.source || "未上报",
+    sourceRevision: item.source_revision || "未上报",
+    reasonCode: item.reason_code || "未上报",
+    message: item.message || "未上报",
+  };
+}

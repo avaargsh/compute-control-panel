@@ -210,3 +210,22 @@ it("marks expired observations stale without waiting for a network refresh", asy
   expect(await screen.findByText("来源报告正常")).toBeInTheDocument();
   expect(await screen.findByText("观察过期", {}, { timeout: 3000 })).toBeInTheDocument();
 });
+
+it("shows an individual zero and expandable GPU report evidence without claiming physical devices", async () => {
+  const gpu = {
+    ...demoSnapshot.items[1],
+    reported_quantity: { resource_name: "nvidia.com/gpu", capacity: "0", allocatable: "" },
+    source_revision: "42",
+    reason_code: "NODE_ALLOCATABLE_NOT_FREE_CAPACITY",
+  };
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ ...demoSnapshot, items: [gpu] })));
+  renderConsole("demo");
+  await screen.findByText("Demo 数据已加载");
+  fireEvent.click(screen.getByRole("button", { name: /GPUs/ }));
+  expect(await screen.findByText("0")).toBeInTheDocument();
+  expect(screen.getByText("未上报或无效")).toBeInTheDocument();
+  expect(screen.getByText("查看上报证据").closest("details")).not.toBeNull();
+  expect(screen.getByText("来源版本：42")).toBeInTheDocument();
+  expect(screen.getByText("诊断原因：NODE_ALLOCATABLE_NOT_FREE_CAPACITY")).toBeInTheDocument();
+  expect(screen.getByText("设备身份、型号、驱动、显存：未取得设备级证据")).toBeInTheDocument();
+});
