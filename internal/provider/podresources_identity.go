@@ -45,3 +45,12 @@ func (r *KubernetesObservationReader) CollectNodeNVIDIACapabilities(ctx context.
 	}
 	return gpuobservation.CollectNodeNVIDIACapabilities(ctx, r.read, nodeName, nodeUID, probe, smi, expected, maxAge)
 }
+
+// CollectNodeMetaXCapabilities reuses the origin-pinned GET-only reader.
+// Matching the configured device tuples does not attest the local host.
+func (r *KubernetesObservationReader) CollectNodeMetaXCapabilities(ctx context.Context, nodeName, nodeUID, executable string, expected []gpuobservation.MetaXDeviceBinding, maxAge time.Duration) (gpuobservation.NodeMetaXCapabilityObservation, error) {
+	if r == nil {
+		return gpuobservation.NodeMetaXCapabilityObservation{}, ErrInvalidKueueObservation
+	}
+	return gpuobservation.CollectNodeMetaXCapabilities(ctx, r.read, nodeName, nodeUID, executable, expected, maxAge)
+}
