@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { deriveDisplayStatus, deriveFreshness, nextFreshnessDelay, type ObservationItem } from "./observation";
+import { deriveDisplayStatus, deriveFreshness, nextFreshnessDelay, parseObservationTime, type ObservationItem } from "./observation";
 
 const item: ObservationItem = {
   project_id: "project-a", resource: { cluster_id: "cluster-a", kind: "Node", name: "node-a" },
@@ -36,4 +36,18 @@ it("ignores malformed timestamps and caps long browser timer delays", () => {
   const value = { ...item, observed_at: "2026-12-04", expires_at: "2030-12-04T00:00:00Z" };
   expect(nextFreshnessDelay([value], now)).toBe(2_147_483_647);
   expect(nextFreshnessDelay([item], new Date(NaN))).toBe(undefined);
+});
+
+it("treats Go zero time as missing observation evidence, including offset representations", () => {
+  for (const observed_at of ["0001-01-01T00:00:00Z", "0001-01-01T01:00:00+01:00", "0001-01-01T00:00:00.000000000Z"]) {
+    expect(parseObservationTime(observed_at)).toBe(undefined);
+    expect(deriveFreshness({ ...item, observed_at }, now)).toBe("UNKNOWN");
+    expect(deriveDisplayStatus({ ...item, observed_at, expires_at: "2026-12-04T00:00:29Z" }, now)).toBe("UNKNOWN");
+  }
+  expect(deriveFreshness({ ...item, expires_at: "0001-01-01T00:00:00Z" }, now)).toBe("UNKNOWN");
+});
+it("preserves nonzero instants and does not treat them as the missing-time sentinel", () => {
+  expect(parseObservationTime("0001-01-01T00:00:00.000000001Z")?.raw).toBe("0001-01-01T00:00:00.000000001Z");
+  expect(parseObservationTime(item.observed_at)?.raw).toBe(item.observed_at);
+  expect(deriveFreshness(item, now)).toBe("CURRENT");
 });
