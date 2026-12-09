@@ -56,3 +56,14 @@ it("projects only exposed fields and resolves latest allocation by exact ID", ()
   assert.equal("tenant_id" in result.workload, false);
   assert.equal("lease_owner" in result.operations[0], false);
 });
+
+it("distinguishes a resolved latest allocation from an absent reference", () => {
+  assert.equal(projectWorkloadDetail(payload, scope).latestAllocationEvidence, "PRESENT");
+  const result = projectWorkloadDetail({ ...payload, workload: { ...payload.workload, latest_allocation_id: undefined }, allocations: [] }, scope);
+  assert.equal(result.latestAllocationEvidence, "NOT_REFERENCED");
+  assert.equal(result.executionEvidence.release, "UNKNOWN");
+});
+it("distinguishes truncated history from a missing referenced allocation", () => {
+  assert.equal(projectWorkloadDetail({ ...payload, allocations: [], history_truncated: true }, scope).latestAllocationEvidence, "HISTORY_TRUNCATED");
+  assert.equal(projectWorkloadDetail({ ...payload, allocations: [] }, scope).latestAllocationEvidence, "REFERENCE_UNVERIFIED");
+});

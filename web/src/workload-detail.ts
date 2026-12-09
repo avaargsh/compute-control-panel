@@ -73,9 +73,14 @@ export function projectWorkloadDetail(value: unknown, scope: { projectID: string
     cleanup_required: row.cleanup_required === undefined ? false : flag(row.cleanup_required),
     reconcile_required: row.reconcile_required === undefined ? false : flag(row.reconcile_required),
   }), row => row.compute_operation_id);
+  const historyTruncated = flag(body.history_truncated);
+  const latestAllocation = allocations.find(row => row.allocation_id === workload.latest_allocation_id);
+  const latestAllocationEvidence = latestAllocation ? "PRESENT"
+    : workload.latest_allocation_id === undefined ? "NOT_REFERENCED"
+      : historyTruncated ? "HISTORY_TRUNCATED" : "REFERENCE_UNVERIFIED";
   return {
-    workload, allocations, operations, history_truncated: flag(body.history_truncated),
-    latestAllocation: allocations.find(row => row.allocation_id === workload.latest_allocation_id),
+    workload, allocations, operations, history_truncated: historyTruncated,
+    latestAllocation, latestAllocationEvidence,
     // This read contract provides persisted phases, not external evidence.
     executionEvidence: { queued: "UNKNOWN", admitted: "UNKNOWN", placed: "UNKNOWN", deviceAssigned: "UNKNOWN", running: "UNKNOWN", release: "UNKNOWN" } as const,
   };
