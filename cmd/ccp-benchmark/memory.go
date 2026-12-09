@@ -1,0 +1,159 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"flag"
+	"io"
+	"os"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/avaargsh/compute-control-panel/internal/capacity"
+)
+
+func readMemoryFile(path string) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > capacity.MaxHFConfigBytes {
+		return nil, errors.New("memory input must be a regular file of at most 1 MiB")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, capacity.MaxHFConfigBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > capacity.MaxHFConfigBytes {
+		return nil, errors.New("memory input exceeds 1 MiB")
+	}
+	return raw, nil
+}
+
+// Reject duplicate JSON fields (including case aliases accepted by Go structs)
+// before decoding the caller's manifest. Limit nested depth and reject trailing data.
+func checkMemoryJSON(d *json.Decoder, depth int) error {
+	if depth > 16 {
+		return errors.New("memory request nesting exceeds limit")
+	}
+	token, err := d.Token()
+	if err != nil {
+		return err
+	}
+	switch token {
+	case json.Delim('{'):
+		seen := map[string]bool{}
+		for d.More() {
+			key, err := d.Token()
+			if err != nil {
+				return err
+			}
+			name, ok := key.(string)
+			if !ok {
+				return errors.New("invalid memory request key")
+			}
+			name = strings.ToLower(name)
+			if seen[name] {
+				return errors.New("duplicate memory request key")
+			}
+			seen[name] = true
+			if err = checkMemoryJSON(d, depth+1); err != nil {
+				return err
+			}
+		}
+	case json.Delim('['):
+		for d.More() {
+			if err = checkMemoryJSON(d, depth+1); err != nil {
+				return err
+			}
+		}
+	default:
+		return nil
+	}
+	_, err = d.Token()
+	return err
+}
+
+func runMemory(args []string, out, diagnostic io.Writer) error {
+	flags := flag.NewFlagSet("ccp-benchmark memory", flag.ContinueOnError)
+	flags.SetOutput(diagnostic)
+	var config, request, weights, weightsDigest string
+	flags.StringVar(&config, "config", "", "pinned Hugging Face config.json")
+	flags.StringVar(&request, "request", "", "HFMemoryRequest JSON with explicit rank residency and runtime evidence references")
+	flags.StringVar(&weights, "weights", "", "optional unsharded unquantized Safetensors file")
+	flags.StringVar(&weightsDigest, "weights-header-sha256", "", "independently supplied SHA-256 of exact Safetensors header bytes")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if flags.NArg() != 0 || config == "" || request == "" {
+		return errors.New("-config and -request are required")
+	}
+	if (weights == "") != (weightsDigest == "") {
+		return errors.New("-weights and -weights-header-sha256 must be supplied together")
+	}
+	raw, err := readMemoryFile(config)
+	if err != nil {
+		return err
+	}
+	manifest, err := readMemoryFile(request)
+	if err != nil {
+		return err
+	}
+	if !utf8.Valid(manifest) {
+		return errors.New("invalid memory request encoding")
+	}
+	check := json.NewDecoder(bytes.NewReader(manifest))
+	check.UseNumber()
+	if err = checkMemoryJSON(check, 0); err != nil {
+		return err
+	}
+	if _, err = check.Token(); err != io.EOF {
+		return errors.New("trailing memory request data")
+	}
+	var req capacity.HFMemoryRequest
+	d := json.NewDecoder(bytes.NewReader(manifest))
+	d.DisallowUnknownFields()
+	if err = d.Decode(&req); err != nil {
+		return err
+	}
+	report, err := capacity.EstimateHFMemoryV1(raw, req)
+	if err != nil {
+		return err
+	}
+	if weights != "" {
+		info, err := os.Stat(weights)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return errors.New("weights must be a regular file")
+		}
+		f, err := os.Open(weights)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		info, err = f.Stat()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return errors.New("weights must be a regular file")
+		}
+		inventory, err := capacity.VerifyWeightInventoryV1(f, info.Size(), weightsDigest, req.WeightFormat, req.TotalParameters)
+		if err != nil {
+			return err
+		}
+		report.WeightInventory = &inventory
+	}
+	return json.NewEncoder(out).Encode(report)
+}

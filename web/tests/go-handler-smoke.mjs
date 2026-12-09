@@ -16,6 +16,14 @@ const { send, evaluate, contains, absent, click, exceptions, fillLogin } = brows
 const status = (path, options = {}) => evaluate(`fetch(${JSON.stringify(path)}, ${JSON.stringify(options)}).then(r => r.status)`);
 const rows = () => evaluate(`[...document.querySelectorAll("tbody tr")].map(row => [...row.cells].map(cell => cell.innerText))`);
 
+// Keep the actual read-only router aligned with the disabled Workloads page.
+// These are deliberate test-only reads, after checking no implicit UI request.
+async function assertUnmountedWorkloadReads(status) {
+  for (const path of ["/api/v1/workloads", "/api/v1/workloads/fixture-workload"]) {
+    assert.equal(await status(path), 404, "unmounted Workload read: " + path);
+  }
+}
+
 try {
   await browser.navigate(origin + "/");
   if (mode === "demo") {
@@ -26,6 +34,7 @@ try {
     await contains("DEMO_UNSUPPORTED");
     assert.equal(await evaluate("[...document.querySelectorAll('.workload-actions button')].length === 2 && [...document.querySelectorAll('.workload-actions button')].every(b => b.disabled)"), true);
     assert.equal(await evaluate("performance.getEntriesByType('resource').some(e => new URL(e.name).pathname.startsWith('/api/v1/workloads'))"), false);
+    await assertUnmountedWorkloadReads(status);
     await click("Clusters");
     await contains("demo-cpu-01");
     assert.equal((await rows()).length, 3);
@@ -62,6 +71,7 @@ try {
     await contains("API_UNAVAILABLE");
     assert.equal(await evaluate("[...document.querySelectorAll('.workload-actions button')].length === 2 && [...document.querySelectorAll('.workload-actions button')].every(b => b.disabled)"), true);
     assert.equal(await evaluate("performance.getEntriesByType('resource').some(e => new URL(e.name).pathname.startsWith('/api/v1/workloads'))"), false);
+    await assertUnmountedWorkloadReads(status);
     await click("Clusters");
     await contains("browser-react-node");
     await contains("project-a");
