@@ -54,6 +54,27 @@ func TestCanonicalTelemetry(t *testing.T) {
 			}
 		})
 	}
+	for _, field := range []string{"source", "domain"} {
+		t.Run("invalid UTF-8 "+field, func(t *testing.T) {
+			s := base
+			invalid := string([]byte{0xff})
+			if field == "source" {
+				s.SourceID = invalid
+			} else {
+				s.DomainID = invalid
+			}
+			if encoded, err := CanonicalTelemetry(s); !errors.Is(err, ErrInvalidTelemetry) || encoded != nil {
+				t.Fatalf("invalid identity must not produce canonical bytes: %v", err)
+			}
+		})
+	}
+	// Preserve valid Unicode identifiers exactly; no ASCII-only policy.
+	unicodeSample := base
+	unicodeSample.SourceID = "电表-1"
+	unicodeSample.DomainID = "机柜-1"
+	if encoded, err := CanonicalTelemetry(unicodeSample); err != nil || !bytes.Contains(encoded, []byte(unicodeSample.SourceID)) || !bytes.Contains(encoded, []byte(unicodeSample.DomainID)) {
+		t.Fatalf("valid Unicode identity changed: %v", err)
+	}
 	unavailable := base
 	unavailable.Quality = TelemetryUnavailable
 	unavailable.OperationalWatts = 0
