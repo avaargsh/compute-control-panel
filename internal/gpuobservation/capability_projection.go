@@ -33,6 +33,7 @@ type AcceleratorCapabilityObservation struct {
 type DeviceCapability struct {
 	Identity         *ReportedGPUIdentity `json:"identity,omitempty"`
 	Model            string               `json:"model,omitempty"`
+	DriverVersion    string               `json:"driver_version,omitempty"`
 	PCIBDF           string               `json:"pci_bdf,omitempty"`
 	Function         string               `json:"function,omitempty"`
 	TotalMemoryBytes *uint64              `json:"total_memory_bytes,omitempty,string"`
