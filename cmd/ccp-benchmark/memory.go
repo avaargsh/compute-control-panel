@@ -85,7 +85,7 @@ func runMemory(args []string, out, diagnostic io.Writer) error {
 	flags := flag.NewFlagSet("ccp-benchmark memory", flag.ContinueOnError)
 	flags.SetOutput(diagnostic)
 	var config, request, weights, weightsDigest, contentDigest string
-	var index, indexDigest, shardPins string
+	var index, indexDigest, shardPins, shardContentPins string
 	var estimateSHA256 bool
 	flags.StringVar(&config, "config", "", "pinned Hugging Face config.json")
 	flags.StringVar(&request, "request", "", "HFMemoryRequest JSON with explicit rank residency and runtime evidence references")
@@ -95,6 +95,7 @@ func runMemory(args []string, out, diagnostic io.Writer) error {
 	flags.StringVar(&index, "weights-index", "", "optional Hugging Face Safetensors index JSON")
 	flags.StringVar(&indexDigest, "weights-index-sha256", "", "independently supplied index SHA-256")
 	flags.StringVar(&shardPins, "weights-shard-pins", "", "JSON object mapping shard basenames to independently supplied header SHA-256")
+	flags.StringVar(&shardContentPins, "weights-shard-content-pins", "", "optional JSON mapping every shard basename to independent full-file SHA-256 (streams all bytes)")
 	flags.BoolVar(&estimateSHA256, "estimate-sha256", false, "print only the base estimate SHA-256 used by calibrate, after validating inputs")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -111,7 +112,7 @@ func runMemory(args []string, out, diagnostic io.Writer) error {
 	if contentDigest != "" && weights == "" {
 		return errors.New("-weights-sha256 requires single-file weights and header pin")
 	}
-	if index != "" || indexDigest != "" || shardPins != "" {
+	if index != "" || indexDigest != "" || shardPins != "" || shardContentPins != "" {
 		if index == "" || indexDigest == "" || shardPins == "" || weights != "" {
 			return errors.New("all three sharded weight flags are required and exclude single-file weights")
 		}
@@ -177,7 +178,7 @@ func runMemory(args []string, out, diagnostic io.Writer) error {
 		report.WeightInventory = &inventory
 	}
 	if index != "" {
-		inventory, err := readShardedWeights(index, indexDigest, shardPins, req)
+		inventory, err := readShardedWeights(index, indexDigest, shardPins, shardContentPins, req)
 		if err != nil {
 			return err
 		}

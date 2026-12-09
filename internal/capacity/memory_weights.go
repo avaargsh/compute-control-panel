@@ -125,7 +125,17 @@ func inspectWeightInventoryV1(r io.ReaderAt, size int64, digest, format string, 
 // checkpoint completeness or runtime residency.
 func VerifyWeightContentV1(r io.ReaderAt, size int64, headerDigest, contentDigest, format string, expectedParameters uint64) (WeightInventory, error) {
 	fail := func(reason string) (WeightInventory, error) { return WeightInventory{}, hfError(reason) }
-	if r == nil || size < 8 || !hfHex(headerDigest, 32) || !hfHex(contentDigest, 32) || expectedParameters == 0 {
+	if expectedParameters == 0 {
+		return fail("invalid weight content expectation")
+	}
+	return inspectWeightContentV1(r, size, headerDigest, contentDigest, format, expectedParameters, nil)
+}
+
+// inspectWeightContentV1 shares the streaming path with sharded inventory.
+// A zero expectedParameters leaves the total-count check to the shard caller.
+func inspectWeightContentV1(r io.ReaderAt, size int64, headerDigest, contentDigest, format string, expectedParameters uint64, visit func(string) bool) (WeightInventory, error) {
+	fail := func(reason string) (WeightInventory, error) { return WeightInventory{}, hfError(reason) }
+	if r == nil || size < 8 || !hfHex(headerDigest, 32) || !hfHex(contentDigest, 32) {
 		return fail("invalid weight content expectation")
 	}
 	hash := sha256.New()
@@ -145,9 +155,12 @@ func VerifyWeightContentV1(r io.ReaderAt, size int64, headerDigest, contentDiges
 	if _, err := io.ReadFull(stream, snapshot[8:]); err != nil {
 		return fail("unreadable weight content header")
 	}
-	inventory, err := VerifyWeightInventoryV1(bytes.NewReader(snapshot), size, headerDigest, format, expectedParameters)
+	inventory, err := inspectWeightInventoryV1(bytes.NewReader(snapshot), size, headerDigest, format, visit)
 	if err != nil {
 		return WeightInventory{}, err
+	}
+	if expectedParameters != 0 && inventory.Parameters != expectedParameters {
+		return fail("weight inventory size or parameter mismatch")
 	}
 	n, err := io.Copy(io.Discard, stream)
 	if err != nil || n != size-int64(len(snapshot)) {
