@@ -1,0 +1,63 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/avaargsh/compute-control-panel/internal/gpuobservation"
+)
+
+// Typed fixture tests the report boundary independently of the collector.
+func TestNodeMetaXStatusReport(t *testing.T) {
+	for _, name := range []string{"complete", "missing_status", "missing_confirmation", "status_before_list", "confirmation_before_status", "confirmation_after_node", "confirmation_expired", "version_mismatch", "missing_both", "unexpected_status"} {
+		t.Run(name, func(t *testing.T) {
+			start := time.Now().UTC().Add(-time.Second)
+			expires := start.Add(30 * time.Second)
+			id := gpuobservation.ReportedGPUIdentity{Vendor: "metax", UUID: "GPU-aaaaaaaa-0000-1111-2222-bbbbbbbbbbbb"}
+			first := gpuobservation.AcceleratorCapabilityObservation{Schema: gpuobservation.CapabilityObservationV0, Authority: "UNSIGNED_LOCAL", Vendor: "metax", Source: "mx-smi/-L", SourceVersion: "2.3.1", StartedAt: start, FinishedAt: start.Add(time.Millisecond), ExpiresAt: expires, Devices: []gpuobservation.DeviceCapability{{Model: "MXC500", PCIBDF: "0000:03:00.0", Function: "PF"}, {Identity: &id, Model: "MXC500", PCIBDF: "0000:03:00.1", Function: "VF"}}}
+			last := first
+			last.StartedAt = start.Add(4 * time.Millisecond)
+			last.FinishedAt = start.Add(5 * time.Millisecond)
+			last.ExpiresAt = last.StartedAt.Add(30 * time.Second)
+			status := gpuobservation.MetaXStatusSnapshot{SourceVersion: "2.3.1", DriverVersion: "2.16.0", MACAVersion: "3.0.0.8", StartedAt: start.Add(2 * time.Millisecond), FinishedAt: start.Add(3 * time.Millisecond), Devices: []gpuobservation.MetaXStatusDevice{{PCIBDF: "0000:03:00.0", TotalBytes: 1<<54 + 1}, {Index: 1, PCIBDF: "0000:03:00.1", TotalBytes: 1 << 36}}}
+			obs := gpuobservation.NodeMetaXCapabilityObservation{NodeName: "node-a", NodeUID: "uid-a", NodeResourceVersion: "rv-a", StartedAt: start, FinishedAt: start.Add(6 * time.Millisecond), ExpiresAt: expires, Capabilities: first, Status: &status, ListConfirmation: &last}
+			switch name {
+			case "missing_both":
+				obs.Status, obs.ListConfirmation = nil, nil
+			case "missing_status":
+				obs.Status = nil
+			case "missing_confirmation":
+				obs.ListConfirmation = nil
+			case "status_before_list":
+				status.StartedAt = start
+			case "confirmation_before_status":
+				last.StartedAt = status.StartedAt
+			case "confirmation_after_node":
+				last.FinishedAt = obs.FinishedAt.Add(time.Millisecond)
+			case "confirmation_expired":
+				last.ExpiresAt = start
+			case "version_mismatch":
+				status.SourceVersion = "2.2.6"
+			}
+			var out bytes.Buffer
+			err := runNodeMetaXReport(context.Background(), &out, "fixture-build", expectedMetaXFixture, name != "unexpected_status", func(context.Context, []gpuobservation.MetaXDeviceBinding, time.Duration) (gpuobservation.NodeMetaXCapabilityObservation, error) {
+				return obs, nil
+			})
+			if name == "complete" {
+				var report struct {
+					Observation gpuobservation.NodeMetaXCapabilityObservation `json:"node_capabilities"`
+				}
+				if err != nil || json.Unmarshal(out.Bytes(), &report) != nil || report.Observation.Status == nil || report.Observation.ListConfirmation == nil || report.Observation.Status.Devices[0].TotalBytes != 1<<54+1 || !bytes.Contains(out.Bytes(), []byte(`"total_memory_bytes":"18014398509481985"`)) {
+					t.Fatalf("invalid report: %s %v", out.String(), err)
+				}
+				return
+			}
+			if err == nil || out.Len() != 0 {
+				t.Fatalf("invalid status bracket published: err=%v bytes=%d", err, out.Len())
+			}
+		})
+	}
+}
