@@ -21,10 +21,21 @@ function flag(value: unknown): boolean {
   if (typeof value !== "boolean") return invalid();
   return value;
 }
-function timestamp(value: unknown): string {
+function timestamp(value: unknown) {
   const raw = text(value);
-  if (!Number.isFinite(Date.parse(raw))) return invalid();
-  return raw;
+  // The Go read handler formats RFC3339Nano. Date.parse alone also accepts
+  // incomplete dates, normalized invalid days and loses sub-ms precision.
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(raw);
+  if (!match) return invalid();
+  const [, y, m, d, h, min, sec, fraction = "", zone] = match;
+  const year = Number(y), month = Number(m), day = Number(d);
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  if (month < 1 || month > 12 || day < 1 || day > days[month - 1] ||
+      Number(h) > 23 || Number(min) > 59 || Number(sec) > 59) return invalid();
+  const milliseconds = Date.parse(`${y}-${m}-${d}T${h}:${min}:${sec}${zone}`);
+  if (!Number.isFinite(milliseconds)) return invalid();
+  return { raw, nanos: BigInt(milliseconds) * 1_000_000n + BigInt(fraction.padEnd(9, "0")) };
 }
 function phase<T extends string>(value: unknown, known: readonly T[]): T | "UNKNOWN" {
   const raw = text(value);
@@ -47,13 +58,15 @@ export function projectWorkloadDetail(value: unknown, scope: { projectID: string
   const raw = record(body.workload);
   if (text(raw.project_id) !== text(scope.projectID) || text(raw.workload_id) !== text(scope.workloadID)) return invalid();
   const generation = positiveInteger(raw.desired_generation);
+  const created = timestamp(raw.created_at), updated = timestamp(raw.updated_at);
+  if (updated.nanos < created.nanos) return invalid();
   const workload = {
     workload_id: text(raw.workload_id), project_id: text(raw.project_id),
     desired_generation: generation, version: positiveInteger(raw.version),
     desired_state: phase(raw.desired_state, ["ACTIVE", "DELETE_REQUESTED"] as const),
     observed_phase: phase(raw.observed_phase, workloadPhases),
     latest_allocation_id: raw.latest_allocation_id === undefined ? undefined : text(raw.latest_allocation_id),
-    created_at: timestamp(raw.created_at), updated_at: timestamp(raw.updated_at),
+    created_at: created.raw, updated_at: updated.raw,
   };
   const historyGeneration = (value: unknown) => {
     const item = positiveInteger(value);
