@@ -473,5 +473,52 @@ func checkFacilityPermitEarlyExpiryNegativeControl(t *testing.T, ctx context.Con
 	if changed, err := r.commitFacilityCandidate(ctx, loser); changed || !errors.Is(err, ErrIdempotencyConflict) {
 		t.Fatalf("late hold legacy promotion: changed=%v err=%v", changed, err)
 	}
+	// Re-read the accounting projection after the rejected promotion and
+	// historical replay. A retained hold must still consume its full share
+	// of every shared and private domain; existence of rows alone is not enough.
+	winnerDemands, err := canonicalFacilityDemands(winner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := make(map[facility.Domain]int64, len(winnerDemands)+len(demands))
+	for _, d := range winnerDemands {
+		expected[d.Domain] += d.Watts
+	}
+	for _, d := range demands {
+		expected[d.Domain] += d.Watts
+	}
+	audit, err := admin.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer audit.Rollback()
+	shared := make(map[facility.ConstraintKind]bool)
+	for _, d := range demands {
+		locked, err := lockFacilityDomain(ctx, audit, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := readFacilityDomainCharges(ctx, audit, d, &locked.snapshot); err != nil {
+			t.Fatal(err)
+		}
+		want := expected[d.Domain]
+		budget, err := facility.EvaluateBudget(locked.snapshot)
+		if err != nil || locked.snapshot.OperationalWatts != 20000 ||
+			locked.snapshot.ReservedWatts != want || locked.snapshot.CommittedWatts != 0 ||
+			budget.AvailableWatts != 20000-want || budget.DeficitWatts != 0 {
+			t.Fatalf("retained hold accounting domain=%+v reserved=%d committed=%d budget=%+v want=%d err=%v",
+				d.Domain, locked.snapshot.ReservedWatts, locked.snapshot.CommittedWatts, budget, want, err)
+		}
+		if want == 16000 {
+			shared[d.Domain.Kind] = true
+		}
+	}
+	if !shared[facility.Power] || !shared[facility.Cooling] {
+		t.Fatal("expected shared power and cooling domains in retained hold fixture")
+	}
+	if err := audit.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	t.Log("facility_retained_hold_accounting=PASS postgres=real shared_held=16000 shared_available=4000 production=false")
 	t.Log("facility_reservation_permit_early_expiry_negative_control=REPRODUCED postgres=real login=restricted early_constraints=accepted commit_after_expiry=accepted hold_retained=true legacy_promotion=denied safe=false production=false")
 }
