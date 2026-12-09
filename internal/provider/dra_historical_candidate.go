@@ -12,7 +12,7 @@ func ResolveDRAHistoricalCandidate(
 	ctx context.Context,
 	tenantID, providerID string,
 	event DRAUnprepareEvent,
-	lookup func(string, string, DRAUnprepareEvent) (KueuePreDeleteDRASnapshot, bool, error),
+	lookup func(context.Context, string, string, DRAUnprepareEvent) (KueuePreDeleteDRASnapshot, bool, error),
 	load func(context.Context, KueuePreDeleteDRASnapshot) (ReleaseEvidenceCandidate, error),
 ) (ReleaseEvidenceCandidate, error) {
 	var zero ReleaseEvidenceCandidate
@@ -23,7 +23,7 @@ func ResolveDRAHistoricalCandidate(
 	if err := ctx.Err(); err != nil {
 		return zero, err
 	}
-	snapshot, found, err := lookup(tenantID, providerID, event)
+	snapshot, found, err := lookup(ctx, tenantID, providerID, event)
 	if err != nil {
 		return zero, err
 	}

@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,19 +12,87 @@ import (
 	"time"
 )
 
+// This structural snapshot fixture deliberately contains no Allocation,
+// operation journal or release authorization data.
+func releaseSnapshotHistoryFixture() (KueueQueueBindingEvidence, DRAPodClaimObservation) {
+	queue := previousReservedQueue()
+	queue.Stage = KueuePodPlaced
+	queue.Job.TenantID, queue.Job.JobTenantID = "tenant-a", "tenant-a"
+	queue.Job.WorkloadID, queue.Job.JobWorkloadID = "workload-a", "workload-a"
+	queue.Job.DesiredGeneration, queue.Job.JobDesiredGeneration = 7, 7
+	queue.Job.Pod = KubernetesResourceRef{
+		Namespace: "tenant-a", Name: "gpu-pod-a", UID: "pod-uid-a", ResourceVersion: "221",
+	}
+	queue.Job.PodScheduled = true
+	queue.Job.PodOwnerJobUID = queue.Job.Job.UID
+	queue.Job.PodNodeName = "gpu-node-a"
+	queue.Job.KueueAdmitted = true
+	queue.Job.KueueAdmissionCondition = KueueConditionEvidence{Status: "True"}
+	claim := previousDRAClaimAllocation()
+	claim.Device.ShareID = ""
+	return queue, DRAPodClaimObservation{
+		Pod: queue.Job.Pod, NodeName: queue.Job.PodNodeName,
+		PodClaimAlias: "gpu", ConsumerContainer: "worker", Claim: claim,
+	}
+}
+
+func releaseSnapshotAPIResponse(version, kind, body string) string {
+	if version == KueueAPIV1Beta2 {
+		return candidateTypedJSON(kind, body)
+	}
+	return body
+}
+
+func readReleaseSnapshotForTest(t *testing.T, server *httptest.Server, version string,
+	queue KueueQueueBindingEvidence, podClaim DRAPodClaimObservation,
+) (KubernetesReleaseSnapshot, error) {
+	t.Helper()
+	client := server.Client()
+	client.Timeout = 3 * time.Second
+	if version == KueueAPIV1Beta2 {
+		reader, err := NewKueueV1Beta2QueueCandidate(server.URL, client)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := reader.ReadReleaseSnapshot(context.Background(),
+			KueueV1Beta2QueueBindingCandidate{APIVersion: version, Binding: queue}, podClaim)
+		if err == nil && result.APIVersion != version {
+			t.Fatal("candidate lost the explicit API pin")
+		}
+		if err != nil && result != (KueueV1Beta2ReleaseSnapshotCandidate{}) {
+			t.Fatal("candidate returned partial evidence")
+		}
+		return result.Snapshot, err
+	}
+	reader, err := NewKubernetesObservationReader(server.URL, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return reader.ObserveKubernetesReleaseSnapshot(context.Background(), queue, podClaim)
+}
+
 // The API fixture is not a driver or kubelet deallocation receipt. The
 // production-facing observer must return no composite snapshot on any drift.
 func TestReleaseKubernetesSnapshotRejectsCrossSourceDrift(t *testing.T) {
-	cases := []struct {
-		name       string
-		afterPod   string
-		afterClaim string
-		afterQueue string
+	for _, version := range []string{KueueAPIV1Beta1, KueueAPIV1Beta2} {
+		t.Run(version, func(t *testing.T) { testReleaseKubernetesSnapshotRejectsCrossSourceDrift(t, version) })
+	}
+}
+
+func testReleaseKubernetesSnapshotRejectsCrossSourceDrift(t *testing.T, version string) {
+	type snapshotCase struct {
+		name           string
+		afterPod       string
+		afterClaim     string
+		afterQueue     string
+		afterWorkloads string
+		wrongQueueType bool
 		// A required authority is unavailable from the very first sweep.
 		initial string
 		mutate  func(*KueueQueueBindingEvidence, *DRAPodClaimObservation)
 		valid   bool
-	}{
+	}
+	cases := []snapshotCase{
 		{name: "two stable rounds of three structural source observations", valid: true},
 		{name: "G06 Pod UID still present while other sources appear clear", initial: "pod"},
 		{name: "G06 Kueue quota still reserved while other sources appear clear", initial: "quota"},
@@ -31,6 +100,7 @@ func TestReleaseKubernetesSnapshotRejectsCrossSourceDrift(t *testing.T) {
 		{name: "Pod returns between source rounds", afterPod: strings.Replace(absentPodList, "[]", "["+priorPodJSON+"]", 1)},
 		{name: "Pod list resourceVersion changes between rounds", afterPod: strings.Replace(absentPodList, "300", "301", 1)},
 		{name: "quota resumes between source rounds", afterQueue: strings.Replace(clearedClusterQueue, "\"reservingWorkloads\":0", "\"reservingWorkloads\":1", 1)},
+		{name: "Workload list revision changes between source rounds", afterWorkloads: strings.Replace(clearedWorkloadList, `"70"`, `"71"`, 1)},
 		{name: "Claim status becomes allocated between rounds", afterClaim: "allocated"},
 		{name: "Pod identity differs from the historical Kueue Pod", mutate: func(q *KueueQueueBindingEvidence, p *DRAPodClaimObservation) {
 			p.Pod.UID = "successor"
@@ -45,9 +115,15 @@ func TestReleaseKubernetesSnapshotRejectsCrossSourceDrift(t *testing.T) {
 			q.Stage = KueueAdmitted
 		}},
 	}
+	if version == KueueAPIV1Beta2 {
+		cases = append(cases,
+			snapshotCase{name: "missing v1beta2 items in second sweep", afterWorkloads: strings.Replace(clearedWorkloadList, `,"items":[]`, "", 1)},
+			snapshotCase{name: "wrong v1beta2 queue type in second sweep", wrongQueueType: true},
+		)
+	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var podReads, claimReads, cqReads, writes atomic.Int32
+			var podReads, claimReads, cqReads, workloadReads, writes atomic.Int32
 			claimCleared := clearedDRAClaimJSON(t, nil)
 			claimAllocated := draModifiedFixture(t, nil)
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -68,11 +144,15 @@ func TestReleaseKubernetesSnapshotRejectsCrossSourceDrift(t *testing.T) {
 						value = tc.afterPod
 					}
 					_, _ = fmt.Fprint(w, value)
-				case "/apis/kueue.x-k8s.io/v1beta1/namespaces/tenant-a/workloads":
-					_, _ = fmt.Fprint(w, clearedWorkloadList)
-				case "/apis/kueue.x-k8s.io/v1beta1/namespaces/tenant-a/localqueues/lq-a":
-					_, _ = fmt.Fprint(w, queueLocalJSON)
-				case "/apis/kueue.x-k8s.io/v1beta1/clusterqueues/cq-a":
+				case "/apis/kueue.x-k8s.io/" + version + "/namespaces/tenant-a/workloads":
+					value := clearedWorkloadList
+					if workloadReads.Add(1) > 2 && tc.afterWorkloads != "" {
+						value = tc.afterWorkloads
+					}
+					_, _ = fmt.Fprint(w, releaseSnapshotAPIResponse(version, "WorkloadList", value))
+				case "/apis/kueue.x-k8s.io/" + version + "/namespaces/tenant-a/localqueues/lq-a":
+					_, _ = fmt.Fprint(w, releaseSnapshotAPIResponse(version, "LocalQueue", queueLocalJSON))
+				case "/apis/kueue.x-k8s.io/" + version + "/clusterqueues/cq-a":
 					n := cqReads.Add(1)
 					value := clearedClusterQueue
 					if tc.initial == "quota" {
@@ -80,6 +160,10 @@ func TestReleaseKubernetesSnapshotRejectsCrossSourceDrift(t *testing.T) {
 					}
 					if n > 2 && tc.afterQueue != "" {
 						value = tc.afterQueue
+					}
+					value = releaseSnapshotAPIResponse(version, "ClusterQueue", value)
+					if n > 2 && tc.wrongQueueType {
+						value = strings.Replace(value, "v1beta2", "v1beta1", 1)
 					}
 					_, _ = fmt.Fprint(w, value)
 				case "/apis/resource.k8s.io/v1/namespaces/tenant-a/resourceclaims/gpu-claim-a":
@@ -98,18 +182,11 @@ func TestReleaseKubernetesSnapshotRejectsCrossSourceDrift(t *testing.T) {
 				}
 			}))
 			defer srv.Close()
-			client := srv.Client()
-			client.Timeout = 3 * time.Second
-			reader, err := NewKubernetesObservationReader(srv.URL, client)
-			if err != nil {
-				t.Fatal(err)
-			}
-			historical := releaseCandidateFixture()
-			queue, podClaim := historical.PriorQueue, historical.PriorPodClaim
+			queue, podClaim := releaseSnapshotHistoryFixture()
 			if tc.mutate != nil {
 				tc.mutate(&queue, &podClaim)
 			}
-			got, err := reader.ObserveKubernetesReleaseSnapshot(context.Background(), queue, podClaim)
+			got, err := readReleaseSnapshotForTest(t, srv, version, queue, podClaim)
 			if tc.valid {
 				if err != nil || got.PodAbsent.PreviousPod != queue.Job.Pod ||
 					got.PodAbsent.PodListResourceVersion != "300" ||
@@ -132,6 +209,12 @@ func TestReleaseKubernetesSnapshotRejectsCrossSourceDrift(t *testing.T) {
 }
 
 func TestReleaseSnapshotDeletedClaimRequiresTwoCompleteStableLISTSweeps(t *testing.T) {
+	for _, version := range []string{KueueAPIV1Beta1, KueueAPIV1Beta2} {
+		t.Run(version, func(t *testing.T) { testReleaseSnapshotDeletedClaimRequiresTwoCompleteStableLISTSweeps(t, version) })
+	}
+}
+
+func testReleaseSnapshotDeletedClaimRequiresTwoCompleteStableLISTSweeps(t *testing.T, version string) {
 	// The Claim is already gone; GET by name cannot prove UID absence.
 	// Only two complete LISTs per sweep may establish API-object absence.
 	// This never proves NodeUnprepare or GPU deallocation.
@@ -171,13 +254,13 @@ func TestReleaseSnapshotDeletedClaimRequiresTwoCompleteStableLISTSweeps(t *testi
 				case "/api/v1/namespaces/tenant-a/pods":
 					podReads.Add(1)
 					_, _ = fmt.Fprint(w, absentPodList)
-				case "/apis/kueue.x-k8s.io/v1beta1/namespaces/tenant-a/workloads":
-					_, _ = fmt.Fprint(w, clearedWorkloadList)
-				case "/apis/kueue.x-k8s.io/v1beta1/namespaces/tenant-a/localqueues/lq-a":
-					_, _ = fmt.Fprint(w, queueLocalJSON)
-				case "/apis/kueue.x-k8s.io/v1beta1/clusterqueues/cq-a":
+				case "/apis/kueue.x-k8s.io/" + version + "/namespaces/tenant-a/workloads":
+					_, _ = fmt.Fprint(w, releaseSnapshotAPIResponse(version, "WorkloadList", clearedWorkloadList))
+				case "/apis/kueue.x-k8s.io/" + version + "/namespaces/tenant-a/localqueues/lq-a":
+					_, _ = fmt.Fprint(w, releaseSnapshotAPIResponse(version, "LocalQueue", queueLocalJSON))
+				case "/apis/kueue.x-k8s.io/" + version + "/clusterqueues/cq-a":
 					cqReads.Add(1)
-					_, _ = fmt.Fprint(w, clearedClusterQueue)
+					_, _ = fmt.Fprint(w, releaseSnapshotAPIResponse(version, "ClusterQueue", clearedClusterQueue))
 				case "/apis/resource.k8s.io/v1/namespaces/tenant-a/resourceclaims/gpu-claim-a":
 					n := claimGETs.Add(1)
 					if tc.getHTTPStatus != 0 {
@@ -209,19 +292,11 @@ func TestReleaseSnapshotDeletedClaimRequiresTwoCompleteStableLISTSweeps(t *testi
 				}
 			}))
 			defer srv.Close()
-			client := srv.Client()
-			client.Timeout = 3 * time.Second
-			reader, err := NewKubernetesObservationReader(srv.URL, client)
-			if err != nil {
-				t.Fatal(err)
-			}
-			candidate := releaseCandidateFixture()
-			got, err := reader.ObserveKubernetesReleaseSnapshot(
-				context.Background(), candidate.PriorQueue, candidate.PriorPodClaim,
-			)
+			queue, podClaim := releaseSnapshotHistoryFixture()
+			got, err := readReleaseSnapshotForTest(t, srv, version, queue, podClaim)
 			if tc.valid {
 				if err != nil || got.PodAbsent.PreviousPod.UID != "pod-uid-a" ||
-					got.QuotaCleared.PreviousWorkload.UID != candidate.PriorQueue.Job.KueueWorkload.UID ||
+					got.QuotaCleared.PreviousWorkload.UID != queue.Job.KueueWorkload.UID ||
 					got.ClaimAbsent.PreviousClaim.UID != "claim-uid-a" ||
 					got.ClaimAbsent.ClaimListResourceVersion != "440" ||
 					got.ClaimUnallocated != (DRAClaimUnallocatedObservation{}) ||
@@ -240,5 +315,43 @@ func TestReleaseSnapshotDeletedClaimRequiresTwoCompleteStableLISTSweeps(t *testi
 				t.Fatal("release observer made a mutating Kubernetes request")
 			}
 		})
+	}
+}
+
+func TestV1Beta2ReleaseSnapshotCannotEnterLegacyReaderOrAcceptWrongHistoryPin(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.Error(w, "unexpected API read", http.StatusInternalServerError)
+	}))
+	defer server.Close()
+	client := server.Client()
+	client.Timeout = time.Second
+	reader, err := newKubernetesObservationReaderForVersion(server.URL, client, KueueAPIV1Beta2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue, podClaim := releaseSnapshotHistoryFixture()
+	if got, err := reader.ObserveKubernetesReleaseSnapshot(context.Background(), queue, podClaim); !errors.Is(err, ErrUncorrelatedReleaseEvidence) || got != (KubernetesReleaseSnapshot{}) {
+		t.Fatalf("legacy reader accepted v1beta2: %+v %v", got, err)
+	}
+	candidate, err := NewKueueV1Beta2QueueCandidate(server.URL, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range []string{"", KueueAPIV1Beta1, "v1beta3"} {
+		if got, err := candidate.ReadReleaseSnapshot(context.Background(),
+			KueueV1Beta2QueueBindingCandidate{APIVersion: version, Binding: queue}, podClaim); !errors.Is(err, ErrUncorrelatedReleaseEvidence) || got != (KueueV1Beta2ReleaseSnapshotCandidate{}) {
+			t.Fatalf("wrong historical API pin accepted: %+v %v", got, err)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got, err := candidate.ReadReleaseSnapshot(ctx,
+		KueueV1Beta2QueueBindingCandidate{APIVersion: KueueAPIV1Beta2, Binding: queue}, podClaim); !errors.Is(err, context.Canceled) || got != (KueueV1Beta2ReleaseSnapshotCandidate{}) {
+		t.Fatalf("cancelled candidate did not stop safely: %+v %v", got, err)
+	}
+	if requests.Load() != 0 {
+		t.Fatalf("invalid or cancelled release reader performed %d API calls", requests.Load())
 	}
 }
