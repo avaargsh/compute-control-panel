@@ -27,6 +27,9 @@ func run(args []string, out, diagnostic io.Writer) error {
 	if len(args) > 0 && args[0] == "scan" {
 		return runScan(args[1:], out, diagnostic)
 	}
+	if len(args) > 0 && args[0] == "calibrate" {
+		return runCalibrate(args[1:], out, diagnostic)
+	}
 	var path string
 	var expected rawbenchmark.Expectation
 	flags := flag.NewFlagSet("ccp-benchmark", flag.ContinueOnError)
@@ -38,7 +41,7 @@ func run(args []string, out, diagnostic io.Writer) error {
 	flags.StringVar(&expected.ModelRevision, "model-revision", "", "expected model revision")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			fmt.Fprintln(diagnostic, "Use ccp-benchmark memory -help for analytical memory estimates; scan -help for nominal SLO reports.")
+			fmt.Fprintln(diagnostic, "Use ccp-benchmark memory -help for analytical memory estimates; scan -help for nominal SLO reports; calibrate -help for sampled memory comparison.")
 			return nil
 		}
 		return err
