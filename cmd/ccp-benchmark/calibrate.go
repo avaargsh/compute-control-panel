@@ -1,0 +1,78 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"time"
+	"unicode/utf8"
+
+	"github.com/avaargsh/compute-control-panel/internal/capacity"
+)
+
+func readCalibrationJSON(path string, dst any) error {
+	raw, err := readScanFile(path, capacity.MaxHFConfigBytes)
+	if err != nil {
+		return err
+	}
+	if !utf8.Valid(raw) {
+		return errors.New("invalid calibration input encoding")
+	}
+	check := json.NewDecoder(bytes.NewReader(raw))
+	check.UseNumber()
+	if err := checkMemoryJSON(check, 0); err != nil {
+		return err
+	}
+	if _, err := check.Token(); err != io.EOF {
+		return errors.New("trailing calibration input data")
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	return d.Decode(dst)
+}
+
+func runCalibrate(args []string, out, diagnostic io.Writer) error {
+	flags := flag.NewFlagSet("ccp-benchmark calibrate", flag.ContinueOnError)
+	flags.SetOutput(diagnostic)
+	var config, request, observation, asOfText string
+	var maxAge time.Duration
+	flags.StringVar(&config, "config", "", "pinned Hugging Face config.json")
+	flags.StringVar(&request, "request", "", "original HFMemoryRequest JSON")
+	flags.StringVar(&observation, "observation", "", "HFMemoryPeakObservation JSON; EstimateSHA256 pins the base memory report without optional WeightInventory or trailing newline")
+	flags.StringVar(&asOfText, "as-of", "", "explicit evaluation timestamp (RFC3339)")
+	flags.DurationVar(&maxAge, "max-age", 0, "maximum allowed observation age (e.g. 1h)")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintln(diagnostic, "Offline, UNATTESTED comparison only; not physical capacity or admission evidence.")
+			return nil
+		}
+		return err
+	}
+	if flags.NArg() != 0 || config == "" || request == "" || observation == "" || asOfText == "" || maxAge <= 0 {
+		return errors.New("-config, -request, -observation, -as-of and positive -max-age are required")
+	}
+	asOf, err := time.Parse(time.RFC3339Nano, asOfText)
+	if err != nil {
+		return errors.New("invalid -as-of timestamp")
+	}
+	raw, err := readScanFile(config, capacity.MaxHFConfigBytes)
+	if err != nil {
+		return err
+	}
+	var req capacity.HFMemoryRequest
+	if err := readCalibrationJSON(request, &req); err != nil {
+		return fmt.Errorf("invalid calibration request: %w", err)
+	}
+	var obs capacity.HFMemoryPeakObservation
+	if err := readCalibrationJSON(observation, &obs); err != nil {
+		return fmt.Errorf("invalid peak observation: %w", err)
+	}
+	report, err := capacity.CalibrateHFMemoryV1(raw, req, obs, asOf, maxAge)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(out).Encode(report)
+}

@@ -10,7 +10,7 @@
 # Go 1.27.0 or newer. Local targets use the SDK already selected on PATH.
 override export GOTOOLCHAIN := local
 
-.PHONY: help build build-react package lint test demo clean
+.PHONY: help build build-react build-benchmark package lint test demo clean
 
 # Keep build and clean inside the documented repository-local output directory.
 override BIN_DIR := bin
@@ -29,6 +29,7 @@ help:
 	@echo "               VERSION defaults to git describe --tags --always --dirty, or dev when git is unavailable."
 	@echo "               Override with: make build VERSION=<version>"
 	@printf '%s\n' "  make build-react - build opt-in embedded React Console binaries in $(BIN_DIR)/react/ (run npm ci in web/ first)" "  make package - build an unsigned native Linux candidate bundle in dist/ (clean source, no bin/)"
+	@echo "  make build-benchmark - compile offline report CLI into $(BIN_DIR)/ (not included in candidate package)"
 	@echo "  make lint   - gofmt -l ., go vet ./..., and go mod verify (no database, no cluster)"
 	@echo "  make test   - go test -race -count=1 ./... (PostgreSQL tests skip without DATABASE_URL)"
 	@echo "  make demo   - synthetic Demo Console on 127.0.0.1:8081 (loopback only, not authenticated)"
@@ -42,6 +43,14 @@ build:
 	  for binary in ccp-demo ccp-console compute-control-panel migrate kueue-observe ccp-pd-cleanup; do \
 	    go build -ldflags "$$flags" -o "$(BIN_DIR)/$$binary" "./cmd/$$binary"; \
 	  done
+
+# Opt-in source build; keep the ordinary native archive contract unchanged.
+build-benchmark:
+	@set -e; \
+	  build_date=$$(sh scripts/build-date.sh); \
+	  mkdir -p $(BIN_DIR); \
+	  flags='$(LDFLAGS) -X github.com/avaargsh/compute-control-panel/internal/buildinfo.Date='"$$build_date"; \
+	  CGO_ENABLED=0 GOWORK=off go build -mod=readonly -ldflags "$$flags" -o "$(BIN_DIR)/ccp-benchmark" ./cmd/ccp-benchmark
 
 package:
 	@bash scripts/package-candidate.sh

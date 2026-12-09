@@ -254,6 +254,47 @@ jobs:
           python3 scripts/test-release-bundle.py
           python3 scripts/test-collect-candidate-sbom.py
           printf 'release_contract_tests=PASS source_sha=%s\n' "$EXPECTED_SOURCE_SHA"
+      - name: Verify opt-in Benchmark source build (not a release artifact)
+        shell: bash
+        env:
+          EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          GOTOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_SHA"
+          test "$(go env GOVERSION)" = go1.27.4
+          test ! -L bin
+          binary=bin/ccp-benchmark
+          test ! -e "$binary" && test ! -L "$binary"
+          work="$(mktemp -d)"
+          trap 'rm -f -- "$binary"; rm -rf -- "$work"' EXIT
+          export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
+          version="benchmark-preview-$EXPECTED_SOURCE_SHA"
+          build_date="$(sh scripts/build-date.sh)"
+          make build-benchmark VERSION="$version"
+          expected="ccp-benchmark $version (commit $EXPECTED_SOURCE_SHA, built $build_date)"
+          test "$("$binary" -version)" = "$expected"
+          test "$("$binary" --version)" = "$expected"
+          go version -m "$binary" > "$work/buildinfo"
+          grep -F "vcs.revision=$EXPECTED_SOURCE_SHA" "$work/buildinfo"
+          grep -F 'vcs.modified=false' "$work/buildinfo"
+          grep -F 'CGO_ENABLED=0' "$work/buildinfo"
+          "$binary" -help > "$work/out" 2> "$work/err"
+          test ! -s "$work/out"
+          for mode in memory scan calibrate; do
+            "$binary" "$mode" -help > "$work/out" 2> "$work/err"
+            test ! -s "$work/out"
+            if "$binary" "$mode" > "$work/out" 2> "$work/err"; then
+              echo "unexpected acceptance of missing $mode inputs" >&2; exit 1
+            fi
+            test ! -s "$work/out"
+          done
+          if "$binary" --version extra > "$work/out" 2> "$work/err"; then
+            echo 'unexpected acceptance of mixed version arguments' >&2; exit 1
+          fi
+          test ! -s "$work/out"
+          git diff --exit-code -- go.mod go.sum
+          printf 'benchmark_source_build=PASS source_sha=%s version=verified modes=report,memory,scan,calibrate packaged=false production=false\n' "$EXPECTED_SOURCE_SHA"
       - name: Rehearse real Go release packaging in isolated local Git fixture (not for distribution)
         shell: bash
         env:

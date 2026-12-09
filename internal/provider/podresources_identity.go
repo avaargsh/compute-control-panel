@@ -36,3 +36,12 @@ func (r *KubernetesObservationReader) CollectScopedNodeGPUObservation(ctx contex
 	}
 	return gpuobservation.CollectScopedNodeGPUObservation(ctx, r.read, reader, cfg)
 }
+
+// CollectNodeNVIDIACapabilities uses the same origin-pinned GET-only reader
+// and the existing multi-source Node bracket. It creates no asset authority.
+func (r *KubernetesObservationReader) CollectNodeNVIDIACapabilities(ctx context.Context, nodeName, nodeUID, probe, smi string, expected []string, maxAge time.Duration) (gpuobservation.NodeNVIDIACapabilityObservation, error) {
+	if r == nil {
+		return gpuobservation.NodeNVIDIACapabilityObservation{}, ErrInvalidKueueObservation
+	}
+	return gpuobservation.CollectNodeNVIDIACapabilities(ctx, r.read, nodeName, nodeUID, probe, smi, expected, maxAge)
+}
