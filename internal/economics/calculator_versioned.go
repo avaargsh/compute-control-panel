@@ -38,12 +38,27 @@ func CalculateVersioned(usage UsageInterval, rates []ProviderRateCard, version s
 		// The documented digest treats equivalent decimal spellings as one
 		// identity. Return the same canonical rate in the candidate segment
 		// so exact replay is stable without changing legacy Calculate output.
+		// Every selected rate covers one contiguous effective interval. The
+		// shared calculator already rejects gaps and overlapping rate cards;
+		// two priced segments with one ID/version therefore represent distinct
+		// effective windows under an allegedly immutable rate identity.
+		type rateIdentity struct {
+			id      string
+			version int
+		}
+		seen := make(map[rateIdentity]struct{}, len(result.Segments))
 		for i := range result.Segments {
-			rate, err := canonicalDecimal(result.Segments[i].RateAmount)
+			segment := &result.Segments[i]
+			key := rateIdentity{segment.RateCardID, segment.RateCardVersion}
+			if _, exists := seen[key]; exists {
+				return CalculationResult{}, fmt.Errorf("%w: rate ID/version covers conflicting effective windows", ErrInvalidRate)
+			}
+			seen[key] = struct{}{}
+			rate, err := canonicalDecimal(segment.RateAmount)
 			if err != nil {
 				return CalculationResult{}, fmt.Errorf("canonicalize cost-v1 segment rate: %w", err)
 			}
-			result.Segments[i].RateAmount = rate
+			segment.RateAmount = rate
 		}
 		return result, nil
 	default:

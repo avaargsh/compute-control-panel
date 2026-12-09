@@ -109,3 +109,59 @@ func TestVersionedCostV1PreservesIncompleteAndRateGap(t *testing.T) {
 		t.Fatalf("rate gap=%+v err=%v", got, err)
 	}
 }
+
+func TestVersionedCostV1RejectsConflictingRateVersion(t *testing.T) {
+	for _, sameAmount := range []bool{false, true} {
+		name := "changed_price"
+		if sameAmount {
+			name = "changed_window_only"
+		}
+		t.Run(name, func(t *testing.T) {
+			u, rates := goldenInputs(t)
+			rates[1].RateCardID = rates[0].RateCardID
+			rates[1].Version = rates[0].Version
+			if sameAmount {
+				rates[1].RateAmount = rates[0].RateAmount
+				rates[1].SourceRef = rates[0].SourceRef
+			}
+			got, err := CalculateVersioned(u, rates, DocumentedCalculationVersion)
+			if !errors.Is(err, ErrInvalidRate) || len(got.Segments) != 0 || got.TotalDirectWorkloadCost != "" {
+				t.Fatalf("conflicting immutable rate version: result=%+v err=%v", got, err)
+			}
+			legacy, err := CalculateVersioned(u, rates, CalculationVersion)
+			if err != nil || len(legacy.Segments) != 2 {
+				t.Fatalf("legacy calculation changed: result=%+v err=%v", legacy, err)
+			}
+		})
+	}
+}
+
+func TestVersionedCostV1AcceptsDistinctRateVersions(t *testing.T) {
+	u, rates := goldenInputs(t)
+	rates[1].RateCardID = rates[0].RateCardID
+	got, err := CalculateVersioned(u, rates, DocumentedCalculationVersion)
+	if err != nil || len(got.Segments) != 2 || got.TotalDirectWorkloadCost != "66.00" {
+		t.Fatalf("distinct immutable versions: result=%+v err=%v", got, err)
+	}
+}
+
+func TestVersionedCostV1RateIdentityScopeAndOverlap(t *testing.T) {
+	t.Run("unrelated_provider", func(t *testing.T) {
+		u, rates := goldenInputs(t)
+		unrelated := rates[0]
+		unrelated.ProviderID = "other-provider"
+		rates = append(rates, unrelated)
+		got, err := CalculateVersioned(u, rates, DocumentedCalculationVersion)
+		if err != nil || got.TotalDirectWorkloadCost != "66.00" {
+			t.Fatalf("unrelated rate changed pricing: %+v %v", got, err)
+		}
+	})
+	t.Run("overlap", func(t *testing.T) {
+		u, rates := goldenInputs(t)
+		rates[0].EffectiveTo = nil
+		got, err := CalculateVersioned(u, rates, DocumentedCalculationVersion)
+		if !errors.Is(err, ErrAmbiguousRate) || len(got.Segments) != 0 {
+			t.Fatalf("overlap behavior changed: %+v %v", got, err)
+		}
+	})
+}
