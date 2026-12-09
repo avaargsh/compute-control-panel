@@ -83,9 +83,11 @@ func checkMemoryJSON(d *json.Decoder, depth int) error {
 func runMemory(args []string, out, diagnostic io.Writer) error {
 	flags := flag.NewFlagSet("ccp-benchmark memory", flag.ContinueOnError)
 	flags.SetOutput(diagnostic)
-	var config, request string
+	var config, request, weights, weightsDigest string
 	flags.StringVar(&config, "config", "", "pinned Hugging Face config.json")
 	flags.StringVar(&request, "request", "", "HFMemoryRequest JSON with explicit rank residency and runtime evidence references")
+	flags.StringVar(&weights, "weights", "", "optional unsharded unquantized Safetensors file")
+	flags.StringVar(&weightsDigest, "weights-header-sha256", "", "independently supplied SHA-256 of exact Safetensors header bytes")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -94,6 +96,9 @@ func runMemory(args []string, out, diagnostic io.Writer) error {
 	}
 	if flags.NArg() != 0 || config == "" || request == "" {
 		return errors.New("-config and -request are required")
+	}
+	if (weights == "") != (weightsDigest == "") {
+		return errors.New("-weights and -weights-header-sha256 must be supplied together")
 	}
 	raw, err := readMemoryFile(config)
 	if err != nil {
@@ -123,6 +128,32 @@ func runMemory(args []string, out, diagnostic io.Writer) error {
 	report, err := capacity.EstimateHFMemoryV1(raw, req)
 	if err != nil {
 		return err
+	}
+	if weights != "" {
+		info, err := os.Stat(weights)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return errors.New("weights must be a regular file")
+		}
+		f, err := os.Open(weights)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		info, err = f.Stat()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return errors.New("weights must be a regular file")
+		}
+		inventory, err := capacity.VerifyWeightInventoryV1(f, info.Size(), weightsDigest, req.WeightFormat, req.TotalParameters)
+		if err != nil {
+			return err
+		}
+		report.WeightInventory = &inventory
 	}
 	return json.NewEncoder(out).Encode(report)
 }
