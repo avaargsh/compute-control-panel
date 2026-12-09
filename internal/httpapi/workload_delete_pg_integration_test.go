@@ -3,11 +3,13 @@ package httpapi
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -136,23 +138,48 @@ func TestWorkloadDeleteRestrictedPostgres(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	auth, err := NewSPIFFEWorkloadAuthenticator("fixture", repo(directory))
-	if err != nil {
-		t.Fatal(err)
-	}
 	policy := &deleteFixturePolicy{}
 	policy.allow.Store(true)
-	handler, err := NewWorkloadAPIHandler(
-		WorkloadCreateDependencies{Authenticator: auth, Authorizer: &testWorkloadAuthorizer{},
+	ready := &atomic.Bool{}
+	ca := p03NewTestCA(t, "workload PostgreSQL fixture CA")
+	roots := x509.NewCertPool()
+	roots.AddCert(ca.cert)
+	cert, key, _ := ca.leaf(t, "", true)
+	server, err := NewWorkloadMTLSServer(ready, WorkloadMTLSDependencies{
+		IdentityResolver: repo(directory),
+		Create: WorkloadCreateDependencies{Authorizer: &testWorkloadAuthorizer{},
 			ProviderSelector: &testProviderSelector{selection: WorkloadProviderSelection{ProviderID: providerID, PoolID: "fixture-pool"}}, Repository: appRepo},
-		WorkloadReadDependencies{Authenticator: auth, Authorizer: &testWorkloadReadAuthorizer{}, Repository: appRepo},
-		WorkloadDeleteDependencies{Authenticator: auth, Authorizer: policy, Repository: appRepo},
-	)
+		Read:   WorkloadReadDependencies{Authorizer: &testWorkloadReadAuthorizer{}, Repository: appRepo},
+		Delete: WorkloadDeleteDependencies{Authorizer: policy, Repository: appRepo},
+	}, WorkloadMTLSOptions{CertificatePEM: cert, PrivateKeyPEM: key, ClientRoots: roots, TrustDomain: "fixture"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	server, client := newProviderManagementTLSTestClient(t, handler, subject)
-	foreignServer, foreignClient := newProviderManagementTLSTestClient(t, handler, foreign)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- server.ServeTLS(listener, "", "") }()
+	t.Cleanup(func() {
+		ready.Store(false)
+		_ = server.Close()
+		if err := <-done; !errors.Is(err, http.ErrServerClosed) {
+			t.Errorf("workload TLS server: %v", err)
+		}
+	})
+	serverURL := "https://" + listener.Addr().String()
+	clientFor := func(subject string) *http.Client {
+		t.Helper()
+		_, _, leaf := ca.leaf(t, subject, false)
+		transport := &http.Transport{TLSClientConfig: &tls.Config{
+			RootCAs: roots, MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{leaf},
+		}, DisableKeepAlives: true}
+		t.Cleanup(transport.CloseIdleConnections)
+		return &http.Client{Transport: transport, Timeout: 5 * time.Second}
+	}
+	client, foreignClient := clientFor(subject), clientFor(foreign)
+	unknownClient := clientFor("spiffe://fixture/unknown-" + suffix)
 	type result struct {
 		status int
 		body   []byte
@@ -184,14 +211,22 @@ func TestWorkloadDeleteRestrictedPostgres(t *testing.T) {
 		}
 		return r.body
 	}
-	first := want(call(server.URL, client, http.MethodPost, "/api/v1/workloads", validCreateBody(), "first"), 202)
+	want(call(serverURL, client, http.MethodPost, "/api/v1/workloads", validCreateBody(), "first"), 503)
+	ready.Store(true)
+	want(call(serverURL, unknownClient, http.MethodPost, "/api/v1/workloads", validCreateBody(), "first"), 401)
+	first := want(call(serverURL, client, http.MethodPost, "/api/v1/workloads", validCreateBody(), "first"), 202)
+	createdAgain := want(call(serverURL, client, http.MethodPost, "/api/v1/workloads", validCreateBody(), "first"), 202)
+	if string(createdAgain) != string(first) {
+		t.Fatal("CREATE replay changed receipt")
+	}
 	var accepted workloadAcceptedResponse
 	if err := json.Unmarshal(first, &accepted); err != nil || accepted.WorkloadID == "" || accepted.ComputeOperationID == "" || accepted.AllocationID == "" {
 		t.Fatal("missing durable CREATE acceptance")
 	}
 	path, body := "/api/v1/workloads/"+accepted.WorkloadID, deletePermitBody("fixture-delete-permit")
-	want(call(server.URL, client, http.MethodDelete, path, body, "delete"), 409)
-	want(call(foreignServer.URL, foreignClient, http.MethodDelete, path, body, "delete"), 404)
+	want(call(serverURL, client, http.MethodDelete, path, body, "delete"), 409)
+	want(call(serverURL, foreignClient, http.MethodGet, path, "", ""), 404)
+	want(call(serverURL, foreignClient, http.MethodDelete, path, body, "delete"), 404)
 
 	// Simulated provider inspection is recorded through the real journal and
 	// lease/fence transaction. No GPU or release evidence is asserted.
@@ -236,27 +271,27 @@ func TestWorkloadDeleteRestrictedPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	policy.allow.Store(false)
-	want(call(server.URL, client, http.MethodDelete, path, body, "delete"), 403)
+	want(call(serverURL, client, http.MethodDelete, path, body, "delete"), 403)
 	policy.allow.Store(true)
-	deleted := want(call(server.URL, client, http.MethodDelete, path, body, "delete"), 202)
+	deleted := want(call(serverURL, client, http.MethodDelete, path, body, "delete"), 202)
 	var receipt workloadDeleteAcceptedResponse
 	if err := json.Unmarshal(deleted, &receipt); err != nil || receipt.DesiredGeneration != 2 || receipt.DesiredState != "DELETE_REQUESTED" || receipt.WorkloadID != accepted.WorkloadID || receipt.StatusURL != path || receipt.ComputeOperationID == "" {
 		t.Fatalf("bad DELETE receipt: %s", deleted)
 	}
 	policy.allow.Store(false)
-	want(call(server.URL, client, http.MethodDelete, path, body, "delete"), 403)
+	want(call(serverURL, client, http.MethodDelete, path, body, "delete"), 403)
 	policy.allow.Store(true)
 	if _, err := admin.ExecContext(ctx, `DELETE FROM public.compute_service_project_grants WHERE spiffe_id=$1 AND tenant_id=$2 AND project_id='project-001'`, subject, tenant); err != nil {
 		t.Fatal(err)
 	}
-	want(call(server.URL, client, http.MethodDelete, path, body, "delete"), 404)
+	want(call(serverURL, client, http.MethodDelete, path, body, "delete"), 404)
 	grantProject()
-	replay := want(call(server.URL, client, http.MethodDelete, path, deletePermitBody("refreshed-fixture-permit"), "delete"), 202)
+	replay := want(call(serverURL, client, http.MethodDelete, path, deletePermitBody("refreshed-fixture-permit"), "delete"), 202)
 	if string(replay) != string(deleted) {
 		t.Fatal("replay changed receipt")
 	}
-	want(call(server.URL, client, http.MethodDelete, path, body, "different-key"), 409)
-	read := want(call(server.URL, client, http.MethodGet, path, "", ""), 200)
+	want(call(serverURL, client, http.MethodDelete, path, body, "different-key"), 409)
+	read := want(call(serverURL, client, http.MethodGet, path, "", ""), 200)
 	var details workloadReadResponse
 	if err := json.Unmarshal(read, &details); err != nil || details.Workload.DesiredState != "DELETE_REQUESTED" || details.Workload.ObservedPhase != "RELEASING" ||
 		details.Workload.DesiredGeneration != 2 || len(details.Allocations) != 1 || details.Allocations[0].Phase != "RELEASING" || details.Allocations[0].DesiredGeneration != 1 {
@@ -275,5 +310,5 @@ func TestWorkloadDeleteRestrictedPostgres(t *testing.T) {
 		tenant, remove.ID).Scan(&deletes, &events, &leaked); err != nil || deletes != 1 || events != 2 || leaked != 0 {
 		t.Fatalf("unexpected writes or proof leakage: %d/%d/%d err=%v", deletes, events, leaked, err)
 	}
-	t.Log("workload_delete_http=PASS mtls=1.3 postgres=real logins=separate unresolved=409 foreign=404 policy=403 revoked=404 replay=stable writes=1/2 allocation=RELEASING guard=fixture provider=fixture physical_gpu=false")
+	t.Log("workload_delete_http=PASS mtls=1.3 postgres=real logins=separate unresolved=409 foreign=404 policy=403 revoked=404 replay=stable writes=1/2 allocation=RELEASING guard=fixture provider=fixture physical_gpu=false entry=explicit-ServeTLS create_replay=stable readiness=503 unknown=401")
 }
