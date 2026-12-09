@@ -1,0 +1,279 @@
+package httpapi
+
+import (
+	"context"
+	"crypto/tls"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/avaargsh/compute-control-panel/internal/operation"
+	"github.com/avaargsh/compute-control-panel/internal/pgtest"
+	"github.com/avaargsh/compute-control-panel/internal/store/postgres"
+)
+
+// The authorizer and provider evidence below are fixtures, not production policy
+// or physical resource evidence.
+type deleteFixturePolicy struct {
+	allow atomic.Bool
+}
+
+func (a *deleteFixturePolicy) AuthorizeDelete(_ context.Context, _ WorkloadPrincipal, request WorkloadDeleteRequest, digest string) error {
+	expected, err := deleteRequestDigest(request)
+	if !a.allow.Load() || err != nil || digest != expected ||
+		request.ProjectID != "project-001" || request.OwnerRef.ResourceID != "run-001" ||
+		request.Kind != operation.Delete || request.DesiredGeneration != 2 ||
+		request.Authorization == nil || request.Authorization.GuardOperationID != "guard-001" {
+		return errors.New("fixture policy denied")
+	}
+	return nil
+}
+
+func TestWorkloadDeleteRestrictedPostgres(t *testing.T) {
+	if os.Getenv("CCP_PROVIDER_HTTP_CI") != "1" {
+		t.Skip("requires disposable Workload DELETE HTTP PostgreSQL acceptance")
+	}
+	u, err := url.Parse(os.Getenv("DATABASE_URL"))
+	if err != nil || u.Hostname() != "127.0.0.1" || u.Path != "/postgres" || u.User == nil || u.User.Username() != "postgres" {
+		t.Fatal("expected disposable loopback PostgreSQL administrator")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	open := func(dsn, expectedRole string) *sql.DB {
+		t.Helper()
+		db, err := sql.Open("pgx", dsn)
+		if err != nil {
+			t.Fatal("open disposable PostgreSQL failed")
+		}
+		t.Cleanup(func() { _ = db.Close() })
+		var session, effective string
+		if err := db.QueryRowContext(ctx, "SELECT session_user,current_user").Scan(&session, &effective); err != nil || session != expectedRole || effective != expectedRole {
+			t.Fatalf("expected independent %s login", expectedRole)
+		}
+		return db
+	}
+	admin := open(u.String(), "postgres")
+	suffix := providerManagementTestSuffix(t)
+	login := func(prefix string, grants ...string) (*sql.DB, string) {
+		t.Helper()
+		role := prefix + suffix
+		if err := pgtest.ExecCatalog(ctx, admin, fmt.Sprintf("CREATE ROLE %s LOGIN PASSWORD 'provider-http-ci-only' NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS", role)); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			cleanup, stop := context.WithTimeout(context.Background(), 10*time.Second)
+			defer stop()
+			if err := pgtest.CleanupRole(cleanup, admin, role); err != nil {
+				t.Error(err)
+			}
+		})
+		statements := []string{"GRANT USAGE ON SCHEMA public TO " + role}
+		for _, grant := range grants {
+			statements = append(statements, grant+" TO "+role)
+		}
+		if err := pgtest.ExecCatalog(ctx, admin, statements...); err != nil {
+			t.Fatal(err)
+		}
+		v := *u
+		v.User = url.UserPassword(role, "provider-http-ci-only")
+		return open(v.String(), role), role
+	}
+	directory, _ := login("delete_dir_", "GRANT SELECT ON public.compute_service_identities,public.compute_service_project_grants")
+	workloads, _ := login("delete_work_", "GRANT SELECT ON public.compute_providers", "GRANT UPDATE(provider_id) ON public.compute_providers",
+		"GRANT SELECT,INSERT ON public.compute_workloads,public.compute_allocations,public.compute_operations,public.compute_outbox_events",
+		"GRANT UPDATE(latest_allocation_id,desired_generation,desired_state,observed_phase,version,updated_at) ON public.compute_workloads",
+		"GRANT UPDATE(phase,version,updated_at) ON public.compute_allocations",
+		"GRANT UPDATE(updated_at) ON public.compute_operations") // FOR SHARE on the source CREATE.
+	for _, check := range []struct {
+		db *sql.DB
+		q  string
+	}{
+		{directory, "SELECT * FROM public.compute_workloads"},
+		{workloads, "SELECT * FROM public.compute_service_identities"},
+		{workloads, "UPDATE public.compute_operations SET status='SUCCEEDED' WHERE false"},
+		{workloads, "UPDATE public.compute_outbox_events SET payload='{}' WHERE false"},
+		{workloads, "UPDATE public.compute_providers SET state='DRAINING' WHERE false"},
+	} {
+		_, err := check.db.ExecContext(ctx, check.q)
+		var state interface{ SQLState() string }
+		if !errors.As(err, &state) || state.SQLState() != "42501" {
+			t.Fatalf("expected independent login boundary for %s, got %v", check.q, err)
+		}
+	}
+	repo := func(db *sql.DB) *postgres.Repository {
+		t.Helper()
+		r, err := postgres.NewRepository(db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	tenant, providerID := "tenant-delete-http-"+suffix, "provider-delete-http-"+suffix
+	subject, foreign := "spiffe://fixture/runtime-"+suffix, "spiffe://fixture/foreign-"+suffix
+	if _, err := admin.ExecContext(ctx, `INSERT INTO public.compute_service_identities(spiffe_id,tenant_id,service_name) VALUES($1,$3,'agent-runtime'),($2,$4,'agent-runtime')`, subject, foreign, tenant, tenant+"-foreign"); err != nil {
+		t.Fatal(err)
+	}
+	grantProject := func() {
+		t.Helper()
+		if _, err := admin.ExecContext(ctx, `INSERT INTO public.compute_service_project_grants(spiffe_id,tenant_id,project_id,granted_by) VALUES($1,$2,'project-001','fixture')`, subject, tenant); err != nil {
+			t.Fatal(err)
+		}
+	}
+	grantProject()
+	adminRepo, appRepo := repo(admin), repo(workloads)
+	if _, _, err := adminRepo.RegisterProvider(ctx, postgres.ProviderRegistration{
+		ProviderID: providerID, ClusterScope: "fixture-cluster", AdapterSource: "kubernetes",
+		AdapterVersion: "v1", CapabilityDigest: "sha256:" + strings.Repeat("a", 64),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	auth, err := NewSPIFFEWorkloadAuthenticator("fixture", repo(directory))
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := &deleteFixturePolicy{}
+	policy.allow.Store(true)
+	handler, err := NewWorkloadAPIHandler(
+		WorkloadCreateDependencies{Authenticator: auth, Authorizer: &testWorkloadAuthorizer{},
+			ProviderSelector: &testProviderSelector{selection: WorkloadProviderSelection{ProviderID: providerID, PoolID: "fixture-pool"}}, Repository: appRepo},
+		WorkloadReadDependencies{Authenticator: auth, Authorizer: &testWorkloadReadAuthorizer{}, Repository: appRepo},
+		WorkloadDeleteDependencies{Authenticator: auth, Authorizer: policy, Repository: appRepo},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, client := newProviderManagementTLSTestClient(t, handler, subject)
+	foreignServer, foreignClient := newProviderManagementTLSTestClient(t, handler, foreign)
+	type result struct {
+		status int
+		body   []byte
+		err    error
+	}
+	call := func(server string, client *http.Client, method, path, body, key string) result {
+		req, err := http.NewRequestWithContext(ctx, method, server+path, strings.NewReader(body))
+		if err != nil {
+			return result{err: err}
+		}
+		if key != "" {
+			req.Header.Set("Idempotency-Key", key)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return result{err: err}
+		}
+		defer resp.Body.Close()
+		b, err := io.ReadAll(io.LimitReader(resp.Body, 8192))
+		if err == nil && (resp.TLS == nil || resp.TLS.Version != tls.VersionTLS13 || resp.Header.Get("Cache-Control") != "no-store") {
+			err = errors.New("expected TLS 1.3 and no-store")
+		}
+		return result{status: resp.StatusCode, body: b, err: err}
+	}
+	want := func(r result, status int) []byte {
+		t.Helper()
+		if r.err != nil || r.status != status {
+			t.Fatalf("HTTP status=%d want=%d body=%s err=%v", r.status, status, r.body, r.err)
+		}
+		return r.body
+	}
+	first := want(call(server.URL, client, http.MethodPost, "/api/v1/workloads", validCreateBody(), "first"), 202)
+	var accepted workloadAcceptedResponse
+	if err := json.Unmarshal(first, &accepted); err != nil || accepted.WorkloadID == "" || accepted.ComputeOperationID == "" || accepted.AllocationID == "" {
+		t.Fatal("missing durable CREATE acceptance")
+	}
+	path, body := "/api/v1/workloads/"+accepted.WorkloadID, deletePermitBody("fixture-delete-permit")
+	want(call(server.URL, client, http.MethodDelete, path, body, "delete"), 409)
+	want(call(foreignServer.URL, foreignClient, http.MethodDelete, path, body, "delete"), 404)
+
+	// Simulated provider inspection is recorded through the real journal and
+	// lease/fence transaction. No GPU or release evidence is asserted.
+	o, err := adminRepo.GetOperation(ctx, tenant, accepted.ComputeOperationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := adminRepo.ClaimOperation(ctx, tenant, o.ID, o.Version, "fixture-worker", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, err := adminRepo.StartOperation(ctx, tenant, o.ID, claimed.Version, "fixture-worker", claimed.FenceToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unknown, err := adminRepo.MarkOperationUnknown(ctx, tenant, o.ID, started.Version, "fixture-worker", started.FenceToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reconciling, err := adminRepo.BeginOperationReconciliation(ctx, tenant, o.ID, unknown.Version, "", 0, "fixture-reconciler", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var observedAt time.Time
+	if err := admin.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&observedAt); err != nil {
+		t.Fatal(err)
+	}
+	resourceID, resourceUID := "fixture/job-"+suffix, "uid-"+suffix
+	obs := operation.Observation{
+		OperationID: o.ID, TenantID: tenant, WorkloadID: o.WorkloadID, ProviderID: o.ProviderID, DesiredGeneration: o.Generation,
+		Result: operation.ResourcePresent, ResourceID: resourceID, ResourceUID: resourceUID,
+		ResourceOperationID: o.ID, ResourceGeneration: o.Generation, ResourceVersion: "fixture-rv", ObservedAt: observedAt,
+	}
+	create, err := adminRepo.ReconcileOperation(ctx, tenant, o.ID, reconciling.Version, "fixture-reconciler", reconciling.FenceToken, postgres.InspectionEvidence{
+		ObservationID: "obs-delete-http-" + suffix, EventID: "event-delete-http-" + suffix,
+		CorrelationID: "corr-delete-http-" + suffix, Source: "fixture-provider", AdapterVersion: "v1", Observation: obs,
+	})
+	if err != nil || create.Status != operation.Succeeded {
+		t.Fatalf("fixture CREATE reconcile: %v", err)
+	}
+	if _, err := adminRepo.BeginProviderDrain(ctx, providerID, 1, "MAINTENANCE"); err != nil {
+		t.Fatal(err)
+	}
+	policy.allow.Store(false)
+	want(call(server.URL, client, http.MethodDelete, path, body, "delete"), 403)
+	policy.allow.Store(true)
+	deleted := want(call(server.URL, client, http.MethodDelete, path, body, "delete"), 202)
+	var receipt workloadDeleteAcceptedResponse
+	if err := json.Unmarshal(deleted, &receipt); err != nil || receipt.DesiredGeneration != 2 || receipt.DesiredState != "DELETE_REQUESTED" || receipt.WorkloadID != accepted.WorkloadID || receipt.StatusURL != path || receipt.ComputeOperationID == "" {
+		t.Fatalf("bad DELETE receipt: %s", deleted)
+	}
+	policy.allow.Store(false)
+	want(call(server.URL, client, http.MethodDelete, path, body, "delete"), 403)
+	policy.allow.Store(true)
+	if _, err := admin.ExecContext(ctx, `DELETE FROM public.compute_service_project_grants WHERE spiffe_id=$1 AND tenant_id=$2 AND project_id='project-001'`, subject, tenant); err != nil {
+		t.Fatal(err)
+	}
+	want(call(server.URL, client, http.MethodDelete, path, body, "delete"), 404)
+	grantProject()
+	replay := want(call(server.URL, client, http.MethodDelete, path, deletePermitBody("refreshed-fixture-permit"), "delete"), 202)
+	if string(replay) != string(deleted) {
+		t.Fatal("replay changed receipt")
+	}
+	want(call(server.URL, client, http.MethodDelete, path, body, "different-key"), 409)
+	read := want(call(server.URL, client, http.MethodGet, path, "", ""), 200)
+	var details workloadReadResponse
+	if err := json.Unmarshal(read, &details); err != nil || details.Workload.DesiredState != "DELETE_REQUESTED" || details.Workload.ObservedPhase != "RELEASING" ||
+		details.Workload.DesiredGeneration != 2 || len(details.Allocations) != 1 || details.Allocations[0].Phase != "RELEASING" || details.Allocations[0].DesiredGeneration != 1 {
+		t.Fatalf("unexpected release projection: %s", read)
+	}
+	remove, err := adminRepo.GetOperation(ctx, tenant, receipt.ComputeOperationID)
+	if err != nil || remove.Kind != operation.Delete || remove.Status != operation.Pending || remove.Generation != 2 ||
+		remove.ProviderID != providerID || remove.AllocationID != "" || remove.TargetResourceID != resourceID || remove.TargetResourceUID != resourceUID {
+		t.Fatalf("incorrect durable DELETE target: %v", err)
+	}
+	var deletes, events, leaked int
+	if err := admin.QueryRowContext(ctx, `SELECT
+		(SELECT count(*) FROM public.compute_operations WHERE tenant_id=$1 AND operation_kind='DELETE'),
+		(SELECT count(*) FROM public.compute_outbox_events WHERE tenant_id=$1 AND payload->>'operation_id'=$2),
+		(SELECT count(*) FROM public.compute_outbox_events WHERE tenant_id=$1 AND (payload::text LIKE '%fixture-delete-permit%' OR payload::text LIKE '%refreshed-fixture-permit%'))`,
+		tenant, remove.ID).Scan(&deletes, &events, &leaked); err != nil || deletes != 1 || events != 2 || leaked != 0 {
+		t.Fatalf("unexpected writes or proof leakage: %d/%d/%d err=%v", deletes, events, leaked, err)
+	}
+	t.Log("workload_delete_http=PASS mtls=1.3 postgres=real logins=separate unresolved=409 foreign=404 policy=403 revoked=404 replay=stable writes=1/2 allocation=RELEASING guard=fixture provider=fixture physical_gpu=false")
+}

@@ -4,7 +4,7 @@ set -Eeuo pipefail
 if [[ "$CCP_DISPOSABLE_KIND_SMOKE" != "1" ]]; then
   echo "Explicit CCP_DISPOSABLE_KIND_SMOKE=1 required" >&2; exit 2
 fi
-for tool in kind kubectl jq go docker curl git; do
+for tool in kind kubectl jq go docker curl git python3; do
   command -v "$tool" >/dev/null || { echo "missing $tool" >&2; exit 2; }
 done
 
@@ -134,6 +134,14 @@ curl -fLSs --retry 3 --retry-delay 2 -o "$dir/kueue.yaml" \
 printf 'kueue_release=%s manifest_sha256=%s\n' "$kueue_release" "$(sha256sum "$dir/kueue.yaml" | cut -d' ' -f1)"
 kubectl apply --server-side -f "$dir/kueue.yaml"
 kubectl wait -n kueue-system deploy/kueue-controller-manager --for=condition=Available --timeout=300s
+# Observe the installed CRD metadata using the disposable cluster's existing
+# admin context, not the tenant reader ServiceAccount. This is not migration.
+kubectl --request-timeout=30s get crds -o json > "$dir/kueue-crds.json"
+python3 -B .github/scripts/kueue_crd_preflight.py --check current-reader-crd-served \
+  < "$dir/kueue-crds.json" > "$dir/kueue-crd-preflight.json"
+jq -e '.upgrade_approved == false and .checks.current_reader_crd_served.status == "CLEAR" and
+       .checks.target_ccp_api.status == "HOLD"' "$dir/kueue-crd-preflight.json" >/dev/null
+echo "PASS: legacy Kueue CRD metadata observation; v0.21.0 CCP upgrade remains HOLD"
 # Kueue v0.19 charges template-based DRA only through an explicit
 # DeviceClass -> logical-resource mapping loaded at manager startup.
 # This is an isolated kind cluster; never mutate an existing user cluster.
@@ -396,6 +404,7 @@ pod_scheduled() {
 
 observer() {
   tag="$1" target_uid="$2" expected="$3"
+  local version="${4:-v1beta1}"
   kubectl apply -f - <<YAML
 apiVersion: v1
 kind: Pod
@@ -407,7 +416,7 @@ spec:
   - name: observer
     image: ccp-kueue-observe:smoke
     imagePullPolicy: Never
-    args: ['--tenant', tenant-a, '--workload', workload-a, '--generation', '7', '--namespace', '$ns', '--job', '$job', '--uid', '$target_uid']
+    args: ['--tenant', tenant-a, '--workload', workload-a, '--generation', '7', '--namespace', '$ns', '--job', '$job', '--uid', '$target_uid', '--kueue-api-version', '$version']
     securityContext:
       allowPrivilegeEscalation: false
       capabilities: {drop: [ALL]}
@@ -416,9 +425,26 @@ spec:
 YAML
   wait_for "observer $tag terminates" observer_succeeded "$tag"
   kubectl -n "$ns" logs "ccp-observe-$tag" > "$dir/$tag.json"
-  jq -e --arg stage "$expected" --arg uid "$target_uid" --arg ns "$ns" \
-    '.Stage == $stage and .Evidence.Job.UID == $uid and .Evidence.Job.Namespace == $ns and .Provenance.Source == "kubernetes-https-readonly-unattested"' "$dir/$tag.json" >/dev/null
+  jq -e --arg stage "$expected" --arg uid "$target_uid" --arg ns "$ns" --arg version "$version" \
+    '.Stage == $stage and .Evidence.Job.UID == $uid and .Evidence.Job.Namespace == $ns and .Provenance.Source == "kubernetes-https-readonly-unattested" and .Provenance.AdapterVersion == ("kueue-" + $version + "-single-pod-v1")' "$dir/$tag.json" >/dev/null
   echo "observer_$tag=$(jq -c '{Stage:.Stage, JobUID:.Evidence.Job.UID, JobRV:.Evidence.Job.ResourceVersion, KueueUID:.Evidence.KueueWorkload.UID, KueueRV:.Evidence.KueueWorkload.ResourceVersion, PodUID:.Evidence.Pod.UID, PodRV:.Evidence.Pod.ResourceVersion}' "$dir/$tag.json")"
+}
+
+# Compare stable structural observations from the two served versions of
+# Kueue v0.19.6. The candidate still has no release or readiness authority.
+compare_observer_versions() {
+  jq -e -s '
+    length == 2 and .[0].Stage == .[1].Stage and
+    .[0].Evidence.Job.UID == .[1].Evidence.Job.UID and
+    .[0].Evidence.KueueWorkload.UID == .[1].Evidence.KueueWorkload.UID and
+    .[0].Evidence.KueueQuotaReserved and .[1].Evidence.KueueQuotaReserved and
+    .[0].Evidence.KueueAdmitted and .[1].Evidence.KueueAdmitted and
+    .[0].Evidence.KueueClusterQueue == .[1].Evidence.KueueClusterQueue and
+    (.[0].Evidence.KueuePodSetAssignmentsJSON | fromjson) ==
+      (.[1].Evidence.KueuePodSetAssignmentsJSON | fromjson) and
+    .[0].Evidence.Pod.UID == .[1].Evidence.Pod.UID' \
+    "$dir/$1.json" "$dir/$2.json" >/dev/null || return 1
+  echo "PASS: pinned Kueue v1beta1/v1beta2 structural parity ($1)"
 }
 
 create_job
@@ -470,12 +496,16 @@ fi
 echo "kueue_reserved_evidence=$(workloads_json | jq -c --arg id "$uid" '.items[] | select(any(.metadata.ownerReferences[]?; .kind == "Job" and .uid == $id)) | {uid:.metadata.uid,rv:.metadata.resourceVersion,conditions:.status.conditions,admission:.status.admission}')"
 echo "clusterqueue_reserved_evidence=$(kubectl get clusterqueue ccp-smoke -o json | jq -c '{uid:.metadata.uid,rv:.metadata.resourceVersion,reserving:.status.reservingWorkloads,admitted:.status.admittedWorkloads}')"
 observer admitted "$uid" KUEUE_ADMITTED
+observer admitted-beta2 "$uid" KUEUE_ADMITTED v1beta2
+compare_observer_versions admitted admitted-beta2
 
 node="$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')"
 kubectl label node "$node" ccp-kueue-smoke/eligible=true --overwrite
 wait_for 'Pod placed on exact node' pod_scheduled "$uid"
 echo "pod_binding_evidence=$(pods_json "$uid" | jq -c --arg node "$node" '.items[] | select(.spec.nodeName == $node) | {uid:.metadata.uid,rv:.metadata.resourceVersion,node:.spec.nodeName,conditions:.status.conditions}')"
 observer placed "$uid" POD_PLACED
+observer placed-beta2 "$uid" POD_PLACED v1beta2
+compare_observer_versions placed placed-beta2
 old_pod_uid="$(pods_json "$uid" | jq -r '.items[0].metadata.uid')"
 old_workload_uid="$(workloads_json | jq -r --arg id "$uid" '.items[] | select(any(.metadata.ownerReferences[]?; .kind == "Job" and .uid == $id)) | .metadata.uid')"
 
@@ -1380,6 +1410,7 @@ export CCP_KUEUE_RELEASE_SEED="$dir/m2-release-seed.json"
 jq -e --arg sha "$CCP_SMOKE_SOURCE_COMMIT" '
   .ccp_commit == $sha and .ccp_commit_source == "CI_CHECKOUT_UNATTESTED" and
   .pre_delete_queue_history_persisted == true and
+  .create_generation == 7 and .delete_generation == 8 and
   (.pre_delete_snapshot_digest | test("^sha256:[0-9a-f]{64}$"))' \
   "$dir/m1-single-workload-dra.json" >/dev/null
 jq -e '.release_seed' "$dir/m1-single-workload-dra.json" > "$CCP_KUEUE_RELEASE_SEED"
@@ -1417,7 +1448,9 @@ if kubectl -n "$ns" get job "$admission_job_name" >/dev/null 2>&1; then
 fi
 
 # Observe controller GC of the exact generated Claim after the pinned Job
-# DELETE. Its absence leaves the existing unallocation contract unproven.
+# DELETE. A stable composite API snapshot can be complete even when the
+# Claim UID is absent. Absence still cannot prove Claim unallocation,
+# provider/driver release, physical GPU readiness or cost finality.
 generated_claim_absent() {
   local body
   body="$(kubectl --request-timeout=10s -n "$ns" get resourceclaim "$CCP_KUEUE_DRA_CLAIM" --ignore-not-found -o json)" || return 1
@@ -1433,13 +1466,14 @@ single_workload_release_report() {
     .ccp_commit_source == "CI_CHECKOUT_UNATTESTED" and
     .pre_delete_queue_history_reloaded == true and
     $prior[0].pre_delete_queue_history_persisted == true and
+    .operation_generation == $prior[0].delete_generation and
     .device.driver == $prior[0].device.driver and .device.pool == $prior[0].device.pool and .device.device == $prior[0].device.device and
     .case_id == "M2-SINGLE-WORKLOAD-RELEASE" and .release_status == "UNKNOWN" and
     .job_uid == $job and .pod_owner_job_uid == $job and .pod_uid == $pod and .resourceclaim_uid == $claim and
     .provider_target_absent == true and .pod_absent == true and .quota_cleared == true and
     .claim_unallocated == null and .claim_uid_absent == true and
     (.resource_versions.resourceclaim_list | type == "string" and length > 0) and
-    .api_snapshot_complete == false and
+    .api_snapshot_complete == true and (.evidence_errors == {}) and
     .provider_absence_verified == null and .driver_unprepare_verified == null and
     .physical_gpu_verified == false and .allocation_ready == false and .allocation_released == false and .cost_final == false
   ' "$dir/m2-single-workload-release.json" >/dev/null
@@ -1516,7 +1550,14 @@ bash scripts/pd_jobset_dra_kind_smoke.sh
 bash scripts/pd_jobset_activation_gate_kind_smoke.sh
 # Actual GET/CREATE-only ServiceAccount HTTPS, in-memory pin fixture only.
 bash scripts/pd_jobset_provider_kind_smoke.sh
-# Real PG16 + canonical staging child, SIGKILL and inspect-first, no hardware.
+# Expose only this disposable PG container on the private Kind Docker
+# network, not a host-published remote listener. The Pod uses restricted
+# credentials with the same DB, reaching it through its private address.
+docker network connect kind "$pg_name"
+pd_pod_pg_host="$(docker inspect --format '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$pg_name")"
+[[ "$pd_pod_pg_host" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+# Real PG16 + canonical staging child, installed Deployment cleanup and recovery, no hardware.
+CCP_PD_KIND_POD_PG_HOST="$pd_pod_pg_host" \
 CCP_PD_KIND_ADMIN_DSN="$binding_dsn" \
 CCP_PD_KIND_BINDING_DSN="$binding_role_dsn" \
 CCP_PD_KIND_API_URL="https://${api_host}:${api_port}" \

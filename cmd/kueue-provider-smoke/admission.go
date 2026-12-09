@@ -31,6 +31,7 @@ func admissionCreateRequest() provider.Request {
 func admissionDeleteRequest(resourceID, uid string) provider.Request {
 	req := admissionCreateRequest()
 	req.Kind = operation.Delete
+	req.DesiredGeneration++
 	req.OperationID = "ccp-kind-admission-unplaced-delete"
 	req.IdempotencyKey = "ccp-kind-admission-unplaced-delete-key"
 	req.TargetResourceID = resourceID

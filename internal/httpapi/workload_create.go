@@ -237,6 +237,10 @@ func (h *WorkloadCreateHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 		switch {
 		case errors.Is(err, postgres.ErrIdempotencyConflict):
 			writeWorkloadAPIError(w, http.StatusConflict, "IDEMPOTENCY_KEY_REUSED", "The Idempotency-Key is already bound to a different Workload request")
+		case errors.Is(err, postgres.ErrProviderDraining), errors.Is(err, postgres.ErrProviderNotRegistered):
+			// Selection is advisory until acceptance locks the Provider row.
+			// Missing registration or a concurrent Drain is ordinary unavailability.
+			writeWorkloadAPIError(w, http.StatusServiceUnavailable, "NO_ELIGIBLE_PROVIDER", "No eligible Provider and Pool are currently available")
 		case errors.Is(err, postgres.ErrInvalidRequest), errors.Is(err, operation.ErrInvalid):
 			writeWorkloadAPIError(w, http.StatusUnprocessableEntity, "INVALID_WORKLOAD_REQUEST", "The Workload request failed domain validation")
 		default:
@@ -468,7 +472,11 @@ func validateWorkloadCreateRequest(request WorkloadCreateRequest) error {
 			}
 		}
 	}
-	if auth := request.Authorization; auth != nil {
+	return validateWorkloadAuthorization(request.Authorization)
+}
+
+func validateWorkloadAuthorization(auth *WorkloadAuthorizationRequest) error {
+	if auth != nil {
 		if strings.TrimSpace(auth.GuardOperationID) == "" || utf8.RuneCountInString(auth.GuardOperationID) > 256 ||
 			strings.TrimSpace(auth.PermitRef) == "" || utf8.RuneCountInString(auth.PermitRef) > 256 ||
 			!validWorkloadDigest(auth.ActionHash) ||

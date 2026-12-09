@@ -27,10 +27,11 @@ var errVersionRequested = errors.New("version requested")
 const serviceAccountPath = "/var/run/secrets/kubernetes.io/serviceaccount"
 
 type observationOptions struct {
-	apiURL    string
-	caPath    string
-	tokenPath string
-	query     provider.KubernetesJobQuery
+	apiURL          string
+	caPath          string
+	tokenPath       string
+	kueueAPIVersion string
+	query           provider.KubernetesJobQuery
 }
 
 func parseOptions(args []string, getenv func(string) string, help io.Writer) (observationOptions, error) {
@@ -45,6 +46,7 @@ func parseOptions(args []string, getenv func(string) string, help io.Writer) (ob
 	flags.StringVar(&opts.query.ExpectedJobUID, "uid", "", "immutable expected Kubernetes Job UID")
 	flags.StringVar(&opts.caPath, "ca", serviceAccountPath+"/ca.crt", "mounted Kubernetes API CA path")
 	flags.StringVar(&opts.tokenPath, "token", serviceAccountPath+"/token", "mounted ServiceAccount token path")
+	flags.StringVar(&opts.kueueAPIVersion, "kueue-api-version", provider.KueueAPIV1Beta1, "pinned Kueue API version (v1beta2 is read-only candidate)")
 	var showVersion bool
 	flags.BoolVar(&showVersion, "version", false, "print version and exit")
 	if err := flags.Parse(args); err != nil {
@@ -75,6 +77,9 @@ func parseOptions(args []string, getenv func(string) string, help io.Writer) (ob
 	if opts.query.DesiredGeneration == 0 {
 		return observationOptions{}, errors.New("desired generation must be positive")
 	}
+	if opts.kueueAPIVersion != provider.KueueAPIV1Beta1 && opts.kueueAPIVersion != provider.KueueAPIV1Beta2 {
+		return observationOptions{}, errors.New("unsupported pinned Kueue API version")
+	}
 	host := getenv("KUBERNETES_SERVICE_HOST")
 	port := getenv("KUBERNETES_SERVICE_PORT_HTTPS")
 	p, err := strconv.Atoi(port)
@@ -98,8 +103,8 @@ func run(ctx context.Context, args []string, getenv func(string) string, out io.
 	if err != nil {
 		return err
 	}
-	reader, err := provider.NewServiceAccountKubernetesObservationReader(
-		opts.apiURL, opts.caPath, opts.tokenPath,
+	reader, err := provider.NewServiceAccountKueueObservationCollectorForVersion(
+		opts.apiURL, opts.caPath, opts.tokenPath, opts.kueueAPIVersion,
 	)
 	if err != nil {
 		return err

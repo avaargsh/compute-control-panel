@@ -1,0 +1,26 @@
+# Exact-scope PD cleanup candidate; no API or GPU release authority.
+FROM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS build
+WORKDIR /src
+ENV CGO_ENABLED=0 GOTOOLCHAIN=local GOWORK=off
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+ARG CCP_SOURCE_REVISION=unknown
+ARG SOURCE_DATE_EPOCH
+RUN set -eu; \
+    if [ "$CCP_SOURCE_REVISION" != unknown ]; then \
+      printf '%s' "$CCP_SOURCE_REVISION" | grep -Eq '^[0-9a-f]{40}$'; \
+    fi; \
+    version="$CCP_SOURCE_REVISION"; \
+    if [ "$version" = unknown ]; then version=dev; fi; \
+    build_date="$(sh scripts/build-date.sh)"; \
+    flags="-X github.com/avaargsh/compute-control-panel/internal/buildinfo.Version=$version -X github.com/avaargsh/compute-control-panel/internal/buildinfo.Commit=$CCP_SOURCE_REVISION -X github.com/avaargsh/compute-control-panel/internal/buildinfo.Date=$build_date"; \
+    go build -mod=readonly -trimpath -buildvcs=false -ldflags "$flags" -o /out/ccp-pd-cleanup ./cmd/ccp-pd-cleanup
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
+ARG CCP_SOURCE_REVISION=unknown
+LABEL org.opencontainers.image.revision="${CCP_SOURCE_REVISION}"
+COPY --from=build --chown=65532:65532 /out/ccp-pd-cleanup /usr/local/bin/ccp-pd-cleanup
+USER 65532:65532
+WORKDIR /home/nonroot
+ENTRYPOINT ["/usr/local/bin/ccp-pd-cleanup"]
+CMD ["--help"]

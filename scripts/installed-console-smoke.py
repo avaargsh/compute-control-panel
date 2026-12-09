@@ -61,7 +61,7 @@ def private_write(path, value):
     replacement.replace(path)
 
 
-def smoke(binary, directory):
+def smoke(binary, directory, upgrade_from=None):
     upstream_cert, upstream_key = certificate(directory, "upstream-fixture")
     console_cert, console_key = certificate(directory, "console-fixture")
     token, verifier = directory / "inventory.token", directory / "admin.hash"
@@ -119,7 +119,7 @@ def smoke(binary, directory):
                 return
             rotated = authorization == "Bearer " + TOKEN_B
             version = "43" if rotated else "42"
-            count = "1" if rotated else "2"
+            count = ("0" if browser_recovery else "1") if rotated else "2"
             payload = json.dumps({
                 "metadata": {"resourceVersion": version},
                 "items": [{
@@ -322,10 +322,10 @@ def smoke(binary, directory):
                 else:
                     assert b'"reason_code"' not in body, "unauthorized caller saw source diagnosis"
 
-            def start():
+            def start(command=None):
                 log_path = directory / "console.log"
                 with log_path.open("wb") as log:
-                    process = subprocess.Popen(args, cwd=directory, env=env,
+                    process = subprocess.Popen(command if command is not None else args, cwd=directory, env=env,
                                                stdout=log, stderr=log)
                 try:
                     deadline = time.monotonic() + 10
@@ -350,6 +350,96 @@ def smoke(binary, directory):
                         process.wait()
                         raise AssertionError("installed Console did not stop after SIGTERM")
                 assert process.returncode == 0, "installed Console failed graceful shutdown"
+
+            if upgrade_from is not None:
+                # Both binaries are already verified in separate immutable
+                # installation roots. Reuse one private credential workspace
+                # and loopback origin. Do not overwrite either binary.
+                previous = [str(upgrade_from), *args[1:]]
+                assert upgrade_from != binary, "lifecycle needs two distinct binaries"
+                old_version = subprocess.check_output([str(upgrade_from), "--version"], text=True, timeout=10)
+                new_version = subprocess.check_output([str(binary), "--version"], text=True, timeout=10)
+                assert old_version != new_version, "lifecycle needs distinct build identities"
+                preserved = {path: path.read_bytes() for path in
+                             (console_cert, console_key, verifier, upstream_cert)}
+                binary_digests = {path: hashlib.sha256(path.read_bytes()).hexdigest()
+                                  for path in (upgrade_from, binary)}
+                calls.clear()
+
+                def preflight(command, expected, diagnostic):
+                    result = subprocess.run(command + ["-check-node-source"], cwd=directory,
+                                            env=env, capture_output=True, timeout=15)
+                    assert result.returncode == expected and diagnostic in result.stderr
+                    assert not result.stdout and b"console HTTPS listener bound" not in result.stderr
+
+                process = start(previous)
+                try:
+                    rejected(None, 401)
+                    old_cookie = login()
+                    observe(old_cookie, "42", "2")
+                    # An invalid proposed credential must not disturb the
+                    # running release or replace its approved token file.
+                    proposed = directory / "proposed.token"
+                    private_write(proposed, DENIED_TOKEN)
+                    bad = args.copy()
+                    bad[bad.index("-kube-token-file") + 1] = str(proposed)
+                    preflight(bad, 1, b"SOURCE_PERMISSION")
+                    assert process.poll() is None
+                    observe(old_cookie, "42", "2")
+                    preflight(args, 0, b"nodes=1 gpu_reports=1")
+                    assert process.poll() is None
+                    assert token.read_text().strip() == TOKEN_A
+                finally:
+                    stop(process)
+
+                process = start()
+                try:
+                    before = len(calls)
+                    rejected(old_cookie, 401)
+                    assert len(calls) == before
+                    new_cookie = login()
+                    assert new_cookie != old_cookie
+                    observe(new_cookie, "42", "2")
+                    private_write(token, TOKEN_B)
+                    observe(new_cookie, "43", "1")
+                    # Rollback is preflighted too, using the same current
+                    # credential, not a stale copied token.
+                    preflight(previous, 0, b"nodes=1 gpu_reports=1")
+                finally:
+                    stop(process)
+
+                process = start(previous)
+                try:
+                    before = len(calls)
+                    rejected(None, 401)
+                    rejected(old_cookie, 401)
+                    rejected(new_cookie, 401)
+                    assert len(calls) == before
+                    rollback_cookie = login()
+                    assert rollback_cookie not in (old_cookie, new_cookie)
+                    observe(rollback_cookie, "43", "1")
+                    body, _ = request("GET", SESSION, 200, cookie=rollback_cookie)
+                    request("POST", LOGOUT, 204, cookie=rollback_cookie,
+                            csrf=json.loads(body)["csrf_token"])
+                    rejected(rollback_cookie, 401)
+                finally:
+                    stop(process)
+
+                assert token.read_text().strip() == TOKEN_B
+                assert all(path.read_bytes() == data for path, data in preserved.items())
+                assert all(path.stat().st_mode & 0o077 == 0 for path in (token, verifier, console_key))
+                assert all(hashlib.sha256(path.read_bytes()).hexdigest() == digest
+                           for path, digest in binary_digests.items())
+                assert calls == [
+                    ("/api/v1/nodes?limit=100", "Bearer " + value)
+                    for value in (TOKEN_A, DENIED_TOKEN, TOKEN_A, TOKEN_A,
+                                  TOKEN_A, TOKEN_B, TOKEN_B, TOKEN_B)
+                ], "unexpected upgrade/rollback upstream read sequence"
+                print("installed_live_console_lifecycle=PASS upstream=fixture versions=2"
+                      " failed_preflight=kept_old upgraded=verified rollback=verified"
+                      " stale_sessions=denied credentials=preserved rotated_token=preserved"
+                      " binaries=unchanged graceful_shutdown=verified physical_gpu=false")
+                return
 
             process = start()
             try:
@@ -461,6 +551,8 @@ def smoke(binary, directory):
                     assert ("installed_live_gpu_detail_diagnostics=PASS return=verified keyboard=verified"
                             " static_commands=verified guide_expansion=verified no_implicit_read=verified mobile=320 physical_gpu=false"
                             ) in result.stdout.splitlines(), "missing installed GPU detail diagnostic journey"
+                    assert ("installed_live_reported_zero=PASS detail=verified not_free_capacity=verified"
+                            ) in result.stdout.splitlines(), "missing installed zero-value evidence"
                     assert ("installed_live_gpu_node_task=PASS current_owner=verified"
                             " no_implicit_read=verified mobile=verified"
                             ) in result.stdout.splitlines(), "missing installed GPU-node task evidence"
@@ -484,7 +576,8 @@ def smoke(binary, directory):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        sys.exit("usage: installed-console-smoke.py /path/to/verified/ccp-console")
+    if len(sys.argv) not in (2, 3):
+        sys.exit("usage: installed-console-smoke.py VERIFIED_CONSOLE [PREVIOUS_VERIFIED_CONSOLE]")
     with tempfile.TemporaryDirectory(prefix="ccp-installed-console-") as directory:
-        smoke(Path(sys.argv[1]).resolve(strict=True), Path(directory))
+        previous = Path(sys.argv[2]).resolve(strict=True) if len(sys.argv) == 3 else None
+        smoke(Path(sys.argv[1]).resolve(strict=True), Path(directory), previous)

@@ -180,7 +180,7 @@ func TestSignedRecordedAndCurrentGenerationOneTransaction(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	suffix := randomSuffix(t)
-	params := acceptanceFixture(t,
+	params := registeredAcceptanceFixture(t, repo, ctx,
 		"tenant-signed-"+suffix, "workload-accept-"+suffix,
 		"create-request-"+suffix, "create-event-"+suffix)
 	accepted, created, err := repo.AcceptWorkload(ctx, params)

@@ -17,7 +17,10 @@ var ErrDRAReceiptNotRecorded = errors.New("signed DRA Unprepare receipt not pres
 // prerequisite for a *future* trusted release decision. The caller provides
 // its own transaction and retains both the registered-source row lock and
 // any separate Workload/Allocation/Operation locks until that transaction
-// ends. Never validate in one transaction and mutate release state in another.
+// ends. The transaction MUST use READ COMMITTED so a new statement after
+// source-lock acquisition can observe a concurrent committed revocation;
+// fixed-snapshot isolation levels fail closed. Never validate in one
+// transaction and mutate release state in another.
 //
 // A successful return means:
 //  1. the signature and exact historical Claim/Pod/device were correlated by

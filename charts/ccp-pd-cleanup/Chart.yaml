@@ -1,0 +1,5 @@
+apiVersion: v2
+name: ccp-pd-cleanup
+description: Exact-scope PD cleanup worker candidate (no acceptance or activation authority)
+type: application
+version: 0.1.0-alpha.1

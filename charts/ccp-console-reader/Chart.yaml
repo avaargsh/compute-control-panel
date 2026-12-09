@@ -1,0 +1,5 @@
+apiVersion: v2
+name: ccp-console-reader
+description: List-only Kubernetes Node reader identity for the local CCP Console preview
+type: application
+version: 0.1.0-alpha.1

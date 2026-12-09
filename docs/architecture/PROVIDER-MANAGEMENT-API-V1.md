@@ -116,6 +116,36 @@ prove DRA ResourceClaim absence, close Provider cost liability or finalize
 the Provider as RETIRED. `READY`, `RETIRED`, `DELETE` and raw
 reconciliation mutation are intentionally absent from this API.
 
+## Joint Workload admission fence (CCP-13/14)
+
+When a selected Provider is missing from the registry or selection races a
+committed Drain, the authoritative `AcceptWorkload` transaction rejects new
+acceptance. Workload HTTP returns
+`503 NO_ELIGIBLE_PROVIDER`, the same unavailable contract as a selection
+miss, rather than an internal error. A client may retry with the same
+idempotency key; an exact replay of a previously accepted Workload still
+returns its original Workload/Allocation/Operation identities without selection.
+
+`TestProviderDrainWorkloadRestrictedPostgres` (explicit disposable opt-in
+`CCP_PROVIDER_HTTP_CI=1`) uses independent real PostgreSQL directory-reader,
+Provider-writer and Workload-acceptance logins, plus TLS 1.3 client-certificate
+requests to the existing isolated handlers. An unregistered selection returns
+503; the same request and key succeeds after registration. It holds a selected
+Provider at a barrier, commits Drain through the management API, then releases the stale
+selection. The in-flight request and a later new acceptance must return 503
+without persisted rows or outbox events. Exact Workload replay returns the
+original response, a changed idempotency payload and stale drain CAS return 409,
+and exact registration replay preserves DRAINING. A workload certificate cannot
+drain the Provider. The durable fixture must have exactly 1 Workload, 1
+Allocation, 1 Operation, 2 outbox events and 2 lifecycle audit events attributed
+to the Provider writer LOGIN. CI requires the test and exact-source marker.
+
+This is a controlled fixture for Workload authorization and Provider selection;
+it does not implement Guard Permit verification, a production selector, READY
+admission, Kueue scheduling, or physical capacity verification. New acceptance
+requires an authoritative REGISTERED Provider; test fixtures now register
+explicitly. No deployment role or public management listener is provisioned.
+
 ## PostgreSQL audit writer boundary
 
 Historical migration v0005 required the request writer to INSERT audit rows itself. With only Provider SELECT/INSERT/UPDATE, registration failed with SQLSTATE 42501. Granting direct audit INSERT made a structurally valid but false DRAINING/version-2 event possible. The old PostgreSQL 16 [RED run #42338996338](https://github.com/avaargsh/compute-control-panel/actions/runs/42338996338) and the retained rollback-only candidate test document that original gap.

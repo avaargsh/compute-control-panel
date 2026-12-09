@@ -21,7 +21,7 @@ func TestResolveReleaseCommitFenceDerivesAndLocksCurrentRows(t *testing.T) {
 	defer cancel()
 
 	suffix := randomSuffix(t)
-	params := acceptanceFixture(t, "tenant-release-resolver-"+suffix,
+	params := registeredAcceptanceFixture(t, repo, ctx, "tenant-release-resolver-"+suffix,
 		"idempotency-w-resolver-"+suffix, "idempotency-create-resolver-"+suffix,
 		"event-create-resolver-"+suffix)
 	accepted, created, err := repo.AcceptWorkload(ctx, params)

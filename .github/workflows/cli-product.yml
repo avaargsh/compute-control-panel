@@ -12,6 +12,7 @@ on:
       - 'go.sum'
       - 'migrations/**'
       - 'native/nvml_probe/**'
+      - 'charts/ccp-console-reader/**'
       - 'scripts/build-date.sh'
       - 'scripts/cli-product-smoke.sh'
       - 'scripts/installed-console-smoke.py'
@@ -21,6 +22,11 @@ on:
       - 'scripts/test-release-identity.sh'
       - 'scripts/test-release-bundle.py'
       - 'scripts/collect-release-licenses.py'
+      - 'scripts/collect-candidate-sbom.py'
+      - 'scripts/test-collect-candidate-sbom.py'
+      - 'scripts/release-sbom-schema-ci.sh'
+      - 'scripts/validate-sbom-schema.py'
+      - 'scripts/test-validate-sbom-schema.py'
       - 'scripts/test-release-license.py'
       - 'LICENSE'
       - 'NOTICE'
@@ -45,6 +51,7 @@ on:
       - 'go.sum'
       - 'migrations/**'
       - 'native/nvml_probe/**'
+      - 'charts/ccp-console-reader/**'
       - 'scripts/build-date.sh'
       - 'scripts/cli-product-smoke.sh'
       - 'scripts/installed-console-smoke.py'
@@ -54,6 +61,11 @@ on:
       - 'scripts/test-release-identity.sh'
       - 'scripts/test-release-bundle.py'
       - 'scripts/collect-release-licenses.py'
+      - 'scripts/collect-candidate-sbom.py'
+      - 'scripts/test-collect-candidate-sbom.py'
+      - 'scripts/release-sbom-schema-ci.sh'
+      - 'scripts/validate-sbom-schema.py'
+      - 'scripts/test-validate-sbom-schema.py'
       - 'scripts/test-release-license.py'
       - 'LICENSE'
       - 'NOTICE'
@@ -152,6 +164,7 @@ jobs:
           GOTOOLCHAIN: local
           PGPASSWORD: compute-ci
           CCP_POOL_REHEARSAL_DISPOSABLE_CI: '1'
+          CCP_POOL_REHEARSAL_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           set -euo pipefail
           test "$(git rev-parse --verify HEAD)" = "$EXPECTED_SOURCE_SHA"
@@ -162,6 +175,8 @@ jobs:
           bash -n scripts/pool_migration_rehearsal_ci.sh
           bash scripts/pool_migration_rehearsal_ci.sh .pool-main-baseline "$archive" | tee "$log"
           grep -Fx "pool_bundle_install=PASS source_sha=$EXPECTED_SOURCE_SHA postgres=real paths=upgrade,fresh migrations=archive candidate_sql=source_only listener=none production=false" "$log"
+          grep -Fx 'pool_backup_restore=PASS postgres=real format=custom ledger=preserved replay=noop pool_preflight=passed roles=existing candidate_sql=source_only production=false' "$log"
+          grep -Fx 'pool_backup_restore_data=PASS identity=preserved grants=active,revoked audit=preserved sequence=preserved restricted_write=denied production=false' "$log"
       - name: Bind validated candidate archive to downstream security scan
         id: candidate-digest
         shell: bash
@@ -216,6 +231,7 @@ jobs:
           python3 scripts/test_verify_candidate.py
           python3 scripts/test-release-license.py
           python3 scripts/test-release-bundle.py
+          python3 scripts/test-collect-candidate-sbom.py
           printf 'release_contract_tests=PASS source_sha=%s\n' "$EXPECTED_SOURCE_SHA"
       - name: Rehearse real Go release packaging in isolated local Git fixture (not for distribution)
         shell: bash
@@ -253,10 +269,51 @@ jobs:
           arch="$(go env GOARCH)"
           archive="dist/ccp-release-v0.0.0-$fixture_sha-linux-$arch.tar.gz"
           mkdir "$work/installed"
-          python3 scripts/verify-candidate.py --expect-version v0.0.0 --expect-source "$fixture_sha" --extract-to "$work/installed" "$archive"
+          # Ephemeral test-only key; never publish it or the fixture signature.
+          umask 077
+          openssl genpkey -algorithm ED25519 -out "$work/rehearsal.key"
+          openssl pkey -in "$work/rehearsal.key" -pubout -out "$work/rehearsal.pub"
+          fingerprint="$(openssl pkey -pubin -in "$work/rehearsal.pub" -outform DER | sha256sum | cut -d ' ' -f1)"
+          openssl pkeyutl -sign -inkey "$work/rehearsal.key" -rawin -in "$archive.sha256" -out "$work/rehearsal.sig"
+          python3 scripts/verify-candidate.py --expect-version v0.0.0 --expect-source "$fixture_sha" \
+            --release-public-key "$work/rehearsal.pub" --release-signature "$work/rehearsal.sig" \
+            --release-key-fingerprint "$fingerprint" --extract-to "$work/installed" "$archive" | tee "$work/signature-verdict"
+          grep -Fx "release_verify=PASS version=v0.0.0 source_sha=$fixture_sha os=linux arch=$arch binaries=5 numbered_migrations=$(find migrations -maxdepth 1 -type f -name '[0-9][0-9][0-9][0-9]_*.sql' | wc -l) extracted=yes executed=false signature_verified=true production=false" "$work/signature-verdict"
+          printf 'release_signature_rehearsal=PASS source_sha=%s fixture_sha=%s key=ephemeral distribution=false production=false\n' "$EXPECTED_SOURCE_SHA" "$fixture_sha"
           installed="$work/installed/$(basename "$archive" .tar.gz)"
           test -s "$installed/LICENSE" && test -s "$installed/NOTICE"
           test -s "$installed/THIRD-PARTY-LICENSES.txt"
+          python3 -B scripts/collect-candidate-sbom.py --release-tree "$installed" \
+            --expect-source "$fixture_sha" --expect-version v0.0.0 --verify "$installed/SBOM.cdx.json" | tee "$work/sbom-verdict"
+          grep -Ex "release_sbom_verify=PASS source_sha=$fixture_sha binaries=5 modules=[1-9][0-9]* scope=linked_go production=false" "$work/sbom-verdict"
+          bash scripts/release-sbom-schema-ci.sh "$installed/SBOM.cdx.json" | tee "$work/sbom-schema-verdict"
+          sbom_digest="$(sha256sum "$installed/SBOM.cdx.json" | cut -d ' ' -f1)"
+          grep -Ex "sbom_schema_verify=PASS schema_commit=e833d732337dd33aceb45ff1991f896796f1e5e7 sbom_sha256=$sbom_digest components=[1-9][0-9]* production=false" "$work/sbom-schema-verdict"
+          # A valid JSON inventory with a missing linked component must fail.
+          python3 - "$installed/SBOM.cdx.json" "$work/tampered.cdx.json" <<'PYCODE'
+          import json, sys
+          from pathlib import Path
+          document = json.loads(Path(sys.argv[1]).read_text())
+          document["components"].pop()
+          Path(sys.argv[2]).write_text(json.dumps(document))
+          PYCODE
+          if python3 -B scripts/collect-candidate-sbom.py --release-tree "$installed" \
+            --expect-source "$fixture_sha" --expect-version v0.0.0 --verify "$work/tampered.cdx.json" > "$work/rejected-sbom" 2>&1; then
+            echo 'incorrect inventory was accepted' >&2
+            exit 1
+          fi
+          grep -F 'release_sbom_verify=FAIL reason=SBOM does not match installed binary evidence' "$work/rejected-sbom"
+          # Re-hashing a byte-modified binary must invalidate its inventory,
+          # even if its embedded Go module metadata remains readable.
+          cp -a "$installed" "$work/modified-install"
+          printf 'modified binary\n' >> "$work/modified-install/bin/ccp-console"
+          if python3 -B scripts/collect-candidate-sbom.py --release-tree "$work/modified-install" \
+            --expect-source "$fixture_sha" --expect-version v0.0.0 --verify "$installed/SBOM.cdx.json" > "$work/rejected-binary" 2>&1; then
+            echo 'changed binary was accepted' >&2
+            exit 1
+          fi
+          grep -F 'release_sbom_verify=FAIL reason=SBOM does not match installed binary evidence' "$work/rejected-binary"
+          printf 'release_sbom_negative=PASS missing_component=denied modified_binary=denied distribution=false production=false\n'
           grep -F "Linked modules:" "$installed/THIRD-PARTY-LICENSES.txt"
           for binary in ccp-demo ccp-console compute-control-panel migrate kueue-observe; do
             output="$(env DATABASE_URL=not-used LISTEN_ADDR=invalid "$installed/bin/$binary" --version)"
@@ -266,6 +323,34 @@ jobs:
             grep -F "vcs.modified=false" <<<"$build_info"
           done
           printf 'release_rehearsal=PASS source_sha=%s fixture_sha=%s binaries=5 distribution=false production=false\n' "$EXPECTED_SOURCE_SHA" "$fixture_sha"
+          # Build a second independently signed local preview from the same
+          # reviewed code. Distinct versions/revisions test binary lifecycle,
+          # not compatibility between historical runtime/schema versions.
+          make clean
+          git -c user.name=CI-fixture -c user.email=ci@example.invalid commit --allow-empty -qm 'Disposable upgrade rehearsal; not authorized for distribution'
+          upgrade_sha="$(git rev-parse HEAD)"
+          test "$(git rev-parse HEAD^)" = "$fixture_sha"
+          git update-ref refs/remotes/origin/main "$upgrade_sha"
+          git tag v0.0.1 "$upgrade_sha"
+          bash scripts/package-candidate.sh --release v0.0.1 "$upgrade_sha"
+          next_archive="dist/ccp-release-v0.0.1-$upgrade_sha-linux-$arch.tar.gz"
+          openssl pkeyutl -sign -inkey "$work/rehearsal.key" -rawin -in "$next_archive.sha256" -out "$work/upgrade.sig"
+          python3 scripts/verify-candidate.py --expect-version v0.0.1 --expect-source "$upgrade_sha" \
+            --release-public-key "$work/rehearsal.pub" --release-signature "$work/upgrade.sig" \
+            --release-key-fingerprint "$fingerprint" --extract-to "$work/installed" "$next_archive" | tee "$work/upgrade-verdict"
+          grep -Fx "release_verify=PASS version=v0.0.1 source_sha=$upgrade_sha os=linux arch=$arch binaries=5 numbered_migrations=$(find migrations -maxdepth 1 -type f -name '[0-9][0-9][0-9][0-9]_*.sql' | wc -l) extracted=yes executed=false signature_verified=true production=false" "$work/upgrade-verdict"
+          next_installed="$work/installed/$(basename "$next_archive" .tar.gz)"
+          [[ "$("$next_installed/bin/ccp-console" --version)" == "ccp-console v0.0.1 (commit $upgrade_sha, built "* ]]
+          python3 -I scripts/installed-console-smoke.py "$next_installed/bin/ccp-console" "$installed/bin/ccp-console" | tee "$work/lifecycle-verdict"
+          grep -Fx 'installed_live_console_lifecycle=PASS upstream=fixture versions=2 failed_preflight=kept_old upgraded=verified rollback=verified stale_sessions=denied credentials=preserved rotated_token=preserved binaries=unchanged graceful_shutdown=verified physical_gpu=false' "$work/lifecycle-verdict"
+          # Uninstall only the newly extracted disposable fixture. The
+          # original version remains verified and executable after rollback.
+          rm -rf -- "$next_installed"
+          test ! -e "$next_installed"
+          (cd "$installed" && sha256sum -c SHA256SUMS)
+          [[ "$("$installed/bin/ccp-console" --version)" == "ccp-console v0.0.0 (commit $fixture_sha, built "* ]]
+          printf 'release_console_lifecycle=PASS source_sha=%s previous=%s next=%s uninstall=isolated distribution=false production=false\n' "$EXPECTED_SOURCE_SHA" "$fixture_sha" "$upgrade_sha"
+
 
   reject-postgres-15:
     runs-on: ubuntu-latest
