@@ -57,6 +57,13 @@ class PreviewArchive(unittest.TestCase):
         self.archive.with_name(self.archive.name + ".sha256").write_text(digest + "  " + self.archive.name + "\n")
         return digest
 
+    def test_standalone_guide_uses_separate_reader_chart(self):
+        guide = (Path(__file__).resolve().parent.parent /
+                 "docs/operations/REACT-PREVIEW-BUNDLE.md").read_text(encoding="utf-8")
+        self.assertNotIn("](../../charts/", guide)
+        self.assertIn("`ccp-console-reader/README.md`", guide)
+        self.assertIn("separate reader chart artifact", guide)
+
     def test_valid_and_no_overwrite(self):
         digest = self.make()
         self.assertEqual(verify.verify(self.archive, SHA, digest, self.path), (SHA, "amd64"))

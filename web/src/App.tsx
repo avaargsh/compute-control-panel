@@ -18,7 +18,9 @@ import {
   type ObservationStatus,
 } from "./observation";
 
-type Page = "dashboard" | "clusters" | "gpus";
+import { workloadAccess } from "./workload-access";
+
+type Page = "dashboard" | "clusters" | "gpus" | "workloads";
 type ConsoleMode = "demo" | "live";
 interface SnapshotEnvelope {
   snapshot: ObservationSnapshot;
@@ -326,6 +328,42 @@ function GPUs({ items }: { items: ObservationItem[] }) {
   );
 }
 
+function Workloads({ mode, sessionVerified }: { mode: ConsoleMode; sessionVerified: boolean }) {
+  const access = workloadAccess(mode, sessionVerified);
+  const reason = access.reason === "DEMO_UNSUPPORTED"
+    ? "Demo 仅包含合成基础设施观察，不提供 Workload 执行记录。"
+    : access.reason === "SESSION_REQUIRED"
+      ? "需要验证 Live 会话。"
+      : "当前 Console 未开放 Workload 浏览器授权接口。";
+  return (
+    <section className="panel" aria-labelledby="workload-access-title">
+      <div className="panel-heading">
+        <div>
+          <h2 id="workload-access-title">Workload 操作可用性</h2>
+          <p>仅在服务端授权接口可用时读取或提交操作。</p>
+        </div>
+        <span className="badge badge-unavailable">API 不可用</span>
+      </div>
+      <div className="workload-access">
+        <div className="notice" role="status">
+          <strong>{reason}</strong>
+          <p>未读取 Workload 列表，不代表零条记录。未取得生命周期、Kueue 准入、Pod 或设备释放证据。</p>
+        </div>
+        <div className="snapshot-facts">
+          <div><span>列表与详情</span><strong>{access.list && access.detail ? "可读取" : "未读取"}</strong></div>
+          <div><span>生命周期证据</span><strong>UNKNOWN</strong></div>
+          <div><span>诊断代码</span><strong className="mono">{access.reason}</strong></div>
+        </div>
+        <div className="workload-actions">
+          <button className="secondary-button" type="button" disabled={!access.create}>创建 Workload</button>
+          <button className="secondary-button" type="button" disabled={!access.remove}>删除 Workload</button>
+        </div>
+        <p className="muted">接受请求（202 Accepted）不代表 Pod 已运行；删除请求已接受也不代表资源已经释放。</p>
+      </div>
+    </section>
+  );
+}
+
 export function App() {
   const mode = currentMode();
   const queryClient = useQueryClient();
@@ -491,6 +529,9 @@ export function App() {
           <button className={page === "gpus" ? "nav-button active" : "nav-button"} onClick={() => setPage("gpus")} type="button">
             <span className="nav-icon">▤</span>GPUs
           </button>
+          <button className={page === "workloads" ? "nav-button active" : "nav-button"} onClick={() => setPage("workloads")} type="button">
+            <span className="nav-icon">▧</span>Workloads
+          </button>
         </nav>
         <div className="sidebar-bottom">
           <span className="read-only-mark">READ ONLY</span>
@@ -540,8 +581,8 @@ export function App() {
               <div className="page-heading">
                 <div>
                   <p className="eyebrow">COMPUTE / OBSERVABILITY</p>
-                  <h1>{page === "dashboard" ? "资源总览" : page === "clusters" ? "集群与节点" : "GPU 资源上报"}</h1>
-                  <p>{page === "dashboard" ? "从可信来源、项目范围和观察时间理解基础设施。" : page === "clusters" ? "查看 Kubernetes Node 状态、身份和观察有效期。" : "查看节点上报的扩展资源数量，不推导设备可用性。"}</p>
+                  <h1>{page === "dashboard" ? "资源总览" : page === "clusters" ? "集群与节点" : page === "gpus" ? "GPU 资源上报" : "Workload 管理"}</h1>
+                  <p>{page === "dashboard" ? "从可信来源、项目范围和观察时间理解基础设施。" : page === "clusters" ? "查看 Kubernetes Node 状态、身份和观察有效期。" : page === "gpus" ? "查看节点上报的扩展资源数量，不推导设备可用性。" : "查看当前 Workload 接口和操作授权边界。"}</p>
                 </div>
                 <button className="secondary-button" disabled={snapshotQuery.isFetching} onClick={() => void snapshotQuery.refetch()} type="button">
                   {snapshotQuery.isFetching ? "验证中…" : "刷新观察"}
@@ -557,7 +598,9 @@ export function App() {
                 ? <Dashboard snapshot={snapshot} />
                 : page === "clusters"
                   ? <Clusters items={snapshot.items} />
-                  : <GPUs items={snapshot.items} />}
+                  : page === "gpus"
+                    ? <GPUs items={snapshot.items} />
+                    : <Workloads mode={mode} sessionVerified={Boolean(session)} />}
             </>
           ) : null}
           <footer className="footer">Compute Control Panel · Read-only infrastructure observations · Preview build</footer>

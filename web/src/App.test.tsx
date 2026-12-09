@@ -276,3 +276,36 @@ it("marks an expanded GPU report stale at expiry without claiming device health"
   expect(details.open).toBe(true);
   expect(screen.getByText("设备身份、型号、驱动、显存：未取得设备级证据")).toBeInTheDocument();
 });
+
+it("does not present Demo observations as Workload records or send unsupported requests", async () => {
+  const fetcher = vi.fn().mockResolvedValue(response(demoSnapshot));
+  vi.stubGlobal("fetch", fetcher);
+  renderConsole("demo");
+  await screen.findByText("Demo 数据已加载");
+  fireEvent.click(screen.getByRole("button", { name: /Workloads/ }));
+  expect(screen.getByRole("heading", { name: "Workload 管理" })).toBeInTheDocument();
+  expect(screen.getByText("DEMO_UNSUPPORTED")).toBeInTheDocument();
+  expect(screen.getByText(/未读取 Workload 列表，不代表零条记录/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "创建 Workload" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "删除 Workload" })).toBeDisabled();
+  expect(screen.queryByRole("table")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "创建 Workload" }));
+  expect(fetcher.mock.calls.every(([path]) => path === "/api/v1/observations")).toBe(true);
+});
+
+it("does not infer Workload permission from the verified Live observation session", async () => {
+  const fetcher = stubLive();
+  renderConsole("live");
+  await screen.findByText("Live 会话与项目范围已验证");
+  fireEvent.click(screen.getByRole("button", { name: /Workloads/ }));
+  expect(screen.getByText("API_UNAVAILABLE")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "创建 Workload" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "删除 Workload" })).toBeDisabled();
+  expect(screen.queryByText("DEMO_UNSUPPORTED")).not.toBeInTheDocument();
+  expect(fetcher.mock.calls.every(([path]) => path === "/api/v1/observations" || path === "/api/v1/console/session")).toBe(true);
+  fetcher.mockResolvedValue(response({}, 403));
+  fireEvent.click(screen.getByRole("button", { name: "刷新观察" }));
+  await screen.findByText("诊断代码：FORBIDDEN");
+  expect(screen.queryByText("API_UNAVAILABLE")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "创建 Workload" })).not.toBeInTheDocument();
+});

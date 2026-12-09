@@ -136,8 +136,8 @@ fixture. The existing legacy images and release candidate are unchanged.
 
 ## Optional Helm reader (identity only)
 
-The existing [ccp-console-reader chart](../../charts/ccp-console-reader/README.md)
-provisions only a ServiceAccount and cluster-scoped Node-list RBAC. It does not
+The existing `ccp-console-reader` chart provisions only a ServiceAccount and
+cluster-scoped Node-list RBAC. It does not
 deploy a React workload, Service, ingress, credential Secret or GPU plugin.
 The browser and Live container remain on the authorized local Linux host.
 
@@ -153,7 +153,11 @@ credential preflight. No physical devices are installed or inferred.
 The unsigned chart artifact is uploaded only after these gates pass. Obtain its
 trusted source, chart digest and corresponding image identity independently from
 the successful CI logs; verify the downloaded chart SHA-256 before installing.
-Use the chart's documented dedicated namespace and short-lived token workflow
-only in an authorized cluster. No chart or image is published to a registry,
+Download the separate reader chart artifact from that same successful CI run.
+After independently verifying its chart archive SHA-256, extract the chart into
+a new private directory and open `ccp-console-reader/README.md` inside that
+directory. The React preview archive itself does not contain the chart or its
+guide. Use the chart's documented dedicated namespace and short-lived token
+workflow only in an authorized cluster. No chart or image is published to a registry,
 and this is not legal approval, signing, production installation or physical GPU
 acceptance.
