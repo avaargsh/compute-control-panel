@@ -118,3 +118,69 @@ func TestHostObserverCandidateRestrictedRead(t *testing.T) {
 		t.Fatalf("revoked sanitized query: %+v err=%v", got, err)
 	}
 }
+
+// The role is cluster-wide; a migration of a second database must reuse a
+// clean role, not silently repair or adopt a role with unrelated authority.
+func TestHostObserverCandidateRolePreflight(t *testing.T) {
+	admin := openIntegrationDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	conn, release, err := pgtest.LockCatalogConn(ctx, admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	body, err := os.ReadFile("../../../migrations/candidates/host_observer.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		setup   []string
+		allowed bool
+	}{
+		{name: "clean-existing-role", allowed: true},
+		{name: "login", setup: []string{"ALTER ROLE ccp_host_observer LOGIN"}},
+		{name: "membership", setup: []string{"GRANT ccp_host_session_writer TO ccp_host_observer"}},
+		{name: "member-of-observer", setup: []string{"GRANT ccp_host_observer TO ccp_host_session_writer"}},
+		{name: "raw-table-privilege", setup: []string{"GRANT SELECT ON public.compute_host_sessions TO ccp_host_observer"}},
+		{name: "raw-sequence-privilege", setup: []string{"GRANT USAGE ON SEQUENCE public.compute_host_identity_subject_grant_audit_event_id_seq TO ccp_host_observer"}},
+		{name: "schema-create", setup: []string{"GRANT CREATE ON SCHEMA public TO ccp_host_observer"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx, err := conn.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if _, err := tx.ExecContext(ctx, "CREATE ROLE ccp_host_observer NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"); err != nil {
+				t.Fatal(err)
+			}
+			for _, statement := range tc.setup {
+				if _, err := tx.ExecContext(ctx, statement); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err = tx.ExecContext(ctx, string(body))
+			if !tc.allowed {
+				if err == nil || hostSessionSQLState(err) != "P0001" {
+					t.Fatalf("expected explicit observer role preflight rejection, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("clean existing role could not be reused: %v", err)
+			}
+			var login, execute bool
+			if err := tx.QueryRowContext(ctx, `SELECT rolcanlogin,
+				pg_catalog.has_function_privilege(oid,'public.compute_host_observer_snapshot(text,text,text,text,text,text)','EXECUTE')
+				FROM pg_catalog.pg_roles WHERE rolname='ccp_host_observer'`).Scan(&login, &execute); err != nil {
+				t.Fatal(err)
+			}
+			if login || !execute {
+				t.Fatalf("unsafe observer role after candidate install: login=%t execute=%t", login, execute)
+			}
+		})
+	}
+	t.Log("host_observer_role_preflight=PASS clean_reuse=verified unsafe_roles=denied production=false")
+}

@@ -72,6 +72,16 @@ jobs:
             printf 'Unformatted Go files:\n%s\n' "$unformatted"
             exit 1
           fi
+      - name: Require CRL checkpoint authority contract (no skip)
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v -run '^TestHostRevocation(Checkpoint|SignedAnchor|AnchorSigner|RuntimeRefresh)' ./internal/hostidentity | tee host-revocation-checkpoint.log
+          for test in TestHostRevocationCheckpointRejectsRestartRollback TestHostRevocationCheckpointCASPublication TestHostRevocationCheckpointCASRejectsUnsafeOrUnconfirmed TestHostRevocationCheckpointCASConcurrentPublishersHaveOneWinner TestHostRevocationCheckpointCanonicalIssuerOrder TestHostRevocationCheckpointPinnedLoad TestHostRevocationSignedAnchorChallenge TestHostRevocationAnchorSignerReadsCommittedScope TestHostRevocationCheckpointReconcile TestHostRevocationRuntimeRefresh TestHostRevocationRuntimeRefreshFencesPendingAndChangedAnchor; do
+            grep -F -- "--- PASS: $test " host-revocation-checkpoint.log
+          done
+          if grep -F -- '--- SKIP:' host-revocation-checkpoint.log; then exit 1; fi
+          echo 'host_crl_checkpoint_contract=PASS cas=test_authority durability=unverified listener=none production=false'
       - name: Show Go formatting diff on failure
         if: failure()
         shell: bash
@@ -183,6 +193,18 @@ jobs:
           grep -Fx 'pool_full_install_cli=PASS postgres=real paths=upgrade,fresh host_routes=required listener=none production=false' "$log"
           grep -Fx 'pool_backup_restore=PASS postgres=real format=custom ledger=preserved replay=noop pool_preflight=passed roles=existing candidate_sql=source_only production=false' "$log"
           grep -Fx 'pool_backup_restore_data=PASS identity=preserved grants=active,revoked audit=preserved sequence=preserved restricted_write=denied production=false' "$log"
+      - name: Require same-cluster HostObserver migration rehearsal
+        shell: bash
+        env:
+          PGPASSWORD: compute-ci
+          CCP_OBSERVER_REHEARSAL_DISPOSABLE_CI: '1'
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          bash -n scripts/host_observer_migration_rehearsal_ci.sh
+          bash scripts/host_observer_migration_rehearsal_ci.sh | tee "$log"
+          grep -Fx 'host_observer_migration=PASS postgres=real databases=2 roles=shared unsafe=denied rollback=verified fresh=verified upgrade=verified replay=noop checksum_drift=denied candidate_sql=source_only production=false' "$log"
       - name: Require real mTLS Pool HTTP and independent PostgreSQL logins
         shell: bash
         env:
@@ -321,6 +343,19 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+      anchor-postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: anchor-ci
+          POSTGRES_USER: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6, immutable commit
         with:
@@ -429,6 +464,37 @@ jobs:
             echo 'authenticated ingress PostgreSQL acceptance was skipped' >&2
             exit 1
           fi
+      - name: Require real CRL checkpoint PostgreSQL CAS (no skip)
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+          CCP_DISPOSABLE_HOST_CRL_TEST: '1'
+          CCP_HOST_CRL_ANCHOR_DSN: postgres://postgres:anchor-ci@127.0.0.1:5433/postgres?sslmode=disable
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v -run '^TestHostCRLAuthorityPostgresCAS$' ./internal/store/postgres | tee host-crl-postgres.log
+          grep -F -- '--- PASS: TestHostCRLAuthorityPostgresCAS' host-crl-postgres.log
+          grep -F -- 'host_crl_postgres_cas=PASS postgres=real login=distinct missing=denied raw_access=denied concurrent=single_winner reconnect=verified rollback=verified digest=denied stale=denied production=false' host-crl-postgres.log
+          grep -F -- 'host_crl_reader_anchor=PASS postgres=real login=distinct cas=denied raw_access=denied pinned=verified stale_anchor=denied restored_payload=denied production=false' host-crl-postgres.log
+          grep -F -- 'host_crl_independent_anchor=PASS postgres=real clusters=2 signer=committed rollback=denied mismatch=denied catchup=verified reconnect=verified production=false' host-crl-postgres.log
+          grep -F -- 'host_crl_reconcile=PASS postgres=real clusters=2 authority_first=verified stale_primary=denied recovery=verified replay=noop production=false' host-crl-postgres.log
+          if grep -F -- '--- SKIP:' host-crl-postgres.log; then exit 1; fi
+      - name: Require actual HostObserver LOGIN on disposable PostgreSQL (no skip)
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+          CCP_DISPOSABLE_HOST_OBSERVER_TEST: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v -run '^TestHostObserverCandidateRolePreflight$' ./internal/store/postgres | tee host-observer-role.log
+          grep -F -- '--- PASS: TestHostObserverCandidateRolePreflight' host-observer-role.log
+          grep -F -- 'host_observer_role_preflight=PASS clean_reuse=verified unsafe_roles=denied production=false' host-observer-role.log
+          if grep -F -- '--- SKIP:' host-observer-role.log; then exit 1; fi
+          go test -race -count=1 -v -run '^TestHostObserverCandidateActualLogin$' ./internal/store/postgres | tee host-observer-login.log
+          grep -F -- '--- PASS: TestHostObserverCandidateActualLogin' host-observer-login.log
+          grep -F -- 'host_observer_login=PASS postgres=real login=distinct reconnect=verified replay=verified latest=verified foreign=denied revoked=denied drain=denied raw_access=denied production=false' host-observer-login.log
+          grep -F -- 'host_observer_expiry=PASS clock=postgres session=stale successor=unknown grant=denied binding=exact production=false' host-observer-login.log
+          if grep -F -- '--- SKIP:' host-observer-login.log; then exit 1; fi
       - name: Require Workload registration and Provider Drain HTTP admission fence (no skip)
         shell: bash
         env:

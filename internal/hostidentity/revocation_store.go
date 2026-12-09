@@ -40,6 +40,37 @@ func NewHostCredentialRevocationListStore(
 	return store, nil
 }
 
+// NewHostCredentialRevocationListStoreFromCheckpoint checks a current bundle
+// against an independently trusted last-committed bundle on restart.
+// A checkpoint may be expired, but must remain structurally valid and signed
+// by the exact configured issuers. It is never used for live verification.
+// The caller must authenticate the checkpoint's freshness and provenance
+// independently: a signature alone cannot establish the latest committed CRL.
+// This constructor neither persists nor retrieves the checkpoint, and is not
+// a substitute for a durable monotonic authority.
+func NewHostCredentialRevocationListStoreFromCheckpoint(
+	encoded, checkpoint [][]byte, issuerCertificates []*x509.Certificate, now time.Time,
+) (*HostCredentialRevocationListStore, error) {
+	store, err := NewHostCredentialRevocationListStore(encoded, issuerCertificates, now)
+	if err != nil {
+		return nil, ErrHostCredential
+	}
+	previous, err := ParseHostCredentialRevocationLists(checkpoint)
+	if err != nil || !hostCredentialRevocationListsSigned(previous, store.issuers) {
+		return nil, ErrHostCredential
+	}
+	for _, list := range previous {
+		if now.Before(list.ThisUpdate) {
+			return nil, ErrHostCredential
+		}
+	}
+	current := store.current.Load()
+	if current == nil || !hostCredentialRevocationListsAdvance(previous, current.lists) {
+		return nil, ErrHostCredential
+	}
+	return store, nil
+}
+
 // ValidateCurrent verifies that the store is initialized and every CRL in its
 // current snapshot remains current and signed by its configured issuer.
 func (s *HostCredentialRevocationListStore) ValidateCurrent(now time.Time) error {
@@ -138,7 +169,16 @@ func hostCredentialRevocationListsCurrent(lists []*x509.RevocationList, now time
 func hostCredentialRevocationListsValid(
 	lists []*x509.RevocationList, issuers []*x509.Certificate, now time.Time,
 ) bool {
-	if !hostCredentialRevocationListsCurrent(lists, now) || len(lists) != len(issuers) {
+	return hostCredentialRevocationListsCurrent(lists, now) && hostCredentialRevocationListsSigned(lists, issuers)
+}
+
+// The parser already enforces bounded, unique, structurally valid CRLs.
+// Signature validation is separate from live time validity so that an expired
+// trusted checkpoint can still constrain a current snapshot.
+func hostCredentialRevocationListsSigned(
+	lists []*x509.RevocationList, issuers []*x509.Certificate,
+) bool {
+	if len(lists) == 0 || len(lists) != len(issuers) {
 		return false
 	}
 	byIssuer := make(map[string]*x509.RevocationList, len(lists))
