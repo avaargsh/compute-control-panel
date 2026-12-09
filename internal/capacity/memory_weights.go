@@ -1,6 +1,7 @@
 package capacity
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
@@ -8,12 +9,14 @@ import (
 	"sort"
 )
 
-// WeightInventory describes only the metadata of one complete, unquantized
-// Safetensors file. Payload content, model identity and runtime residency are
-// not authenticated. Packed quantization is unsupported.
+// WeightInventory describes one unquantized Safetensors file. ContentSHA256
+// is present only when the complete file matches an independent content pin.
+// Neither a header nor a content digest authenticates model identity or runtime
+// residency. Packed quantization is unsupported.
 type WeightInventory struct {
 	Version, EvidenceStatus, HeaderSHA256, WeightFormat string
 	TensorCount, Parameters, PayloadBytes               uint64
+	ContentSHA256                                       string `json:",omitempty"`
 }
 
 // VerifyWeightInventoryV1 reads only a bounded header and checks its pinned
@@ -114,4 +117,63 @@ func inspectWeightInventoryV1(r io.ReaderAt, size int64, digest, format string, 
 		return fail("weight inventory size or parameter mismatch")
 	}
 	return WeightInventory{Version: "ccp/weight-inventory/v1", EvidenceStatus: "HEADER_ONLY", HeaderSHA256: digest, WeightFormat: format, TensorCount: uint64(len(spans)), Parameters: total, PayloadBytes: payload}, nil
+}
+
+// VerifyWeightContentV1 checks the full file against an independent content
+// pin, using the same streamed bytes for header validation and hashing. The
+// file must be stable during the read. This does not authenticate the pin,
+// checkpoint completeness or runtime residency.
+func VerifyWeightContentV1(r io.ReaderAt, size int64, headerDigest, contentDigest, format string, expectedParameters uint64) (WeightInventory, error) {
+	fail := func(reason string) (WeightInventory, error) { return WeightInventory{}, hfError(reason) }
+	if expectedParameters == 0 {
+		return fail("invalid weight content expectation")
+	}
+	return inspectWeightContentV1(r, size, headerDigest, contentDigest, format, expectedParameters, nil)
+}
+
+// inspectWeightContentV1 shares the streaming path with sharded inventory.
+// A zero expectedParameters leaves the total-count check to the shard caller.
+func inspectWeightContentV1(r io.ReaderAt, size int64, headerDigest, contentDigest, format string, expectedParameters uint64, visit func(string) bool) (WeightInventory, error) {
+	fail := func(reason string) (WeightInventory, error) { return WeightInventory{}, hfError(reason) }
+	if r == nil || size < 8 || !hfHex(headerDigest, 32) || !hfHex(contentDigest, 32) {
+		return fail("invalid weight content expectation")
+	}
+	hash := sha256.New()
+	stream := io.TeeReader(io.NewSectionReader(r, 0, size), hash)
+	var prefix [8]byte
+	if _, err := io.ReadFull(stream, prefix[:]); err != nil {
+		return fail("unreadable weight content prefix")
+	}
+	length := binary.LittleEndian.Uint64(prefix[:])
+	if length == 0 || length > MaxHFConfigBytes || length > uint64(size-8) {
+		return fail("invalid weight header length")
+	}
+	// Only the bounded header is retained. The existing inventory parser
+	// needs no payload bytes when checking metadata against the file size.
+	snapshot := make([]byte, 8+int(length))
+	copy(snapshot, prefix[:])
+	if _, err := io.ReadFull(stream, snapshot[8:]); err != nil {
+		return fail("unreadable weight content header")
+	}
+	inventory, err := inspectWeightInventoryV1(bytes.NewReader(snapshot), size, headerDigest, format, visit)
+	if err != nil {
+		return WeightInventory{}, err
+	}
+	if expectedParameters != 0 && inventory.Parameters != expectedParameters {
+		return fail("weight inventory size or parameter mismatch")
+	}
+	n, err := io.Copy(io.Discard, stream)
+	if err != nil || n != size-int64(len(snapshot)) {
+		return fail("incomplete weight content")
+	}
+	var extra [1]byte
+	if n, err := r.ReadAt(extra[:], size); n != 0 || err != io.EOF {
+		return fail("weight content size mismatch")
+	}
+	if fmt.Sprintf("%x", hash.Sum(nil)) != contentDigest {
+		return fail("weight content digest mismatch")
+	}
+	inventory.ContentSHA256 = contentDigest
+	inventory.EvidenceStatus = "CONTENT_DIGEST_MATCH"
+	return inventory, nil
 }

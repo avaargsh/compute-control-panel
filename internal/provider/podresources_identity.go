@@ -54,3 +54,12 @@ func (r *KubernetesObservationReader) CollectNodeMetaXCapabilities(ctx context.C
 	}
 	return gpuobservation.CollectNodeMetaXCapabilities(ctx, r.read, nodeName, nodeUID, executable, expected, maxAge)
 }
+
+// CollectNodeMetaXCapabilitiesWithStatus preserves the list/status/list
+// bracket using the same origin-pinned GET-only reader, without attestation.
+func (r *KubernetesObservationReader) CollectNodeMetaXCapabilitiesWithStatus(ctx context.Context, nodeName, nodeUID, executable string, expected []gpuobservation.MetaXDeviceBinding, maxAge time.Duration) (gpuobservation.NodeMetaXCapabilityObservation, error) {
+	if r == nil {
+		return gpuobservation.NodeMetaXCapabilityObservation{}, ErrInvalidKueueObservation
+	}
+	return gpuobservation.CollectNodeMetaXCapabilitiesWithStatus(ctx, r.read, nodeName, nodeUID, executable, expected, maxAge)
+}

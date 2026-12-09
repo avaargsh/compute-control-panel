@@ -83,11 +83,13 @@ func main() {
 		fmt.Println("Also configure CCP_GPU_NAMESPACE and CCP_GPU_PODRESOURCES_SOCKET.")
 		fmt.Println("--observe-metax emits a local unsigned JSON capability report; configure CCP_METAX_SMI (absolute path).")
 		fmt.Println("--observe-node-metax adds pinned Node checks using the same API configuration.")
+		fmt.Println("Append --status to --observe-node-metax for bracketed memory, driver and MACA observations.")
 		fmt.Println("Configure CCP_METAX_EXPECTED_BINDINGS: independent BDF,function,UUID tuples separated by whitespace; use - for absent PF UUID.")
 		return
 	}
 	observeMetaX := len(args) == 1 && args[0] == "--observe-metax"
-	observeNodeMetaX := len(args) == 1 && args[0] == "--observe-node-metax"
+	metaXStatus := len(args) == 2 && args[0] == "--observe-node-metax" && args[1] == "--status"
+	observeNodeMetaX := (len(args) == 1 && args[0] == "--observe-node-metax") || metaXStatus
 	checkPool := len(args) == 1 && args[0] == "--check-pool-database"
 	htmlReport := len(args) == 2 && args[1] == "--html"
 	capabilityReport := len(args) == 2 && args[0] == "--observe-node-nvidia" && args[1] == "--capabilities"
@@ -101,7 +103,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if observeNodeMetaX {
-		if err := runNodeMetaXCapabilityObservation(ctx, os.Stdout); err != nil {
+		if err := runNodeMetaXCapabilityObservation(ctx, os.Stdout, metaXStatus); err != nil {
 			logGPUObservationFailure("Node MetaX capability observation failed", err)
 			os.Exit(1)
 		}

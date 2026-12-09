@@ -14,7 +14,7 @@ import (
 // not a GPU collector or attestation. SourceSHA256 is a reference to original
 // evidence, not a verified digest of bytes supplied to this function. V1 only
 // compares distinct, declared exclusive devices, with one device per TP/PP rank.
-// EstimateSHA256 is lowercase SHA256 of json.Marshal(EstimateHFMemoryV1(...)).
+// EstimateSHA256 is the base-report digest from HFMemoryEstimateSHA256V1.
 type HFMemoryPeakObservation struct {
 	Version, EstimateSHA256, RunID, SourceSHA256, Metric string
 	ObservedAt                                           time.Time
@@ -47,6 +47,18 @@ type HFMemoryCalibrationReport struct {
 	SampleCoverage                                                       *HFMemorySampleCoverage `json:",omitempty"`
 }
 
+// HFMemoryEstimateSHA256V1 hashes the compact base estimate report, excluding
+// optional header inventories. It does not authenticate the report or weights.
+func HFMemoryEstimateSHA256V1(report HFMemoryReport) (string, error) {
+	report.WeightInventory = nil
+	report.ShardedWeightInventory = nil
+	encoded, err := json.Marshal(report)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(encoded)), nil
+}
+
 func calibrationID(s string) bool {
 	return s != "" && len(s) <= 256 && strings.TrimSpace(s) == s && utf8.ValidString(s) && strings.IndexFunc(s, unicode.IsControl) < 0
 }
@@ -67,8 +79,8 @@ func CalibrateHFMemoryV1(raw []byte, req HFMemoryRequest, obs HFMemoryPeakObserv
 	if err != nil {
 		return HFMemoryCalibrationReport{}, err
 	}
-	encoded, err := json.Marshal(estimate)
-	if err != nil || fmt.Sprintf("%x", sha256.Sum256(encoded)) != obs.EstimateSHA256 || len(obs.Ranks) != len(estimate.Ranks) {
+	digest, err := HFMemoryEstimateSHA256V1(estimate)
+	if err != nil || digest != obs.EstimateSHA256 || len(obs.Ranks) != len(estimate.Ranks) {
 		return fail("peak observation does not match estimate or rank count")
 	}
 	observed := make(map[[2]uint64]HFMemoryPeakRank, len(obs.Ranks))

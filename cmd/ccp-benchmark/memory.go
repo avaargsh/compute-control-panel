@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -83,15 +84,19 @@ func checkMemoryJSON(d *json.Decoder, depth int) error {
 func runMemory(args []string, out, diagnostic io.Writer) error {
 	flags := flag.NewFlagSet("ccp-benchmark memory", flag.ContinueOnError)
 	flags.SetOutput(diagnostic)
-	var config, request, weights, weightsDigest string
-	var index, indexDigest, shardPins string
+	var config, request, weights, weightsDigest, contentDigest string
+	var index, indexDigest, shardPins, shardContentPins string
+	var estimateSHA256 bool
 	flags.StringVar(&config, "config", "", "pinned Hugging Face config.json")
 	flags.StringVar(&request, "request", "", "HFMemoryRequest JSON with explicit rank residency and runtime evidence references")
 	flags.StringVar(&weights, "weights", "", "optional unsharded unquantized Safetensors file")
 	flags.StringVar(&weightsDigest, "weights-header-sha256", "", "independently supplied SHA-256 of exact Safetensors header bytes")
+	flags.StringVar(&contentDigest, "weights-sha256", "", "optional independent SHA-256 of the entire single weights file (streams all bytes)")
 	flags.StringVar(&index, "weights-index", "", "optional Hugging Face Safetensors index JSON")
 	flags.StringVar(&indexDigest, "weights-index-sha256", "", "independently supplied index SHA-256")
 	flags.StringVar(&shardPins, "weights-shard-pins", "", "JSON object mapping shard basenames to independently supplied header SHA-256")
+	flags.StringVar(&shardContentPins, "weights-shard-content-pins", "", "optional JSON mapping every shard basename to independent full-file SHA-256 (streams all bytes)")
+	flags.BoolVar(&estimateSHA256, "estimate-sha256", false, "print only the base estimate SHA-256 used by calibrate, after validating inputs")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -104,7 +109,10 @@ func runMemory(args []string, out, diagnostic io.Writer) error {
 	if (weights == "") != (weightsDigest == "") {
 		return errors.New("-weights and -weights-header-sha256 must be supplied together")
 	}
-	if index != "" || indexDigest != "" || shardPins != "" {
+	if contentDigest != "" && weights == "" {
+		return errors.New("-weights-sha256 requires single-file weights and header pin")
+	}
+	if index != "" || indexDigest != "" || shardPins != "" || shardContentPins != "" {
 		if index == "" || indexDigest == "" || shardPins == "" || weights != "" {
 			return errors.New("all three sharded weight flags are required and exclude single-file weights")
 		}
@@ -158,18 +166,31 @@ func runMemory(args []string, out, diagnostic io.Writer) error {
 		if !info.Mode().IsRegular() {
 			return errors.New("weights must be a regular file")
 		}
-		inventory, err := capacity.VerifyWeightInventoryV1(f, info.Size(), weightsDigest, req.WeightFormat, req.TotalParameters)
+		var inventory capacity.WeightInventory
+		if contentDigest == "" {
+			inventory, err = capacity.VerifyWeightInventoryV1(f, info.Size(), weightsDigest, req.WeightFormat, req.TotalParameters)
+		} else {
+			inventory, err = capacity.VerifyWeightContentV1(f, info.Size(), weightsDigest, contentDigest, req.WeightFormat, req.TotalParameters)
+		}
 		if err != nil {
 			return err
 		}
 		report.WeightInventory = &inventory
 	}
 	if index != "" {
-		inventory, err := readShardedWeights(index, indexDigest, shardPins, req)
+		inventory, err := readShardedWeights(index, indexDigest, shardPins, shardContentPins, req)
 		if err != nil {
 			return err
 		}
 		report.ShardedWeightInventory = &inventory
+	}
+	if estimateSHA256 {
+		digest, err := capacity.HFMemoryEstimateSHA256V1(report)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(out, digest)
+		return err
 	}
 	return json.NewEncoder(out).Encode(report)
 }

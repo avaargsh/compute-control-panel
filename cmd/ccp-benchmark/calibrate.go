@@ -42,7 +42,7 @@ func runCalibrate(args []string, out, diagnostic io.Writer) error {
 	var maxAge, maxGap time.Duration
 	flags.StringVar(&config, "config", "", "pinned Hugging Face config.json")
 	flags.StringVar(&request, "request", "", "original HFMemoryRequest JSON")
-	flags.StringVar(&observation, "observation", "", "HFMemoryPeakObservation JSON; EstimateSHA256 pins the base memory report without optional weight inventories or trailing newline")
+	flags.StringVar(&observation, "observation", "", "HFMemoryPeakObservation JSON; EstimateSHA256 from memory -estimate-sha256 (base report without optional weight inventories or trailing newline)")
 	flags.StringVar(&asOfText, "as-of", "", "explicit evaluation timestamp (RFC3339)")
 	flags.DurationVar(&maxAge, "max-age", 0, "maximum allowed observation age (e.g. 1h)")
 	flags.StringVar(&source, "source", "", "optional pinned normalized sample JSONL")

@@ -64,7 +64,7 @@ func TestNodeMetaXReport(t *testing.T) {
 			if name == "short_write" {
 				out = metaxShortWriter{}
 			}
-			err := runNodeMetaXReport(ctx, out, "fixture-build", raw, collect)
+			err := runNodeMetaXReport(ctx, out, "fixture-build", raw, false, collect)
 			if name == "success" {
 				var report struct {
 					Schema            string                                        `json:"schema"`

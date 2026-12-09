@@ -36,11 +36,12 @@ type ShardedWeightExpectation struct {
 }
 
 // WeightShard is an already opened file with an independently supplied header
-// pin. The verifier does not open paths or read tensor payloads.
+// pin and optional full-file pin. The verifier never opens paths.
 type WeightShard struct {
-	Reader       io.ReaderAt
-	Size         int64
-	HeaderSHA256 string
+	Reader        io.ReaderAt
+	Size          int64
+	HeaderSHA256  string
+	ContentSHA256 string
 }
 
 type WeightShardReport struct {
@@ -56,7 +57,8 @@ type ShardedWeightInventory struct {
 
 // VerifyShardedWeightInventoryV1 verifies one pinned Hugging Face weight index
 // against every supplied unquantized Safetensors header. Exact tensor ownership
-// is required in both directions. Only header-level evidence is returned.
+// is required in both directions. Full-file pins must cover every shard or none;
+// all supplied content pins are checked against the same bytes as the headers.
 func VerifyShardedWeightInventoryV1(index []byte, expected ShardedWeightExpectation, shards map[string]WeightShard) (ShardedWeightInventory, error) {
 	fail := func(reason string) (ShardedWeightInventory, error) { return ShardedWeightInventory{}, hfError(reason) }
 	if !ValidWeightIndexDigest(index, expected.IndexSHA256) || !hfHex(expected.ModelRevision, 20) || expected.TotalParameters == 0 || len(shards) == 0 || len(shards) > MaxWeightShards {
@@ -101,17 +103,35 @@ func VerifyShardedWeightInventoryV1(index []byte, expected ShardedWeightExpectat
 		}
 		names = append(names, name)
 	}
+	contentPins := 0
+	for _, shard := range shards {
+		if shard.ContentSHA256 != "" {
+			if !hfHex(shard.ContentSHA256, 32) {
+				return fail("invalid shard content pin")
+			}
+			contentPins++
+		}
+	}
+	if contentPins != 0 && contentPins != len(shards) {
+		return fail("partial shard content pins")
+	}
 	sort.Strings(names)
 	out := ShardedWeightInventory{Version: "ccp/sharded-weight-inventory/v1", EvidenceStatus: "HEADER_ONLY", ModelRevision: expected.ModelRevision, IndexSHA256: expected.IndexSHA256, WeightFormat: expected.WeightFormat}
 	for _, name := range names {
 		shard := shards[name]
-		inventory, err := inspectWeightInventoryV1(shard.Reader, shard.Size, shard.HeaderSHA256, expected.WeightFormat, func(tensor string) bool {
+		visit := func(tensor string) bool {
 			if remaining[tensor] != name {
 				return false
 			}
 			delete(remaining, tensor)
 			return true
-		})
+		}
+		var inventory WeightInventory
+		if contentPins == 0 {
+			inventory, err = inspectWeightInventoryV1(shard.Reader, shard.Size, shard.HeaderSHA256, expected.WeightFormat, visit)
+		} else {
+			inventory, err = inspectWeightContentV1(shard.Reader, shard.Size, shard.HeaderSHA256, shard.ContentSHA256, expected.WeightFormat, 0, visit)
+		}
 		if err != nil {
 			return ShardedWeightInventory{}, err
 		}
@@ -125,6 +145,9 @@ func VerifyShardedWeightInventoryV1(index []byte, expected ShardedWeightExpectat
 	}
 	if len(remaining) != 0 || out.Parameters != expected.TotalParameters || out.PayloadBytes != payload {
 		return fail("incomplete tensor coverage or aggregate mismatch")
+	}
+	if contentPins != 0 {
+		out.EvidenceStatus = "CONTENT_DIGEST_MATCH"
 	}
 	return out, nil
 }
