@@ -58,7 +58,8 @@ type HFMemoryReport struct {
 	Replica                 ReplicaMemoryEstimate
 	Candidates              []HFMemoryCandidate
 	Unknowns                []string
-	WeightInventory         *WeightInventory `json:",omitempty"`
+	WeightInventory         *WeightInventory        `json:",omitempty"`
+	ShardedWeightInventory  *ShardedWeightInventory `json:",omitempty"`
 }
 
 func hfError(reason string) error { return fmt.Errorf("%w: %s", ErrUnknownMemoryEstimate, reason) }

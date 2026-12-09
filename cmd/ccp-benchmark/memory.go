@@ -84,10 +84,14 @@ func runMemory(args []string, out, diagnostic io.Writer) error {
 	flags := flag.NewFlagSet("ccp-benchmark memory", flag.ContinueOnError)
 	flags.SetOutput(diagnostic)
 	var config, request, weights, weightsDigest string
+	var index, indexDigest, shardPins string
 	flags.StringVar(&config, "config", "", "pinned Hugging Face config.json")
 	flags.StringVar(&request, "request", "", "HFMemoryRequest JSON with explicit rank residency and runtime evidence references")
 	flags.StringVar(&weights, "weights", "", "optional unsharded unquantized Safetensors file")
 	flags.StringVar(&weightsDigest, "weights-header-sha256", "", "independently supplied SHA-256 of exact Safetensors header bytes")
+	flags.StringVar(&index, "weights-index", "", "optional Hugging Face Safetensors index JSON")
+	flags.StringVar(&indexDigest, "weights-index-sha256", "", "independently supplied index SHA-256")
+	flags.StringVar(&shardPins, "weights-shard-pins", "", "JSON object mapping shard basenames to independently supplied header SHA-256")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -99,6 +103,11 @@ func runMemory(args []string, out, diagnostic io.Writer) error {
 	}
 	if (weights == "") != (weightsDigest == "") {
 		return errors.New("-weights and -weights-header-sha256 must be supplied together")
+	}
+	if index != "" || indexDigest != "" || shardPins != "" {
+		if index == "" || indexDigest == "" || shardPins == "" || weights != "" {
+			return errors.New("all three sharded weight flags are required and exclude single-file weights")
+		}
 	}
 	raw, err := readMemoryFile(config)
 	if err != nil {
@@ -154,6 +163,13 @@ func runMemory(args []string, out, diagnostic io.Writer) error {
 			return err
 		}
 		report.WeightInventory = &inventory
+	}
+	if index != "" {
+		inventory, err := readShardedWeights(index, indexDigest, shardPins, req)
+		if err != nil {
+			return err
+		}
+		report.ShardedWeightInventory = &inventory
 	}
 	return json.NewEncoder(out).Encode(report)
 }

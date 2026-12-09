@@ -22,10 +22,6 @@ type outputReport struct {
 }
 
 func run(args []string, out, diagnostic io.Writer) error {
-	if len(args) == 1 && buildinfo.VersionRequested(args) {
-		_, err := fmt.Fprintln(out, buildinfo.Line("ccp-benchmark"))
-		return err
-	}
 	if len(args) > 0 && args[0] == "memory" {
 		return runMemory(args[1:], out, diagnostic)
 	}
@@ -36,9 +32,11 @@ func run(args []string, out, diagnostic io.Writer) error {
 		return runCalibrate(args[1:], out, diagnostic)
 	}
 	var path string
+	var showVersion bool
 	var expected rawbenchmark.Expectation
 	flags := flag.NewFlagSet("ccp-benchmark", flag.ContinueOnError)
 	flags.SetOutput(diagnostic)
+	flags.BoolVar(&showVersion, "version", false, "print build identity and exit")
 	flags.StringVar(&path, "raw", "", "path to original JSONL artifact")
 	flags.StringVar(&expected.SHA256, "sha256", "", "independently supplied lowercase SHA-256")
 	flags.StringVar(&expected.RunID, "run", "", "expected run ID")
@@ -49,6 +47,13 @@ func run(args []string, out, diagnostic io.Writer) error {
 			fmt.Fprintln(diagnostic, "Use ccp-benchmark memory -help for analytical memory estimates; scan -help for nominal SLO reports; calibrate -help for sampled memory comparison.")
 			return nil
 		}
+		return err
+	}
+	if showVersion {
+		if len(args) != 1 || flags.NArg() != 0 || flags.NFlag() != 1 {
+			return errors.New("-version must be used alone")
+		}
+		_, err := fmt.Fprintln(out, buildinfo.Line("ccp-benchmark"))
 		return err
 	}
 	if flags.NArg() != 0 || path == "" || expected.SHA256 == "" || expected.RunID == "" || expected.Scenario == "" || expected.ModelRevision == "" {
