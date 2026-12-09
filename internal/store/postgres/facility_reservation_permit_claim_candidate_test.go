@@ -26,7 +26,6 @@ func checkFacilityReservationPermitClaimCandidate(t *testing.T, ctx context.Cont
 	}
 	const claim = `SELECT public.compute_facility_claim_reservation_permit($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`
 	args := slices.Clone(issued[:11])
-	checkFacilityReservationPermitCommitFence(t, ctx, admin, verifier, claim, issued, signers, winner, loser)
 	state := func(err error, code string) bool {
 		var pg interface{ SQLState() string }
 		return errors.As(err, &pg) && pg.SQLState() == code
@@ -40,6 +39,25 @@ func checkFacilityReservationPermitClaimCandidate(t *testing.T, ctx context.Cont
 			t.Fatalf("expected SQLSTATE %s for %s: %v", code, query, err)
 		}
 	}
+	// Check the claim's own statement trigger before the commit fence installs
+	// the observations table and its foreign key. Roll back even if the
+	// trigger unexpectedly permits the statement.
+	if !t.Run("claim truncate immutability before commit fence", func(t *testing.T) {
+		tx, err := admin.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err := tx.ExecContext(ctx, "TRUNCATE public.compute_facility_reservation_permit_claims"); !state(err, "23514") || !strings.Contains(err.Error(), "facility verifier attestation is immutable") {
+			t.Fatalf("claim truncate did not reach immutability trigger: %v", err)
+		}
+		if err := tx.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+	}) {
+		t.FailNow()
+	}
+	checkFacilityReservationPermitCommitFence(t, ctx, admin, verifier, claim, issued, signers, winner, loser)
 	for _, db := range []*sql.DB{writer, verifier} {
 		deny(db, "42501", claim, args...)
 		deny(db, "42501", "SELECT public.compute_facility_lock_permit_authority(NULL::public.compute_facility_reservation_permits)")
@@ -439,7 +457,9 @@ func checkFacilityReservationPermitClaimCandidate(t *testing.T, ctx context.Cont
 	}
 	deny(admin, "23514", "UPDATE public.compute_facility_reservation_permit_claims SET claimed_at=clock_timestamp() WHERE false")
 	deny(admin, "23514", "DELETE FROM public.compute_facility_reservation_permit_claims WHERE false")
-	deny(admin, "23514", "TRUNCATE public.compute_facility_reservation_permit_claims")
+	// With the observations foreign key installed, PostgreSQL rejects the
+	// same statement before invoking the claim's immutability trigger.
+	deny(admin, "0A000", "TRUNCATE public.compute_facility_reservation_permit_claims")
 	if err := admin.QueryRowContext(ctx, "SELECT count(*) FROM public.compute_facility_reservation_permit_claims").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("claim survived rollback=%d err=%v", count, err)
 	}
