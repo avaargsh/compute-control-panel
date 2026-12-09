@@ -22,6 +22,12 @@ type NodeNVIDIAComparison struct {
 // with two authenticated GETs of the same UID/revision. It rejects replacement,
 // deletion, revision drift or API errors and returns no partial result.
 func CollectNodeNVIDIAComparison(ctx context.Context, read IdentityJSONReader, nodeName, nodeUID, probe, smi string, expected []string) (NodeNVIDIAComparison, error) {
+	return collectNodeNVIDIAComparison(ctx, read, nodeName, nodeUID, probe, smi, expected, nil)
+}
+
+// afterNative optionally collects another source inside the same identity
+// bracket. Its returned finish time must follow the dual-source collection.
+func collectNodeNVIDIAComparison(ctx context.Context, read IdentityJSONReader, nodeName, nodeUID, probe, smi string, expected []string, afterNative func(context.Context, NVIDIAComparison) (time.Time, error)) (NodeNVIDIAComparison, error) {
 	if ctx == nil {
 		return NodeNVIDIAComparison{}, MarkFailure(FailureLocalConfig, errors.New("missing observation context"))
 	}
@@ -40,6 +46,16 @@ func CollectNodeNVIDIAComparison(ctx context.Context, read IdentityJSONReader, n
 	if err != nil {
 		return NodeNVIDIAComparison{}, err
 	}
+	lastFinished := comparison.SMI.FinishedAt
+	if afterNative != nil {
+		lastFinished, err = afterNative(ctx, comparison)
+		if err != nil {
+			return NodeNVIDIAComparison{}, err
+		}
+		if lastFinished.Before(comparison.SMI.FinishedAt) {
+			return NodeNVIDIAComparison{}, MarkFailure(FailureConflict, errors.New("additional observation clock reversed"))
+		}
+	}
 	afterStarted := time.Now().UTC()
 	after, err := readPinnedNodeIdentity(ctx, read, nodeName, nodeUID)
 	if err != nil {
@@ -50,7 +66,7 @@ func CollectNodeNVIDIAComparison(ctx context.Context, read IdentityJSONReader, n
 		return NodeNVIDIAComparison{}, err
 	}
 	if before.ResourceVersion != after.ResourceVersion || beforeFinished.Before(start) ||
-		comparison.NVML.StartedAt.Before(beforeFinished) || afterStarted.Before(comparison.SMI.FinishedAt) ||
+		comparison.NVML.StartedAt.Before(beforeFinished) || afterStarted.Before(lastFinished) ||
 		finish.Before(afterStarted) || finish.Sub(start) > 30*time.Second {
 		return NodeNVIDIAComparison{}, MarkFailure(FailureConflict, errors.New("unstable Node revision or collection interval"))
 	}
