@@ -124,9 +124,16 @@ export function validateSnapshot(value: unknown): ObservationSnapshot {
   return value as unknown as ObservationSnapshot;
 }
 
+// Go time.Time's zero instant is missing observation evidence, not a historical
+// observation. Compare instants so offset representations of zero are rejected.
+export function parseObservationTime(value: unknown) {
+  const parsed = parseRFC3339Nano(value);
+  return parsed && parsed.nanos !== -62_135_596_800_000_000_000n ? parsed : undefined;
+}
+
 export function deriveFreshness(item: ObservationItem, now: Date): Freshness {
-  const observed = parseRFC3339Nano(item.observed_at);
-  const expires = parseRFC3339Nano(item.expires_at);
+  const observed = parseObservationTime(item.observed_at);
+  const expires = parseObservationTime(item.expires_at);
   if (!observed || !expires || !Number.isFinite(now.getTime())) return "UNKNOWN";
   const current = BigInt(now.getTime()) * 1_000_000n;
   if (expires.nanos <= observed.nanos || current < observed.nanos) return "UNKNOWN";
@@ -142,7 +149,7 @@ export function nextFreshnessDelay(items: ObservationItem[], now: Date): number 
   let next: bigint | undefined;
   for (const item of items) {
     for (const value of [item.observed_at, item.expires_at]) {
-      const parsed = parseRFC3339Nano(value);
+      const parsed = parseObservationTime(value);
       if (parsed && parsed.nanos > current && (next === undefined || parsed.nanos < next)) next = parsed.nanos;
     }
   }
