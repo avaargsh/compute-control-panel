@@ -19,9 +19,9 @@ import {
 } from "./observation";
 
 import { workloadAccess } from "./workload-access";
+import { resolveConsoleMode, type ConsoleMode } from "./console-mode";
 
 type Page = "dashboard" | "clusters" | "gpus" | "workloads";
-type ConsoleMode = "demo" | "live";
 interface SnapshotEnvelope {
   snapshot: ObservationSnapshot;
   session?: { project_id: string; marker: string };
@@ -38,10 +38,6 @@ const statusLabels: Record<ObservationStatus, string> = {
   UNKNOWN: "未验证",
   STALE: "观察过期",
 };
-
-function currentMode(): ConsoleMode {
-  return document.body.dataset.mode === "live" ? "live" : "demo";
-}
 
 function formatTime(value: string): string {
   const time = Date.parse(value);
@@ -365,7 +361,22 @@ function Workloads({ mode, sessionVerified }: { mode: ConsoleMode; sessionVerifi
 }
 
 export function App() {
-  const mode = currentMode();
+  const mode = resolveConsoleMode(document.body.dataset.mode);
+  if (!mode) {
+    return (
+      <main className="content">
+        <section className="error-panel" role="alert">
+          <h2>控制台入口不可用</h2>
+          <p>未确认 Demo 或 Live 入口模式，未发起数据读取。请使用服务端提供的控制台入口重新加载。</p>
+          <p className="error-code">诊断代码：CONSOLE_MODE_UNVERIFIED</p>
+        </section>
+      </main>
+    );
+  }
+  return <Console key={mode} mode={mode} />;
+}
+
+function Console({ mode }: { mode: ConsoleMode }) {
   const queryClient = useQueryClient();
   const [page, setPage] = useState<Page>("dashboard");
   const [signedOut, setSignedOut] = useState(false);
