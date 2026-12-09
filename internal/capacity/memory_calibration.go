@@ -44,6 +44,7 @@ type HFMemoryCalibrationReport struct {
 	MaxObservedPeakBytes, MaxAbsoluteErrorBytes                          uint64
 	Ranks                                                                []HFMemoryCalibrationRank
 	Unknowns                                                             []string
+	SampleCoverage                                                       *HFMemorySampleCoverage `json:",omitempty"`
 }
 
 func calibrationID(s string) bool {
