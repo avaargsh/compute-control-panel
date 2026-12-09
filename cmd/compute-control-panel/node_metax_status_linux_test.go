@@ -58,9 +58,9 @@ func TestNodeMetaXStatusCLI(t *testing.T) {
 				"CCP_METAX_SMI="+smi, "CCP_METAX_EXPECTED_BINDINGS=0000:08:00.0,UNKNOWN,"+uuid)
 			if name == "stable" {
 				var report struct {
-					Schema      string                                         `json:"schema"`
+					Schema      string                                        `json:"schema"`
 					Observation gpuobservation.NodeMetaXCapabilityObservation `json:"node_capabilities"`
-					Verified    *bool                                          `json:"hardware_verified"`
+					Verified    *bool                                         `json:"hardware_verified"`
 				}
 				if code != 0 || stderr != "" || calls.Load() != 2 || json.Unmarshal([]byte(stdout), &report) != nil || report.Schema != "ccp.node-metax-capabilities.v0" || report.Verified == nil || *report.Verified || report.Observation.Status == nil || report.Observation.ListConfirmation == nil || len(report.Observation.Status.Devices) != 1 || report.Observation.Status.Devices[0].TotalBytes != 65536<<20 || report.Observation.Status.DriverVersion != "2.16.0" || report.Observation.Status.MACAVersion != "3.0.0.8" {
 					t.Fatalf("exit=%d stdout=%q stderr=%q reads=%d", code, stdout, stderr, calls.Load())
