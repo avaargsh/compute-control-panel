@@ -123,3 +123,33 @@ func TestCheckLinkReportsBrokenTargets(t *testing.T) {
 		}
 	}
 }
+
+func TestMarkdownFilesSkipsOtherCheckoutsAndOutput(t *testing.T) {
+	root := t.TempDir()
+	for _, rel := range []string{
+		"README.md",
+		"docs/guide.md",
+		".github/PULL_REQUEST_TEMPLATE.md",
+		".pool-main-baseline/CONTRIBUTING.md",
+		".git/info.md",
+		"nested/.git",
+		"nested/README.md",
+		"bin/notes.md",
+		"dist/README.md",
+		"node_modules/pkg/README.md",
+		"docs/image.png",
+	} {
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("# x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := markdownFiles(t, root)
+	want := []string{".github/PULL_REQUEST_TEMPLATE.md", "README.md", "docs/guide.md"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("markdownFiles = %v, want %v", got, want)
+	}
+}

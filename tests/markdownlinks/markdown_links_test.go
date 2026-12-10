@@ -25,9 +25,11 @@ const (
 	packageScript = "scripts/package-candidate.sh"
 )
 
-// skipDirs are never walked: VCS metadata, build output, and dependencies.
+// skipDirs are never walked: build output and dependencies. Hidden
+// directories other than .github are skipped too: CI checks out other
+// revisions into paths such as .pool-main-baseline inside the workspace,
+// and those copies are not this checkout's documentation.
 var skipDirs = map[string]bool{
-	".git":         true,
 	"bin":          true,
 	"dist":         true,
 	"node_modules": true,
@@ -142,7 +144,7 @@ func markdownFiles(t *testing.T, root string) []string {
 			return err
 		}
 		if d.IsDir() {
-			if p != root && skipDirs[d.Name()] {
+			if p != root && skipDir(p, d.Name()) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -162,6 +164,17 @@ func markdownFiles(t *testing.T, root string) []string {
 	}
 	sort.Strings(files)
 	return files
+}
+
+// skipDir reports whether the walk should not descend into dir: a
+// listed output directory, a hidden directory other than .github, or a
+// nested checkout that has its own .git entry.
+func skipDir(dir, name string) bool {
+	if skipDirs[name] || (strings.HasPrefix(name, ".") && name != ".github") {
+		return true
+	}
+	_, err := os.Lstat(filepath.Join(dir, ".git"))
+	return err == nil
 }
 
 var (
