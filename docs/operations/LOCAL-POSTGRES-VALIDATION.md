@@ -15,6 +15,60 @@ blocks are from that run. A later `postgres:16-alpine` pull can be a newer
 16.x minor; this run's server was PostgreSQL 16.16. Limits of that run are in
 [What this run did not do](#what-this-run-did-not-do).
 
+## One command
+
+From the repository root:
+
+```bash
+bash scripts/local-postgres-validate.sh
+```
+
+The script locates the repository root from its own path. It starts a disposable `postgres:16-alpine` container, waits until `pg_isready` succeeds, creates the same roles as the verify job step "Provision dedicated database roles in disposable CI database", runs `go run ./cmd/migrate` twice, runs `migrations/tests/0001_compute_core_constraints.sql`, runs `go test -race -count=1 ./...` with `DATABASE_URL` pointed at that container, then repeats the SIGKILL recovery test. It sets `GOTOOLCHAIN=local` and unsets `MIGRATIONS_DIR`. `psql` runs inside the container via `docker exec`; a host `psql` client is not required. Docker, Go 1.27.x, and a C compiler (for `go test -race`) are required. On exit it removes only the container it created.
+
+Environment:
+
+- `CCP_PG_CONTAINER` (default `ccp-postgres-local-validate`). If a container with that name already exists, the script exits. It does not reuse or delete a container it did not create.
+- `CCP_PG_PORT` (default `55432`). Published on `127.0.0.1` only, mapped to container port 5432. The default avoids a local PostgreSQL already bound to 5432.
+- `CCP_PG_READY_TIMEOUT` (default `60`). Seconds to wait for `pg_isready`.
+- `CCP_PG_KEEP=1` leaves the container running.
+- `CCP_PG_SKIP_RACE=1` or `--skip-race` skips `go test -race -count=1 ./...`. The SIGKILL repeat still runs. The default is the full race suite.
+
+Passing this command does not show a live Provider, a mounted production HTTP API, Kueue placement, DRA release, or a physical GPU. The manual procedure below is the 2026-11-25 session and is unchanged.
+
+Recorded full run on 2026-12-10 with Go 1.27.4 (`GOTOOLCHAIN=local`), Docker client and server 29.1.3, and `postgres:16-alpine` (server 16.16). Exit code 0. The readiness retry, constraint-file rows, and packages other than the database-backed ones are omitted below. Every package printed `ok` or `?`. None printed `FAIL`.
+
+```text
+$ bash scripts/local-postgres-validate.sh
+go: go version go1.27.4 linux/amd64 (GOTOOLCHAIN=local, go1.27.4)
+image: postgres:16-alpine
+container: ccp-postgres-local-validate
+publish: 127.0.0.1:55432->5432
+psql: docker exec inside postgres:16-alpine (no host psql client)
+mode: full
+started ccp-postgres-local-validate id=8ab3fdde16ab11fa05117ffaeb0f065e741e1fe1335698353df70f5266e77336
+/run/postgresql:5432 - accepting connections
+postgres (PostgreSQL) 16.16
+server_version=16.16
+CREATE ROLE
+CREATE ROLE
+CREATE ROLE
+CREATE ROLE
+CREATE ROLE
+CREATE ROLE
+2026/12/10 13:25:28 INFO migrations complete applied="[1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29]"
+2026/12/10 13:25:28 INFO migrations complete applied=[]
+ok  	github.com/avaargsh/compute-control-panel/internal/provider	26.525s
+ok  	github.com/avaargsh/compute-control-panel/internal/recovery	2.535s
+ok  	github.com/avaargsh/compute-control-panel/internal/store/postgres	56.676s
+ok  	github.com/avaargsh/compute-control-panel/tests/localpostgres	1.010s
+SIGKILL recovery repeatability
+ok  	github.com/avaargsh/compute-control-panel/internal/recovery	2.870s
+local-postgres-validate: PASS
+removed disposable container 8ab3fdde16ab11fa05117ffaeb0f065e741e1fe1335698353df70f5266e77336
+```
+
+A `--skip-race` run the same day also exited 0. It skipped the full race suite and still ran the SIGKILL repeat (`ok github.com/avaargsh/compute-control-panel/internal/recovery 2.873s`).
+
 ## Prerequisites
 
 Install:
