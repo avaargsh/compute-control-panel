@@ -6,7 +6,7 @@
 # migrations, or create a kind cluster. PostgreSQL integration tests skip
 # when DATABASE_URL is unset, so `make test` is not the full Go validation job.
 #
-# GitHub Actions pins Go 1.27.4 with GOTOOLCHAIN=local. go.mod requires
+# GitHub Actions pins Go 1.27.5 with GOTOOLCHAIN=local. go.mod requires
 # Go 1.27.0 or newer. Local targets use the SDK already selected on PATH.
 override export GOTOOLCHAIN := local
 

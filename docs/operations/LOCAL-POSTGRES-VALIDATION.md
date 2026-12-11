@@ -19,7 +19,7 @@ blocks are from that run. A later `postgres:16-alpine` pull can be a newer
 
 Install:
 
-- Go 1.27.4, the toolchain the workflow installs. `go.mod` allows 1.27.0 or
+- Go 1.27.5, the toolchain the workflow installs. `go.mod` allows 1.27.0 or
   newer. The workflow sets `GOTOOLCHAIN=local` so Go does not download a
   different toolchain.
 - Docker. This run used Docker client and server 29.1.3.
@@ -31,7 +31,7 @@ Recorded checks:
 
 ```text
 $ go version
-go version go1.27.4 linux/amd64
+go version go1.27.5 linux/amd64
 
 $ psql --version
 psql (PostgreSQL) 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1)

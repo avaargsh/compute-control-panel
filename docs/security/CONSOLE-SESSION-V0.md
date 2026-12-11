@@ -46,7 +46,7 @@ The separate live Console command currently under review in [PR #183](https://gi
 1. Valid HTTPS login → strict session cookie → authenticated read returns only configured project → CSRF logout revokes it.
 2. Missing TLS, foreign Origin/Host, cross-site Fetch Metadata, invalid credentials, malformed/oversized JSON, invalid/cross-project reader records and expired cookies fail closed.
 3. Replayed cookies after logout fail; a later process restart has no stored sessions.
-4. Exact-head `gofmt`, Go 1.27.4 `go vet`, `go test -race ./...` and PostgreSQL migration tests all pass.
+4. Exact-head `gofmt`, Go 1.27.5 `go vet`, `go test -race ./...` and PostgreSQL migration tests all pass.
 5. Independent security review confirms no default-service route is activated and no real credentials are logged.
 6. Next isolated PR: reviewed HTTPS server/certificate provisioning, Console UI login screen and real Kubernetes read integration, then Helm installer.
 
