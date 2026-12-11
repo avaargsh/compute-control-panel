@@ -32,6 +32,8 @@ make clean  # deletes bin/ only; it does not clear the Go build cache
 GOBIN="$(pwd)/bin" GOTOOLCHAIN=local go install ./cmd/ccp-demo ./cmd/ccp-console ./cmd/compute-control-panel ./cmd/migrate ./cmd/kueue-observe
 ```
 
+The [command-line reference](docs/operations/CLI-REFERENCE.md) lists every binary under `cmd/`, with the flags, inputs, and exit behavior each binary actually exposes.
+
 Checkout installs and `go run` builds leave the linker values unset and fall back to Go build info. For `migrate`, use `-h`/`--help` or `-version`/`--version` alone. All other arguments are rejected before any database access.
 
 `make lint` and `make test` do not start PostgreSQL or a kind cluster. Tests that need `DATABASE_URL` skip when it is unset, so a passing local `make test` is the race command from Go validation, not that whole job. The job also applies migrations, checks schema constraints, and repeats the SIGKILL recovery test. Kind workflows are separate and are not invoked by these targets.
