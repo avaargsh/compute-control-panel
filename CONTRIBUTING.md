@@ -12,10 +12,10 @@ Install these before the local loop:
 
 - Git
 - Make (the root [`Makefile`](Makefile) is the local entry point)
-- Go **1.27.0 or newer**. [`go.mod`](go.mod) declares `go 1.27.0`. GitHub Actions installs Go **1.27.4** and sets `GOTOOLCHAIN=local` in [`.github/workflows/go.yml`](.github/workflows/go.yml), [`.github/workflows/inventory-kind-smoke.yml`](.github/workflows/inventory-kind-smoke.yml), and [`.github/workflows/kueue-kind-smoke.yml`](.github/workflows/kueue-kind-smoke.yml). The Makefile does not download a toolchain.
+- Go **1.27.0 or newer**. [`go.mod`](go.mod) declares `go 1.27.0`. GitHub Actions installs Go **1.27.5** and sets `GOTOOLCHAIN=local` in [`.github/workflows/go.yml`](.github/workflows/go.yml), [`.github/workflows/inventory-kind-smoke.yml`](.github/workflows/inventory-kind-smoke.yml), and [`.github/workflows/kueue-kind-smoke.yml`](.github/workflows/kueue-kind-smoke.yml). The Makefile does not download a toolchain.
 - Python 3, for the workflow unit tests below. Contract validation pins Python 3.12 in [`.github/workflows/contracts.yml`](.github/workflows/contracts.yml). The checks here used Python 3.12.3.
 
-The machine used for the checks below had `/usr/bin/go` report `go version go1.22.2 linux/amd64` when `GOTOOLCHAIN=local`. That toolchain is older than `go.mod`. With the default `GOTOOLCHAIN=auto`, `go version` reported `go version go1.27.0 linux/amd64`, and the Make targets below ran with that toolchain. Install a Go release that is 1.27.0 or newer so a `GOTOOLCHAIN=local` environment matches CI. CI itself pins 1.27.4.
+The machine used for the checks below had `/usr/bin/go` report `go version go1.22.2 linux/amd64` when `GOTOOLCHAIN=local`. That toolchain is older than `go.mod`. With the default `GOTOOLCHAIN=auto`, `go version` reported `go version go1.27.0 linux/amd64`, and the Make targets below ran with that toolchain. Install a Go release that is 1.27.0 or newer so a `GOTOOLCHAIN=local` environment matches CI. CI itself pins 1.27.5.
 
 Node.js is required only for the Demo Console static checks. [The Demo quickstart](docs/product/DEMO-CONSOLE-QUICKSTART.md) says Node.js 22 or newer. The check here used Node `v22.23.4`. `make demo` itself does not need Node, npm, PostgreSQL, Kubernetes, or a GPU.
 

@@ -46,7 +46,7 @@ CI uses `SOURCE_DATE_EPOCH=0` to assert exact metadata on each executable.
 The label and embedded revision agree, but a caller can still supply a revision
 that does not correspond to the build context; use a clean verified checkout.
 
-The builder is the official `golang:1.27.4-bookworm` image, the Go version pinned by GitHub Go validation, with `CGO_ENABLED=0` and `GOTOOLCHAIN=local`. `go.mod` requires Go 1.27.0 or newer. The runtime image is `gcr.io/distroless/static-debian12:nonroot` and runs as uid 65532. The build does not push an image to a registry.
+The builder is the official `golang:1.27.5-bookworm` image, the Go version pinned by GitHub Go validation, with `CGO_ENABLED=0` and `GOTOOLCHAIN=local`. `go.mod` requires Go 1.27.0 or newer. The runtime image is `gcr.io/distroless/static-debian12:nonroot` and runs as uid 65532. The build does not push an image to a registry.
 
 ## Run
 

@@ -37,7 +37,7 @@ jobs:
           [[ "$EXPECTED_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
           [[ "$EXPECTED_ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]]
           printf 'artifact_id=%s\nexpected_archive_sha256=%s\n' "$EXPECTED_ARTIFACT_ID" "$EXPECTED_ARCHIVE_SHA256" > "$REPORT_DIR/artifact-binding.txt"
-          printf 'source_sha=%s\nstarted_utc=%s\nscanner=golang.org/x/vuln/cmd/govulncheck@v1.10.0\ndatabase=https://vuln.go.dev\npolicy=all_scan_exit_codes_must_be_zero\nproduction=false\n' \
+          printf 'source_sha=%s\nstarted_utc=%s\nscanner=golang.org/x/vuln/cmd/govulncheck@v1.10.0\ndatabase=https://vuln.go.dev\npolicy=zero_vulnerability_records_and_all_scan_exit_codes_zero\nproduction=false\n' \
             "$EXPECTED_SOURCE_SHA" "$(date -u +%FT%TZ)" > "$REPORT_DIR/context.txt"
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -45,7 +45,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
       - name: Download the installation-validated candidate by artifact ID
         uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
@@ -58,7 +58,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_SHA"
-          test "$(go env GOVERSION)" = go1.27.4
+          test "$(go env GOVERSION)" = go1.27.5
           export GOBIN="$RUNNER_TEMP/ccp-scan-tools"
           mkdir -p "$GOBIN"
           GOFLAGS='' go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
@@ -93,6 +93,12 @@ jobs:
             # Text mode is intentional: JSON/SARIF can exit zero on findings.
             "$CCP_SCANNER" -db https://vuln.go.dev -show verbose "$@" > "$REPORT_DIR/$target.txt" 2>&1 || rc=$?
             cat "$REPORT_DIR/$target.txt"
+            # govulncheck may exit 0 for module-only findings; fail closed on
+            # every advisory record, not only reachable call stacks.
+            if grep -Eq '^Vulnerability #[0-9]+:' "$REPORT_DIR/$target.txt"; then
+              echo "unresolved vulnerability record (reachable or module-only): $target" >&2
+              rc=1
+            fi
             printf '%s\t%s\n' "$target" "$rc" >> "$REPORT_DIR/status.tsv"
             if [[ "$rc" -ne 0 ]]; then status=1; fi
           }
