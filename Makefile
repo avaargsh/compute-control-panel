@@ -8,9 +8,13 @@
 #
 # GitHub Actions pins Go 1.27.4 with GOTOOLCHAIN=local. go.mod requires
 # Go 1.27.0 or newer. Local targets use the SDK already selected on PATH.
+#
+# `make doctor` only reports whether local tools for the documented paths
+# are present. It does not install software, start PostgreSQL, or create a
+# kind cluster.
 override export GOTOOLCHAIN := local
 
-.PHONY: help build package lint test demo clean
+.PHONY: help build package lint test demo clean doctor
 
 # Keep build and clean inside the documented repository-local output directory.
 override BIN_DIR := bin
@@ -25,6 +29,7 @@ LDFLAGS := -X github.com/avaargsh/compute-control-panel/internal/buildinfo.Versi
 
 help:
 	@echo "Targets:"
+	@echo "  make doctor - check local tool prerequisites (read-only; does not install or start anything)"
 	@echo "  make build  - compile ccp-demo, ccp-console, compute-control-panel, migrate, and kueue-observe into $(BIN_DIR)/"
 	@echo "               VERSION defaults to git describe --tags --always --dirty, or dev when git is unavailable."
 	@echo "               Override with: make build VERSION=<version>"
@@ -33,6 +38,9 @@ help:
 	@echo "  make test   - go test -race -count=1 ./... (PostgreSQL tests skip without DATABASE_URL)"
 	@echo "  make demo   - synthetic Demo Console on 127.0.0.1:8081 (loopback only, not authenticated)"
 	@echo "  make clean  - delete $(BIN_DIR)/ only; does not clear the Go build cache"
+
+doctor:
+	@bash scripts/doctor.sh
 
 build:
 	@set -e; \
