@@ -8,7 +8,7 @@ This repository has no `LICENSE` file. A license has not been chosen yet. Contri
 
 ## Prerequisites
 
-Install these before the local loop:
+Install these before the local loop. Run `make doctor` first from a checkout. It reports local tool prerequisites for the documented paths and does not install software.
 
 - Git
 - Make (the root [`Makefile`](Makefile) is the local entry point)
