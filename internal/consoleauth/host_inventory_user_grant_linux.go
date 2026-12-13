@@ -61,7 +61,12 @@ func (s *hostInventoryUserGrantFile) read(ctx context.Context, principal httpapi
 		len(principal.Subject) <= len("ccp-console-admin:") || len(principal.ProjectIDs) != 1 || principal.ProjectIDs[0] != binding.Scope.Project {
 		return deny()
 	}
-	fd, err := unix.Open(s.path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	// Reject symlinks anywhere in the configured path, not only the leaf.
+	// No fallback on kernels without openat2: fail closed.
+	open := func(flags uint64) (int, error) {
+		return unix.Openat2(unix.AT_FDCWD, s.path, &unix.OpenHow{Flags: flags, Resolve: unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS})
+	}
+	fd, err := open(unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NONBLOCK)
 	if err != nil {
 		return deny()
 	}
@@ -86,7 +91,13 @@ func (s *hostInventoryUserGrantFile) read(ctx context.Context, principal httpapi
 	}
 	// Observe replacement/removal during the read; the outer handler still
 	// rereads the independent grant after fetching evidence.
-	current, err := os.Lstat(s.path)
+	currentFD, err := open(unix.O_PATH | unix.O_CLOEXEC)
+	if err != nil {
+		return deny()
+	}
+	currentFile := os.NewFile(uintptr(currentFD), s.path)
+	defer currentFile.Close()
+	current, err := currentFile.Stat()
 	if err != nil || !validFile(current) || !os.SameFile(after, current) {
 		return deny()
 	}
