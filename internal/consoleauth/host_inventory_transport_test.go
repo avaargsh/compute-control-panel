@@ -53,6 +53,7 @@ func hostTransportTLS(t *testing.T) (*x509.CertPool, tls.Certificate, tls.Certif
 
 func TestHostInventoryTransport(t *testing.T) {
 	roots, server, client := hostTransportTLS(t)
+	wantBinding := strings.Repeat("a", 64)
 	for _, tc := range []struct {
 		name   string
 		status int
@@ -60,6 +61,10 @@ func TestHostInventoryTransport(t *testing.T) {
 		wantOK bool
 	}{
 		{"positive", 200, `{"kind":"AUTHORIZED_HOST_LIVENESS_EVIDENCE","items":[]}`, true},
+		{"missing-binding", 200, `{"items":[]}`, false},
+		{"wrong-binding", 200, `{"items":[]}`, false},
+		{"duplicate-binding", 200, `{"items":[]}`, false},
+		{"joined-binding", 200, `{"items":[]}`, false},
 		{"redirect", 302, "", false},
 		{"denied", 403, "secret backend detail", false},
 		{"invalid-json", 200, "not json", false},
@@ -73,6 +78,18 @@ func TestHostInventoryTransport(t *testing.T) {
 					t.Errorf("unexpected request: %s %s", r.Method, r.URL)
 				}
 				w.Header().Set("Content-Type", "application/json")
+				switch tc.name {
+				case "missing-binding":
+				case "wrong-binding":
+					w.Header().Set("X-CCP-Host-Inventory-Binding", strings.Repeat("b", 64))
+				case "duplicate-binding":
+					w.Header().Add("X-CCP-Host-Inventory-Binding", wantBinding)
+					w.Header().Add("X-CCP-Host-Inventory-Binding", wantBinding)
+				case "joined-binding":
+					w.Header().Set("X-CCP-Host-Inventory-Binding", wantBinding+","+wantBinding)
+				default:
+					w.Header().Set("X-CCP-Host-Inventory-Binding", wantBinding)
+				}
 				if tc.status == 302 {
 					w.Header().Set("Location", "/redirected")
 				}

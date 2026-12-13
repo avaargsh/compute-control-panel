@@ -31,6 +31,10 @@ func TestHostInventoryConsoleMTLSPublication(t *testing.T) {
 		{"initial-denial", 403, 0},
 		{"revoked-during-source-read", 403, 1},
 		{"foreign-provider", 502, 1},
+		{"foreign-pool-binding", 502, 1},
+		{"foreign-empty-binding", 502, 1},
+		{"missing-binding", 502, 1},
+		{"duplicate-binding", 502, 1},
 		{"upstream-denial", 502, 1},
 		{"redirect", 502, 1},
 	} {
@@ -47,6 +51,17 @@ func TestHostInventoryConsoleMTLSPublication(t *testing.T) {
 			req.Header.Set("Authorization", "Bearer browser-only")
 			req.Header.Set("X-CCP-CSRF", "browser-only")
 			req.Header.Set("X-Forwarded-Host", "browser-only")
+			req.Header.Set(pd.HostInventoryBindingHeader, "browser-only")
+			wantBinding, err := pd.HostInventoryBindingDigest(binding, "cluster-a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			otherBinding := binding
+			otherBinding.Scope.Pool = "pool-b"
+			foreignBinding, err := pd.HostInventoryBindingDigest(otherBinding, "cluster-a")
+			if err != nil {
+				t.Fatal(err)
+			}
 			roots, serverCert, clientCert := hostTransportTLS(t)
 			var calls atomic.Int32
 			var revoked atomic.Bool
@@ -56,7 +71,7 @@ func TestHostInventoryConsoleMTLSPublication(t *testing.T) {
 					r.TLS == nil || r.TLS.Version != tls.VersionTLS13 || len(r.TLS.VerifiedChains) == 0 {
 					t.Error("unexpected upstream request or missing verified service certificate")
 				}
-				for _, key := range []string{"Cookie", "Authorization", "X-CCP-CSRF", "X-Forwarded-Host", "Origin"} {
+				for _, key := range []string{"Cookie", "Authorization", "X-CCP-CSRF", "X-Forwarded-Host", "Origin", pd.HostInventoryBindingHeader} {
 					if r.Header.Get(key) != "" {
 						t.Errorf("browser header forwarded: %s", key)
 					}
@@ -72,11 +87,21 @@ func TestHostInventoryConsoleMTLSPublication(t *testing.T) {
 					revoked.Store(true)
 				}
 				items := row
-				if tc.name == "empty" {
+				if tc.name == "empty" || tc.name == "foreign-empty-binding" {
 					items = ""
 				}
 				if tc.name == "foreign-provider" {
 					items = strings.Replace(row, "provider-a", "foreign-secret", 1)
+				}
+				switch tc.name {
+				case "missing-binding":
+				case "foreign-pool-binding", "foreign-empty-binding":
+					w.Header().Set(pd.HostInventoryBindingHeader, foreignBinding)
+				case "duplicate-binding":
+					w.Header().Add(pd.HostInventoryBindingHeader, wantBinding)
+					w.Header().Add(pd.HostInventoryBindingHeader, wantBinding)
+				default:
+					w.Header().Set(pd.HostInventoryBindingHeader, wantBinding)
 				}
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = w.Write([]byte(`{"kind":"AUTHORIZED_HOST_LIVENESS_EVIDENCE","items":[` + items + `],"expires_at":"2026-12-14T00:00:04Z","physical_gpu_verified":false}`))
@@ -111,6 +136,9 @@ func TestHostInventoryConsoleMTLSPublication(t *testing.T) {
 			}
 			if w.Code != tc.code || calls.Load() != tc.calls || authorizations != wantAuth || w.Header().Get("Cache-Control") != "no-store" {
 				t.Fatalf("status=%d calls=%d authorizations=%d", w.Code, calls.Load(), authorizations)
+			}
+			if len(w.Header().Values(pd.HostInventoryBindingHeader)) != 0 {
+				t.Fatal("server-only binding digest leaked to browser")
 			}
 			body := w.Body.String()
 			if tc.code != 200 {
