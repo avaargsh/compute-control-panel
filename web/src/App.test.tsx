@@ -404,3 +404,47 @@ describe("resource text search", () => {
     expect(screen.getByLabelText("搜索资源")).toHaveValue("");
   });
 });
+
+
+describe("resource pagination", () => {
+  it("paginates verified nodes and resets to the first page on search changes", async () => {
+    const items = Array.from({ length: 27 }, (_, index) => ({
+      ...demoSnapshot.items[0],
+      resource: { ...demoSnapshot.items[0].resource, name: "paging-node-" + String(index).padStart(2, "0") },
+    }));
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ ...demoSnapshot, items })));
+    renderConsole("demo");
+    await screen.findByText("Demo 数据已加载");
+    fireEvent.click(screen.getByRole("button", { name: /Clusters/ }));
+    expect(screen.getByText("第 1 / 2 页")).toBeInTheDocument();
+    expect(screen.getByText("paging-node-00")).toBeInTheDocument();
+    expect(screen.queryByText("paging-node-25")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "上一页" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    expect(screen.getByText("第 2 / 2 页")).toBeInTheDocument();
+    expect(screen.getByText("paging-node-25")).toBeInTheDocument();
+    expect(screen.queryByText("paging-node-00")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "下一页" })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("搜索资源"), { target: { value: "paging-node-00" } });
+    expect(screen.getByText("paging-node-00")).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "资源分页" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "清除搜索" }));
+    expect(screen.getByText("第 1 / 2 页")).toBeInTheDocument();
+  });
+
+  it("paginates GPU reports without replacing explicit zero or the evidence control", async () => {
+    const items = Array.from({ length: 26 }, (_, index) => ({
+      ...demoSnapshot.items[1],
+      resource: { ...demoSnapshot.items[1].resource, name: "paging-gpu-" + String(index).padStart(2, "0") },
+    }));
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ ...demoSnapshot, items })));
+    renderConsole("demo");
+    await screen.findByText("Demo 数据已加载");
+    fireEvent.click(screen.getByRole("button", { name: /GPUs/ }));
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    expect(screen.getByText("paging-gpu-25")).toBeInTheDocument();
+    expect(screen.getAllByText("0")).toHaveLength(2);
+    expect(screen.getByText("查看上报证据")).toBeInTheDocument();
+    expect(screen.queryByText("paging-gpu-00")).not.toBeInTheDocument();
+  });
+});

@@ -20,6 +20,7 @@ import {
 } from "./observation";
 
 import { filterObservationItems } from "./observation-search";
+import { paginateObservationItems } from "./observation-pagination";
 import { workloadAccess } from "./workload-access";
 import { resolveConsoleMode, type ConsoleMode } from "./console-mode";
 import { parseRFC3339Nano } from "./timestamp";
@@ -219,10 +220,31 @@ function ResourceSearch({ query, onChange, matched, total }: {
   );
 }
 
+function ResourcePagination({ page, pageCount, onChange }: {
+  page: number;
+  pageCount: number;
+  onChange: (value: number) => void;
+}) {
+  if (pageCount <= 1) return null;
+  return (
+    <div className="resource-search" role="group" aria-label="资源分页">
+      <button className="secondary-button" type="button" disabled={page <= 1} onClick={() => onChange(page - 1)}>上一页</button>
+      <span className="record-count" aria-live="polite">第 {page} / {pageCount} 页</span>
+      <button className="secondary-button" type="button" disabled={page >= pageCount} onClick={() => onChange(page + 1)}>下一页</button>
+    </div>
+  );
+}
+
 function Clusters({ items }: { items: ObservationItem[] }) {
   const [query, setQuery] = useState("");
+  const [requestedPage, setRequestedPage] = useState(1);
   const nodes = items.filter((item) => item.resource.kind === "Node");
   const visibleNodes = filterObservationItems(nodes, query);
+  const pagination = paginateObservationItems(visibleNodes, requestedPage);
+  function changeSearch(value: string) {
+    setQuery(value);
+    setRequestedPage(1);
+  }
   if (nodes.length === 0) return <EmptyState>当前授权快照没有 Node 观察记录。</EmptyState>;
 
   return (
@@ -234,7 +256,8 @@ function Clusters({ items }: { items: ObservationItem[] }) {
         </div>
         <span className="record-count">{nodes.length} 条记录</span>
       </div>
-      <ResourceSearch query={query} onChange={setQuery} matched={visibleNodes.length} total={nodes.length} />
+      <ResourceSearch query={query} onChange={changeSearch} matched={visibleNodes.length} total={nodes.length} />
+      <ResourcePagination page={pagination.page} pageCount={pagination.pageCount} onChange={setRequestedPage} />
       {visibleNodes.length === 0 && <EmptyState>没有匹配的资源，请调整搜索条件。</EmptyState>}
       <div className="table-scroll">
         <table>
@@ -249,7 +272,7 @@ function Clusters({ items }: { items: ObservationItem[] }) {
             </tr>
           </thead>
           <tbody>
-            {visibleNodes.map((item) => (
+            {pagination.rows.map((item) => (
               <tr key={observationIdentity(item)}>
                 <td>
                   <strong>{item.resource.name}</strong>
@@ -271,8 +294,14 @@ function Clusters({ items }: { items: ObservationItem[] }) {
 
 function GPUs({ items }: { items: ObservationItem[] }) {
   const [query, setQuery] = useState("");
+  const [requestedPage, setRequestedPage] = useState(1);
   const reports = items.filter((item) => item.resource.kind === "NodeGPUResource");
   const visibleReports = filterObservationItems(reports, query);
+  const pagination = paginateObservationItems(visibleReports, requestedPage);
+  function changeSearch(value: string) {
+    setQuery(value);
+    setRequestedPage(1);
+  }
   if (reports.length === 0) return <EmptyState>当前授权快照没有 GPU 扩展资源上报。</EmptyState>;
 
   return (
@@ -289,7 +318,8 @@ function GPUs({ items }: { items: ObservationItem[] }) {
           </div>
           <span className="record-count">{reports.length} 条记录</span>
         </div>
-        <ResourceSearch query={query} onChange={setQuery} matched={visibleReports.length} total={reports.length} />
+        <ResourceSearch query={query} onChange={changeSearch} matched={visibleReports.length} total={reports.length} />
+        <ResourcePagination page={pagination.page} pageCount={pagination.pageCount} onChange={setRequestedPage} />
         {visibleReports.length === 0 && <EmptyState>没有匹配的资源，请调整搜索条件。</EmptyState>}
         <div className="table-scroll">
           <table>
@@ -305,7 +335,7 @@ function GPUs({ items }: { items: ObservationItem[] }) {
               </tr>
             </thead>
             <tbody>
-              {visibleReports.map((item) => {
+              {pagination.rows.map((item) => {
                 const evidence = deriveGPUReportEvidence(item);
                 const { quantity, capacity, allocatable } = evidence;
                 const freshness = deriveFreshness(item, new Date());
