@@ -4,6 +4,7 @@ export interface ResourceListRow {
   status: string;
   search: readonly string[];
   resourceName?: string;
+  identity?: string;
 }
 
 export interface ResourceListOptions {
@@ -12,8 +13,20 @@ export interface ResourceListOptions {
   cluster?: string;
   resourceName?: string;
   descending: boolean;
+  sourceOrder?: boolean;
   page: number;
   pageSize: number;
+}
+
+export const resourcePageSizes = [10, 20, 25, 50, 100] as const;
+export const defaultResourcePageSize = 20;
+
+// A missing selected identifier must remain explicit, not silently become all.
+export function observationFacetOptions(values: readonly string[], selected: string) {
+  const present = new Set(values.filter(Boolean));
+  const choices = new Set(present);
+  if (selected) choices.add(selected);
+  return [...choices].sort().map(value => ({ value, missing: !present.has(value) }));
 }
 
 // Include only identifiers already visible in verified resource rows.
@@ -36,10 +49,10 @@ export function selectResourceRows<T extends ResourceListRow>(rows: readonly T[]
     (options.status === 'all' || row.status === options.status) &&
     matchesResourceText([row.name, row.cluster, ...row.search], options.query));
   const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
-  matched.sort((a, b) => (options.descending ? -1 : 1) *
-    (compare(a.name, b.name) || compare(a.cluster, b.cluster)));
-  const pageSize = Math.max(1, Math.floor(options.pageSize));
+  if (!options.sourceOrder) matched.sort((a, b) => (options.descending ? -1 : 1) *
+    (compare(a.name, b.name) || compare(a.cluster, b.cluster) || compare(a.identity ?? "", b.identity ?? "")));
+  const pageSize = Number.isSafeInteger(options.pageSize) && options.pageSize > 0 ? options.pageSize : defaultResourcePageSize;
   const pageCount = Math.max(1, Math.ceil(matched.length / pageSize));
-  const page = Math.min(pageCount, Math.max(1, Math.floor(options.page)));
+  const page = Number.isSafeInteger(options.page) ? Math.min(pageCount, Math.max(1, options.page)) : 1;
   return { rows: matched.slice((page - 1) * pageSize, page * pageSize), total: matched.length, page, pageCount };
 }

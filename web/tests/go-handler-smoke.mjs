@@ -140,6 +140,8 @@ try {
     await evaluate("document.querySelector('tbody .node-evidence summary').click()");
     await contains("来源：kubernetes/core/v1/node.status");
     await contains("主机与物理设备身份：未取得独立证据");
+    await contains("同项目、集群、来源及 Node UID 的 GPU 上报：2 条");
+    await contains("Capacity：0 · Allocatable：0");
     await click("GPUs");
     assert.equal(await evaluate("document.querySelector('tbody .node-evidence')"), null);
     await contains("huawei.com/Ascend910");
