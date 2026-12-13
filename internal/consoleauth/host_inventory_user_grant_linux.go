@@ -29,27 +29,29 @@ type hostInventoryUserGrantDocument struct {
 }
 
 // A deployment-controlled read-only user grant snapshot, never a grant issuer.
-// The configured UID and all parent directories must be independently trusted;
-// the Console must not have write access to the publisher directory or file.
+// The publisher UID, dedicated read-only GID and all parent directories must
+// be independently trusted. Deploy with distinct non-root Console UID, no
+// write access to the publisher directory/file, and group read only (0640).
 // A separate authority publishes canonical short-lived snapshots by atomic
 // rename and removes them on revocation. No cache, SPIFFE substitution, or
 // renewal of the issuer's observation time. This remains unmounted.
 type hostInventoryUserGrantFile struct {
 	path         string
 	publisherUID uint32
+	readerGID    uint32
 	binding      pd.InventoryPoolBinding
 	clusterScope string
 	now          func() time.Time
 }
 
-func newHostInventoryUserGrantFile(path string, publisherUID uint32, binding pd.InventoryPoolBinding, clusterScope string, now func() time.Time) (*hostInventoryUserGrantFile, error) {
+func newHostInventoryUserGrantFile(path string, publisherUID, readerGID uint32, binding pd.InventoryPoolBinding, clusterScope string, now func() time.Time) (*hostInventoryUserGrantFile, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || now == nil {
 		return nil, errHostInventoryUserGrant
 	}
 	if _, err := pd.HostInventoryBindingDigest(binding, clusterScope); err != nil {
 		return nil, errHostInventoryUserGrant
 	}
-	return &hostInventoryUserGrantFile{path: path, publisherUID: publisherUID, binding: binding, clusterScope: clusterScope, now: now}, nil
+	return &hostInventoryUserGrantFile{path: path, publisherUID: publisherUID, readerGID: readerGID, binding: binding, clusterScope: clusterScope, now: now}, nil
 }
 
 func (s *hostInventoryUserGrantFile) read(ctx context.Context, principal httpapi.WorkloadPrincipal, binding pd.InventoryPoolBinding) (pd.PoolGrantSnapshot, error) {
@@ -67,8 +69,8 @@ func (s *hostInventoryUserGrantFile) read(ctx context.Context, principal httpapi
 	defer f.Close()
 	validFile := func(info os.FileInfo) bool {
 		st, ok := info.Sys().(*syscall.Stat_t)
-		return ok && st.Uid == s.publisherUID && st.Nlink == 1 && info.Mode().IsRegular() &&
-			info.Mode().Perm()&0077 == 0 && info.Size() > 0 && info.Size() <= maxHostInventoryUserGrantBytes
+		return ok && st.Uid == s.publisherUID && st.Gid == s.readerGID && st.Nlink == 1 && info.Mode().IsRegular() &&
+			info.Mode().Perm() == 0640 && info.Size() > 0 && info.Size() <= maxHostInventoryUserGrantBytes
 	}
 	before, err := f.Stat()
 	if err != nil || !validFile(before) {
