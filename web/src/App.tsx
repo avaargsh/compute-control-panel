@@ -256,6 +256,21 @@ function ResourceListControls({ list }: { list: ReturnType<typeof useResourceLis
   );
 }
 
+function NodeEvidence({ item }: { item: ObservationItem }) {
+  const freshness = deriveFreshness(item, new Date());
+  return (
+    <details className="node-evidence">
+      <summary>查看节点证据</summary>
+      <div className="cell-subtitle">来源：{item.source || "未上报"}</div>
+      <div className="cell-subtitle">来源版本：{item.source_revision || "未上报"}</div>
+      <div className="cell-subtitle">诊断原因：{item.reason_code || "未上报"}</div>
+      <div className="cell-subtitle">诊断消息：{item.message || "未上报"}</div>
+      <div className="cell-subtitle">观察新鲜度：{freshness}</div>
+      <div className="cell-subtitle">主机与物理设备身份：未取得独立证据</div>
+    </details>
+  );
+}
+
 function Clusters({ items }: { items: ObservationItem[] }) {
   const nodes = items.filter((item) => item.resource.kind === "Node");
   const list = useResourceList(nodes);
@@ -290,6 +305,7 @@ function Clusters({ items }: { items: ObservationItem[] }) {
                 <td>
                   <strong>{item.resource.name}</strong>
                   <span className="cell-subtitle">{item.resource.cluster_id}</span>
+                  <NodeEvidence item={item} />
                 </td>
                 <td><StatusBadge item={item} /></td>
                 <td className="mono">{item.resource.uid || "未上报"}</td>
