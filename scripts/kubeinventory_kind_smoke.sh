@@ -220,6 +220,7 @@ if [[ "${CCP_KIND_HOST_LIVENESS_SMOKE:-}" == "1" ]]; then
   GOTOOLCHAIN=local \
     go test -count=1 -timeout=3m -run '^TestKindHostLivenessPostgres$' -v ./internal/store/postgres | tee "$dir/host-liveness.log"
   grep -F -- '--- PASS: TestKindHostLivenessPostgres' "$dir/host-liveness.log"
+  grep -F -- 'kind_host_inventory_projection=PASS postgres=real kubelet=real fields=10 foreign_scope=denied foreign_project=denied expiry=denied revoked_read=denied physical_gpu=false' "$dir/host-liveness.log"
   grep -F -- 'kind_pool_host_receipt=PASS postgres=real kubelet=real gpu_inventory=fixture physical_capacity=false' "$dir/host-liveness.log"
   grep -F -- 'kind_pool_persisted_authority=PASS postgres=real kubelet=real grant=restricted signer=database gpu_inventory=fixture physical_capacity=false' "$dir/host-liveness.log"
   grep -F -- 'kind_pool_reader_preflight=PASS postgres=real host_routes=required' "$dir/host-liveness.log"
