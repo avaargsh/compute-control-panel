@@ -33,7 +33,7 @@ func newHostInventoryConsoleReadHandler(m *Manager, binding pd.InventoryPoolBind
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		deny := func(code int) { http.Error(w, "host inventory unavailable", code) }
-		if r.URL.Path != consoleHostInventoryPath {
+		if r.URL.Path != consoleHostInventoryPath || r.URL.RawPath != "" {
 			deny(http.StatusNotFound)
 			return
 		}
@@ -82,7 +82,8 @@ func newHostInventoryConsoleReadHandler(m *Manager, binding pd.InventoryPoolBind
 			now := m.cfg.Now()
 			if err != nil || !grant.ValidFor(binding) || grant.Subject != principal.Subject ||
 				grant.Service != principal.Service || grant.ClusterScope != clusterScope ||
-				now.Before(grant.ObservedAt) || !now.Before(grant.ExpiresAt) {
+				now.Before(grant.ObservedAt) || !now.Before(grant.ExpiresAt) ||
+				!now.Before(grant.ObservedAt.Add(30*time.Second)) {
 				return pd.PoolGrantSnapshot{}, http.StatusForbidden
 			}
 			return grant, 0
@@ -115,8 +116,8 @@ func newHostInventoryConsoleReadHandler(m *Manager, binding pd.InventoryPoolBind
 			deny(http.StatusBadGateway)
 			return
 		}
-		// Clip the validated projection to the original user grant and
-		// session. An empty response is subject to the same authorization.
+		// Clip the validated projection to the original user grant, its
+		// observation window and session, including authorized empty results.
 		var envelope map[string]json.RawMessage
 		if json.Unmarshal(body, &envelope) != nil {
 			deny(http.StatusBadGateway)
@@ -127,7 +128,7 @@ func newHostInventoryConsoleReadHandler(m *Manager, binding pd.InventoryPoolBind
 			deny(http.StatusBadGateway)
 			return
 		}
-		for _, limit := range []time.Time{before.ExpiresAt, session.expires} {
+		for _, limit := range []time.Time{before.ExpiresAt, before.ObservedAt.Add(30 * time.Second), session.expires} {
 			if limit.Before(deadline) {
 				deadline = limit
 			}
