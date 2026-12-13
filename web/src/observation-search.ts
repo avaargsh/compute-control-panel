@@ -36,3 +36,12 @@ export function filterObservationRows<T extends Pick<ObservationItem, "resource"
     (!filters.status || statusOf(item) === filters.status) &&
     (!filters.resourceName || item.reported_quantity?.resource_name === filters.resourceName));
 }
+
+// Keep a selected identifier visible when a newer snapshot no longer reports
+// it. Do not silently widen an active filter or mislabel it as "all".
+export function observationFacetOptions(values: readonly string[], selected: string) {
+  const present = new Set(values.filter(Boolean));
+  const choices = new Set(present);
+  if (selected) choices.add(selected);
+  return [...choices].sort().map(value => ({ value, missing: !present.has(value) }));
+}

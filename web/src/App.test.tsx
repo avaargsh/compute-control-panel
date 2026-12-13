@@ -471,3 +471,62 @@ describe("resource facets", () => {
     expect(screen.getByLabelText("状态筛选")).toHaveValue("");
   });
 });
+
+
+describe("resource sorting and pagination", () => {
+  it("sorts, pages and resets to page one when search or size changes", async () => {
+    const nodes = Array.from({ length: 27 }, (_, index) => {
+      const name = "node-" + String(index + 1).padStart(2, "0");
+      return { ...demoSnapshot.items[0], resource: { ...demoSnapshot.items[0].resource, name, uid: "uid-" + name } };
+    }).reverse();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ ...demoSnapshot, items: nodes })));
+    renderConsole("demo");
+    await screen.findByText("Demo 数据已加载");
+    fireEvent.click(screen.getByRole("button", { name: /Clusters/ }));
+    expect(screen.getByText("匹配 27 / 共 27 条记录")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("排序方式"), { target: { value: "node-asc" } });
+    fireEvent.change(screen.getByLabelText("每页条数"), { target: { value: "10" } });
+    expect(screen.getByText("node-01")).toBeInTheDocument();
+    expect(screen.queryByText("node-11")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "上一页" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    expect(screen.getByText("第 2 / 3 页")).toBeInTheDocument();
+    expect(screen.getByText("node-11")).toBeInTheDocument();
+    expect(screen.queryByText("node-01")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("搜索资源"), { target: { value: "node-27" } });
+    expect(screen.getByText("第 1 / 1 页")).toBeInTheDocument();
+    expect(screen.getByText("node-27")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "下一页" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "清除搜索" }));
+    fireEvent.change(screen.getByLabelText("排序方式"), { target: { value: "node-desc" } });
+    expect(screen.getByText("node-27")).toBeInTheDocument();
+    expect(screen.queryByText("node-01")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("每页条数"), { target: { value: "50" } });
+    expect(screen.getByText("第 1 / 1 页")).toBeInTheDocument();
+    expect(screen.getByText("node-01")).toBeInTheDocument();
+  });
+});
+
+
+it("keeps a disappeared cluster filter explicit after Demo refresh instead of showing all clusters", async () => {
+  const otherNode = {
+    ...demoSnapshot.items[0],
+    resource: { ...demoSnapshot.items[0].resource, cluster_id: "west-cluster", name: "west-worker", uid: "west-uid" },
+  };
+  const fetcher = vi.fn().mockResolvedValue(response({ ...demoSnapshot, items: [...demoSnapshot.items, otherNode] }));
+  vi.stubGlobal("fetch", fetcher);
+  renderConsole("demo");
+  await screen.findByText("Demo 数据已加载");
+  fireEvent.click(screen.getByRole("button", { name: /Clusters/ }));
+  fireEvent.change(screen.getByLabelText("集群筛选"), { target: { value: "west-cluster" } });
+  expect(screen.getByText("west-worker")).toBeInTheDocument();
+  fetcher.mockImplementation(() => Promise.resolve(response(demoSnapshot)));
+  fireEvent.click(screen.getByRole("button", { name: "刷新观察" }));
+  await screen.findByRole("option", { name: "west-cluster（当前快照未上报）" });
+  expect(screen.getByLabelText("集群筛选")).toHaveValue("west-cluster");
+  expect(screen.getByText("匹配 0 / 共 1 条记录")).toBeInTheDocument();
+  expect(screen.queryByText("demo-worker-01")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "重置筛选" }));
+  expect(screen.getByLabelText("集群筛选")).toHaveValue("");
+  expect(screen.getByText("demo-worker-01")).toBeInTheDocument();
+});

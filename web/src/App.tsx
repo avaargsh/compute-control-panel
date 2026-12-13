@@ -19,7 +19,8 @@ import {
   type ObservationStatus,
 } from "./observation";
 
-import { emptyObservationFilters, filterObservationRows, type ObservationFilters } from "./observation-search";
+import { emptyObservationFilters, filterObservationRows, observationFacetOptions, type ObservationFilters } from "./observation-search";
+import { defaultObservationPageSize, observationPageSizes, pageObservationRows, sortObservationRows, type ObservationSort } from "./observation-page";
 import { workloadAccess } from "./workload-access";
 import { resolveConsoleMode, type ConsoleMode } from "./console-mode";
 import { parseRFC3339Nano } from "./timestamp";
@@ -200,15 +201,37 @@ function Dashboard({ snapshot }: { snapshot: ObservationSnapshot }) {
   );
 }
 
-function ResourceSearch({ filters, onChange, items, matched, showResourceType = false }: {
-  filters: ObservationFilters;
-  onChange: (value: ObservationFilters) => void;
+function useResourceTable(items: ObservationItem[]) {
+  const [filters, setFilters] = useState(emptyObservationFilters);
+  const [order, setOrder] = useState<ObservationSort>("source");
+  const [size, setSize] = useState(defaultObservationPageSize);
+  const [page, setPage] = useState(1);
+  const now = new Date();
+  const matched = filterObservationRows(items, filters, item => deriveDisplayStatus(item, now));
+  const result = pageObservationRows(sortObservationRows(matched, order), page, size);
+
+  // A fresh or time-expired snapshot may shrink the result set.
+  useEffect(() => {
+    if (page !== result.page) setPage(result.page);
+  }, [page, result.page]);
+
+  return {
+    filters, order, size, matched: matched.length, ...result,
+    changeFilters: (value: ObservationFilters) => { setFilters(value); setPage(1); },
+    changeOrder: (value: ObservationSort) => { setOrder(value); setPage(1); },
+    changeSize: (value: number) => { setSize(value); setPage(1); },
+    setPage,
+  };
+}
+
+function ResourceSearch({ table, items, showResourceType = false }: {
+  table: ReturnType<typeof useResourceTable>;
   items: ObservationItem[];
-  matched: number;
   showResourceType?: boolean;
 }) {
-  const clusters = [...new Set(items.map(item => item.resource.cluster_id))].sort();
-  const resourceNames = [...new Set(items.map(item => item.reported_quantity?.resource_name ?? "").filter(Boolean))].sort();
+  const { filters, changeFilters: onChange, matched } = table;
+  const clusters = observationFacetOptions(items.map(item => item.resource.cluster_id), filters.cluster);
+  const resourceNames = observationFacetOptions(items.map(item => item.reported_quantity?.resource_name ?? ""), filters.resourceName);
   return (
     <div className="resource-search">
       <label>
@@ -220,7 +243,7 @@ function ResourceSearch({ filters, onChange, items, matched, showResourceType = 
         <span>集群筛选</span>
         <select name="cluster" value={filters.cluster} onChange={(event) => onChange({ ...filters, cluster: event.target.value })}>
           <option value="">全部集群</option>
-          {clusters.map(cluster => <option key={cluster} value={cluster}>{cluster}</option>)}
+          {clusters.map(({ value, missing }) => <option key={value} value={value}>{value}{missing ? "（当前快照未上报）" : ""}</option>)}
         </select>
       </label>
       <label>
@@ -234,9 +257,23 @@ function ResourceSearch({ filters, onChange, items, matched, showResourceType = 
         <span>资源类型筛选</span>
         <select name="resourceName" value={filters.resourceName} onChange={(event) => onChange({ ...filters, resourceName: event.target.value })}>
           <option value="">全部资源类型</option>
-          {resourceNames.map(name => <option key={name} value={name}>{name}</option>)}
+          {resourceNames.map(({ value, missing }) => <option key={value} value={value}>{value}{missing ? "（当前快照未上报）" : ""}</option>)}
         </select>
       </label>}
+      <label>
+        <span>排序方式</span>
+        <select name="sort" value={table.order} onChange={event => table.changeOrder(event.target.value as ObservationSort)}>
+          <option value="source">来源顺序</option>
+          <option value="node-asc">节点名称升序</option>
+          <option value="node-desc">节点名称降序</option>
+        </select>
+      </label>
+      <label>
+        <span>每页条数</span>
+        <select name="pageSize" value={table.size} onChange={event => table.changeSize(Number(event.target.value))}>
+          {observationPageSizes.map(size => <option key={size} value={size}>{size}</option>)}
+        </select>
+      </label>
       <button className="secondary-button" type="button" disabled={!filters.query} onClick={() => onChange({ ...filters, query: "" })}>清除搜索</button>
       <button className="secondary-button" type="button" disabled={!Object.values(filters).some(Boolean)} onClick={() => onChange(emptyObservationFilters)}>重置筛选</button>
       <span className="record-count" aria-live="polite">匹配 {matched} / 共 {items.length} 条记录</span>
@@ -244,11 +281,19 @@ function ResourceSearch({ filters, onChange, items, matched, showResourceType = 
   );
 }
 
+function ResourcePagination({ table }: { table: ReturnType<typeof useResourceTable> }) {
+  return (
+    <div className="resource-pagination" aria-label="资源分页">
+      <button className="secondary-button" type="button" disabled={table.page === 1} onClick={() => table.setPage(table.page - 1)}>上一页</button>
+      <span className="record-count" aria-live="polite">第 {table.page} / {table.pageCount} 页</span>
+      <button className="secondary-button" type="button" disabled={table.page >= table.pageCount} onClick={() => table.setPage(table.page + 1)}>下一页</button>
+    </div>
+  );
+}
+
 function Clusters({ items }: { items: ObservationItem[] }) {
-  const [filters, setFilters] = useState(emptyObservationFilters);
   const nodes = items.filter((item) => item.resource.kind === "Node");
-  const now = new Date();
-  const visibleNodes = filterObservationRows(nodes, filters, item => deriveDisplayStatus(item, now));
+  const table = useResourceTable(nodes);
   if (nodes.length === 0) return <EmptyState>当前授权快照没有 Node 观察记录。</EmptyState>;
 
   return (
@@ -260,8 +305,8 @@ function Clusters({ items }: { items: ObservationItem[] }) {
         </div>
         <span className="record-count">{nodes.length} 条记录</span>
       </div>
-      <ResourceSearch filters={filters} onChange={setFilters} matched={visibleNodes.length} items={nodes} />
-      {visibleNodes.length === 0 && <EmptyState>没有匹配的资源，请调整搜索条件。</EmptyState>}
+      <ResourceSearch table={table} items={nodes} />
+      {table.matched === 0 && <EmptyState>没有匹配的资源，请调整搜索条件。</EmptyState>}
       <div className="table-scroll">
         <table>
           <thead>
@@ -275,7 +320,7 @@ function Clusters({ items }: { items: ObservationItem[] }) {
             </tr>
           </thead>
           <tbody>
-            {visibleNodes.map((item) => (
+            {table.rows.map((item) => (
               <tr key={observationIdentity(item)}>
                 <td>
                   <strong>{item.resource.name}</strong>
@@ -291,15 +336,14 @@ function Clusters({ items }: { items: ObservationItem[] }) {
           </tbody>
         </table>
       </div>
+      <ResourcePagination table={table} />
     </section>
   );
 }
 
 function GPUs({ items }: { items: ObservationItem[] }) {
-  const [filters, setFilters] = useState(emptyObservationFilters);
   const reports = items.filter((item) => item.resource.kind === "NodeGPUResource");
-  const now = new Date();
-  const visibleReports = filterObservationRows(reports, filters, item => deriveDisplayStatus(item, now));
+  const table = useResourceTable(reports);
   if (reports.length === 0) return <EmptyState>当前授权快照没有 GPU 扩展资源上报。</EmptyState>;
 
   return (
@@ -316,8 +360,8 @@ function GPUs({ items }: { items: ObservationItem[] }) {
           </div>
           <span className="record-count">{reports.length} 条记录</span>
         </div>
-        <ResourceSearch filters={filters} onChange={setFilters} matched={visibleReports.length} items={reports} showResourceType />
-        {visibleReports.length === 0 && <EmptyState>没有匹配的资源，请调整搜索条件。</EmptyState>}
+        <ResourceSearch table={table} items={reports} showResourceType />
+        {table.matched === 0 && <EmptyState>没有匹配的资源，请调整搜索条件。</EmptyState>}
         <div className="table-scroll">
           <table>
             <thead>
@@ -332,7 +376,7 @@ function GPUs({ items }: { items: ObservationItem[] }) {
               </tr>
             </thead>
             <tbody>
-              {visibleReports.map((item) => {
+              {table.rows.map((item) => {
                 const evidence = deriveGPUReportEvidence(item);
                 const { quantity, capacity, allocatable } = evidence;
                 const freshness = deriveFreshness(item, new Date());
@@ -376,6 +420,7 @@ function GPUs({ items }: { items: ObservationItem[] }) {
             </tbody>
           </table>
         </div>
+        <ResourcePagination table={table} />
       </section>
     </>
   );

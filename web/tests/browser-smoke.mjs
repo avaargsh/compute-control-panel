@@ -29,6 +29,7 @@ let mode = "demo";
 let authenticated = false;
 let forbidden = false;
 let duplicate = false;
+let extraDemoNodes = 0;
 let hold;
 let logoutAccepted = false;
 let browser, server, vite, go, goVite;
@@ -49,6 +50,13 @@ function snapshot() {
     { ...common, status: "UNKNOWN", resource: { ...resource, kind: "NodeGPUResource", node_uid: "node-uid" },
       reported_quantity: { resource_name: "nvidia.com/gpu", capacity: "0", allocatable: "1" } },
   ];
+  // Explicitly synthetic paging fixture, never used in Live mode.
+  if (mode === "demo") {
+    for (let i = extraDemoNodes; i >= 1; i--) {
+      const name = "paging-node-" + String(i).padStart(2, "0");
+      items.push({ ...common, resource: { ...resource, kind: "Node", name, uid: "uid-" + name } });
+    }
+  }
   if (duplicate) items.push(items[0]);
   return { data_mode: mode, generated_at: new Date(at).toISOString(), items };
 }
@@ -130,6 +138,14 @@ try {
   browser = await launchChromium(chrome, pin);
   const { send, evaluate, contains, absent, click, exceptions } = browser;
   const navigate = (path, base = origin) => browser.navigate(base + path);
+  const nodeNames = () => evaluate("[...document.querySelectorAll('tbody tr td:first-child strong')].map(node => node.innerText)");
+  async function selectListOption(name, value) {
+    await evaluate(`(() => {
+      const select = document.querySelector('.resource-search select[name="' + ${JSON.stringify(name)} + '"]');
+      select.value = ${JSON.stringify(value)};
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+  }
   await navigate("/");
   await contains("Demo 数据已加载");
   await click("Workloads");
@@ -155,6 +171,33 @@ try {
     assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth"), true, "layout " + width);
   }
 
+  // Multiple pages and shrinking results in the built React UI, not a
+  // substitute for the separate real Go handler and kind reader checks.
+  extraDemoNodes = 26;
+  await click("Clusters");
+  await click("刷新观察");
+  await contains("匹配 27 / 共 27 条记录");
+  await selectListOption("sort", "node-asc");
+  await selectListOption("pageSize", "10");
+  await contains("第 1 / 3 页");
+  const expected = ["fixture-worker", ...Array.from({ length: 26 }, (_, i) => "paging-node-" + String(i + 1).padStart(2, "0"))];
+  assert.deepEqual(await nodeNames(), expected.slice(0, 10));
+  await click("下一页");
+  await contains("第 2 / 3 页");
+  assert.deepEqual(await nodeNames(), expected.slice(10, 20));
+  await click("下一页");
+  await contains("第 3 / 3 页");
+  assert.deepEqual(await nodeNames(), expected.slice(20));
+  assert.equal(await evaluate("[...document.querySelectorAll('.resource-pagination button')].at(-1).disabled"), true);
+  extraDemoNodes = 1;
+  await click("刷新观察");
+  await contains("匹配 2 / 共 2 条记录");
+  await contains("第 1 / 1 页");
+  assert.deepEqual(await nodeNames(), expected.slice(0, 2));
+  assert.equal(await evaluate("[...document.querySelectorAll('.resource-pagination button')].every(button => button.disabled)"), true);
+  extraDemoNodes = 0;
+  console.log("react_console_pagination=PASS source=synthetic pages=3 shrink=verified physical_gpu=false");
+  
   mode = "live";
   await navigate("/live.html");
   await contains("管理员登录");

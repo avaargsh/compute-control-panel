@@ -69,6 +69,11 @@ try {
       ["huawei.com/Ascend910", "8", "6"], ["nvidia.com/gpu", "4", "4"],
     ]);
     assert.ok(reports.every(row => row[5].includes("物理设备状态：未验证")));
+    await selectResourceFacet("sort", "node-desc");
+    await until(async () => (await evaluate("document.querySelector('.resource-search select[name=sort]').value")) === "node-desc", "selected sort");
+    await selectResourceFacet("pageSize", "10");
+    await contains("第 1 / 1 页");
+    assert.equal(await evaluate("[...document.querySelectorAll('.resource-pagination button')].every(button => button.disabled)"), true);
     await selectResourceFacet("resourceName", "huawei.com/Ascend910");
     await until(async () => (await rows()).length === 1, "GPU resource facet");
     assert.deepEqual((await rows())[0].slice(1, 4), ["huawei.com/Ascend910", "8", "6"]);
