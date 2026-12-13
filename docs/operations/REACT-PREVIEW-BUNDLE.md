@@ -48,9 +48,38 @@ expose this listener to a LAN or the Internet. For example:
       -kube-token-file /path/to/token -gpu-resources nvidia.com/gpu \
       -check-config
 
-Replace every placeholder with your actual authorized configuration. Remove
-`-check-config` to listen, then open https://127.0.0.1:8443. Do not combine
+Replace every placeholder with your actual authorized configuration. Use the
+same flags and credential files for all three steps, in this order:
+
+1. Run with `-check-config`. Exit 0 and `console local configuration valid`
+   mean the local TLS certificate/key, bcrypt verifier, scope, Kubernetes
+   HTTPS origin, CA and token file passed validation. This makes no Kubernetes
+   request and does not check whether the Console port is free.
+2. Replace `-check-config` with `-check-node-source`. Exit 0 and
+   `console Node source read verified` mean the configured read-only Node
+   inventory request completed. It reports only Node and GPU resource-report
+   counts and `physical_gpu_verified=false`. Neither zero reports nor positive
+   counts prove physical GPU availability. No Console listener or browser
+   session is created.
+3. Only after both checks pass, remove the preflight flag to listen. Open
+   https://127.0.0.1:8443 in a browser that trusts the local certificate, sign
+   in, verify the project and source, inspect Nodes/GPUs, and confirm logout.
+
+If either check fails, stop and correct the configuration before retrying.
+Use the stable online reason code, not credential values:
+
+| Code | Check |
+| --- | --- |
+| SOURCE_CREDENTIALS | Readable nonempty dedicated token file; rotate securely. |
+| SOURCE_AUTHENTICATION | Token expiry and audience; request a replacement from the administrator. |
+| SOURCE_PERMISSION | Dedicated reader's list-only Node RBAC; do not add cluster-admin. |
+| SOURCE_UNAVAILABLE | Approved API origin, network reachability and TLS trust; do not bypass certificate verification. |
+| SOURCE_INVALID | Response shape, bounds and observation contract; do not use partial results. |
+
+The two preflight flags are mutually exclusive. Do not combine
 `-ui-react` with `-ui-enable` or `-gpu-reference-enable`. No Live-to-Demo fallback.
+A successful Node-source check is not browser-session, GPU-reference,
+physical-device or production acceptance.
 
 ## Evidence boundaries
 
@@ -121,8 +150,11 @@ made world-readable. For example, with absolute path `/path/to/credentials`:
       -check-config
 
 Do not run as root or mount a kubeconfig, Docker socket, or unrelated files.
-Remove `-check-config` only after successful preflight; use the same browser
-TLS trust requirement as the native preview. Host networking preserves the
+After the offline check passes, replace `-check-config` with
+`-check-node-source` using the same read-only mount, numeric UID/GID and
+network settings. Stop on any nonzero exit; use the reason-code table above.
+Only after both checks pass, remove the preflight flag and start the Console.
+Use the same browser TLS trust requirement as the native preview. Host networking preserves the
 actual loopback bind; these instructions intentionally do not publish ports,
 use wildcard addresses or broaden network access. Host networking reduces
 network isolation; use only a trusted local Linux host. Docker Desktop,

@@ -3,12 +3,14 @@ export interface ResourceListRow {
   cluster: string;
   status: string;
   search: readonly string[];
+  resourceName?: string;
 }
 
 export interface ResourceListOptions {
   query: string;
   status: string;
   cluster?: string;
+  resourceName?: string;
   descending: boolean;
   page: number;
   pageSize: number;
@@ -30,6 +32,7 @@ export function matchesResourceText(fields: readonly string[], query: string): b
 export function selectResourceRows<T extends ResourceListRow>(rows: readonly T[], options: ResourceListOptions) {
   const matched = rows.filter((row) =>
     (!options.cluster || row.cluster === options.cluster) &&
+    (!options.resourceName || row.resourceName === options.resourceName) &&
     (options.status === 'all' || row.status === options.status) &&
     matchesResourceText([row.name, row.cluster, ...row.search], options.query));
   const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
