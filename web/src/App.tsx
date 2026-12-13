@@ -65,12 +65,22 @@ function StatusBadge({ item }: { item: ObservationItem }) {
   );
 }
 
-function MetricCard({ label, value, hint }: { label: string; value: string | number; hint: string }) {
+function MetricCard({ label, value, hint, action }: {
+  label: string;
+  value: string | number;
+  hint: string;
+  action?: { label: string; onClick: () => void };
+}) {
   return (
     <article className="metric-card">
       <span className="metric-label">{label}</span>
       <strong className="metric-value">{value}</strong>
       <span className="metric-hint">{hint}</span>
+      {action && (
+        <button type="button" className="secondary-button" onClick={action.onClick}>
+          {action.label}
+        </button>
+      )}
     </article>
   );
 }
@@ -161,7 +171,10 @@ function EmptyState({ children }: { children: string }) {
   return <div className="empty-state">{children}</div>;
 }
 
-function Dashboard({ snapshot }: { snapshot: ObservationSnapshot }) {
+function Dashboard({ snapshot, onNavigate }: {
+  snapshot: ObservationSnapshot;
+  onNavigate: (page: "clusters" | "gpus") => void;
+}) {
   const nodes = snapshot.items.filter((item) => item.resource.kind === "Node");
   const gpuReports = snapshot.items.filter((item) => item.resource.kind === "NodeGPUResource");
   const clusters = new Set(snapshot.items.map((item) => item.resource.cluster_id));
@@ -170,9 +183,12 @@ function Dashboard({ snapshot }: { snapshot: ObservationSnapshot }) {
   return (
     <>
       <section className="metric-grid" aria-label="资源摘要">
-        <MetricCard label="集群" value={clusters.size} hint="当前授权快照中的集群标识" />
-        <MetricCard label="节点" value={nodes.length} hint="Kubernetes Node 观察记录" />
-        <MetricCard label="GPU 资源上报" value={gpuReports.length} hint="Node.status 扩展资源记录" />
+        <MetricCard label="集群" value={clusters.size} hint="当前授权快照中的集群标识"
+          action={{ label: "查看集群", onClick: () => onNavigate("clusters") }} />
+        <MetricCard label="节点" value={nodes.length} hint="Kubernetes Node 观察记录"
+          action={{ label: "查看节点", onClick: () => onNavigate("clusters") }} />
+        <MetricCard label="GPU 资源上报" value={gpuReports.length} hint="Node.status 扩展资源记录"
+          action={{ label: "查看 GPU 资源上报", onClick: () => onNavigate("gpus") }} />
         <MetricCard label="需关注 / 未验证" value={attention} hint="不代表物理设备故障数量" />
       </section>
       <section className="panel">
@@ -664,7 +680,7 @@ function Console({ mode }: { mode: ConsoleMode }) {
                 <span>生成时间：{formatTime(snapshot.generated_at)}</span>
               </div>
               {page === "dashboard"
-                ? <Dashboard snapshot={snapshot} />
+                ? <Dashboard snapshot={snapshot} onNavigate={setPage} />
                 : page === "clusters"
                   ? <Clusters items={snapshot.items} />
                   : page === "gpus"
