@@ -2,17 +2,43 @@ package httpapi
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/avaargsh/compute-control-panel/internal/capacity/pd"
 	"github.com/avaargsh/compute-control-panel/internal/hostidentity"
 )
 
 const hostInventoryReadPath = "/api/v1/host-inventory"
+
+// HostInventoryBindingHeader is a service-only consistency check carried over
+// authenticated mTLS. It is not a signature, grant, secret or proof of capacity.
+const HostInventoryBindingHeader = "X-CCP-Host-Inventory-Binding"
+
+// HostInventoryBindingDigest canonicalizes the trusted deployment binding and
+// authorized cluster scope. Both producer and consumer must independently
+// select the expected binding; never derive it from a caller-supplied header.
+func HostInventoryBindingDigest(b pd.InventoryPoolBinding, clusterScope string) (string, error) {
+	if !b.Valid() || clusterScope == "" || len(clusterScope) > 256 ||
+		strings.TrimSpace(clusterScope) != clusterScope || !utf8.ValidString(clusterScope) ||
+		strings.ContainsRune(clusterScope, utf8.RuneError) {
+		return "", errors.New("invalid host inventory binding")
+	}
+	canonical, err := json.Marshal([]string{"ccp.host-inventory.binding/v1",
+		b.Scope.Tenant, b.Scope.Project, b.Scope.Pool, b.ProviderID, b.ClusterUID,
+		clusterScope, b.Scope.Model, b.Scope.GPU, b.Scope.Shape, b.Scope.Fabric})
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256(canonical)
+	return hex.EncodeToString(digest[:]), nil
+}
 
 type HostInventoryReadDependencies struct {
 	Authenticator WorkloadAuthenticator
@@ -41,7 +67,7 @@ func NewHostInventoryReadHandler(d HostInventoryReadDependencies) (http.Handler,
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		if r.URL.Path != hostInventoryReadPath {
+		if r.URL.Path != hostInventoryReadPath || r.URL.EscapedPath() != hostInventoryReadPath {
 			writeWorkloadAPIError(w, 404, "NOT_FOUND", "The endpoint was not found")
 			return
 		}
@@ -103,6 +129,12 @@ func NewHostInventoryReadHandler(d HostInventoryReadDependencies) (http.Handler,
 			writeWorkloadAPIError(w, 502, "HOST_INVENTORY_SOURCE_FAILED", "The host inventory source cannot be verified")
 			return
 		}
+		bindingDigest, err := HostInventoryBindingDigest(d.Binding, final.ClusterScope)
+		if err != nil {
+			writeWorkloadAPIError(w, 502, "HOST_INVENTORY_SOURCE_FAILED", "The host inventory source cannot be verified")
+			return
+		}
+		w.Header().Set(HostInventoryBindingHeader, bindingDigest)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(hostInventoryResponse{Kind: "AUTHORIZED_HOST_LIVENESS_EVIDENCE", Items: items, ExpiresAt: deadline.UTC()})
 	}), nil
