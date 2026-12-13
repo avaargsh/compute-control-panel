@@ -20,6 +20,10 @@ import (
 // mTLS transport. Grant and upstream data are fixtures, not provisioned RBAC.
 func TestHostInventoryConsoleMTLSPublication(t *testing.T) {
 	binding := pd.InventoryPoolBinding{Scope: pd.Scope{Tenant: "tenant-a", Project: "project-a", Pool: "pool-a", Model: "model-a", GPU: "gpu-a", Shape: "shape-a", Fabric: "fabric-a"}, ProviderID: "provider-a", ClusterUID: "cluster-uid-a"}
+	expectedBinding, err := httpapi.HostInventoryBindingDigest(binding, "cluster-a")
+	if err != nil {
+		t.Fatal(err)
+	}
 	const row = `{"host_id":"host-a","provider_id":"provider-a","cluster_scope":"cluster-a","node_uid":"node-a","node_resource_version":"42","lease_uid":"lease-a","lease_resource_version":"43","last_recorded_at":"2026-12-14T00:00:00Z","observed_at":"2026-12-14T00:00:01Z","expires_at":"2026-12-14T00:00:05Z"}`
 	for _, tc := range []struct {
 		name  string
@@ -31,6 +35,9 @@ func TestHostInventoryConsoleMTLSPublication(t *testing.T) {
 		{"initial-denial", 403, 0},
 		{"revoked-during-source-read", 403, 1},
 		{"foreign-provider", 502, 1},
+		{"foreign-pool", 502, 1},
+		{"foreign-pool-empty", 502, 1},
+		{"missing-binding", 502, 1},
 		{"upstream-denial", 502, 1},
 		{"redirect", 502, 1},
 	} {
@@ -56,7 +63,7 @@ func TestHostInventoryConsoleMTLSPublication(t *testing.T) {
 					r.TLS == nil || r.TLS.Version != tls.VersionTLS13 || len(r.TLS.VerifiedChains) == 0 {
 					t.Error("unexpected upstream request or missing verified service certificate")
 				}
-				for _, key := range []string{"Cookie", "Authorization", "X-CCP-CSRF", "X-Forwarded-Host", "Origin"} {
+				for _, key := range []string{"Cookie", "Authorization", "X-CCP-CSRF", "X-Forwarded-Host", "Origin", httpapi.HostInventoryBindingHeader} {
 					if r.Header.Get(key) != "" {
 						t.Errorf("browser header forwarded: %s", key)
 					}
@@ -72,11 +79,25 @@ func TestHostInventoryConsoleMTLSPublication(t *testing.T) {
 					revoked.Store(true)
 				}
 				items := row
-				if tc.name == "empty" {
+				if tc.name == "empty" || tc.name == "foreign-pool-empty" {
 					items = ""
 				}
 				if tc.name == "foreign-provider" {
 					items = strings.Replace(row, "provider-a", "foreign-secret", 1)
+				}
+				if tc.name != "missing-binding" {
+					digest := expectedBinding
+					if tc.name == "foreign-pool" || tc.name == "foreign-pool-empty" {
+						foreign := binding
+						foreign.Scope.Pool = "other-pool"
+						var err error
+						digest, err = httpapi.HostInventoryBindingDigest(foreign, "cluster-a")
+						if err != nil {
+							t.Error(err)
+							return
+						}
+					}
+					w.Header().Set(httpapi.HostInventoryBindingHeader, digest)
 				}
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = w.Write([]byte(`{"kind":"AUTHORIZED_HOST_LIVENESS_EVIDENCE","items":[` + items + `],"expires_at":"2026-12-14T00:00:04Z","physical_gpu_verified":false}`))
@@ -84,7 +105,7 @@ func TestHostInventoryConsoleMTLSPublication(t *testing.T) {
 			upstream.TLS = &tls.Config{Certificates: []tls.Certificate{serverCert}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots, MinVersion: tls.VersionTLS13}
 			upstream.StartTLS()
 			defer upstream.Close()
-			transport, err := newHostInventoryTransport(upstream.URL, roots, clientCert, 5*time.Second)
+			transport, err := newHostInventoryTransport(upstream.URL, roots, clientCert, 5*time.Second, expectedBinding)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -108,6 +129,9 @@ func TestHostInventoryConsoleMTLSPublication(t *testing.T) {
 			wantAuth := 2
 			if tc.calls == 0 {
 				wantAuth = 1
+			}
+			if w.Header().Get(httpapi.HostInventoryBindingHeader) != "" {
+				t.Fatal("service binding metadata leaked to browser")
 			}
 			if w.Code != tc.code || calls.Load() != tc.calls || authorizations != wantAuth || w.Header().Get("Cache-Control") != "no-store" {
 				t.Fatalf("status=%d calls=%d authorizations=%d", w.Code, calls.Load(), authorizations)
