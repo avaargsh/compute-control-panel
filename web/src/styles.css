@@ -155,3 +155,8 @@ td strong { display: block; color: #30445e; font-size: 10px; }
 
 .setup-checklist { padding: 0 19px 18px; overflow-wrap: anywhere; }
 .setup-checklist li { margin: 8px 0; line-height: 1.6; }
+
+.node-evidence { margin-top: 6px; max-width: 300px; white-space: normal; overflow-wrap: anywhere; }
+.node-evidence summary { cursor: pointer; color: #405978; font-weight: 600; }
+.node-related-reports { padding-left: 16px; margin: 6px 0; }
+.node-related-reports li { margin-top: 6px; }

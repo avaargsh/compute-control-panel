@@ -22,6 +22,7 @@ import {
 import { workloadAccess } from "./workload-access";
 import { SetupDiagnostics } from "./SetupDiagnostics";
 import { GPUReferencePanel } from "./GPUReferencePanel";
+import { relatedGPUReports } from "./node-detail";
 import { selectResourceRows, observationSearchFields, observationFacetOptions, resourcePageSizes, defaultResourcePageSize } from "./resource-list";
 import { resolveConsoleMode, type ConsoleMode } from "./console-mode";
 import { parseRFC3339Nano } from "./timestamp";
@@ -301,8 +302,9 @@ function ResourceListControls({ list, showResourceType = false }: { list: Return
   );
 }
 
-function NodeEvidence({ item }: { item: ObservationItem }) {
+function NodeEvidence({ item, items }: { item: ObservationItem; items: ObservationItem[] }) {
   const freshness = deriveFreshness(item, new Date());
+  const reports = relatedGPUReports(item, items);
   return (
     <details className="node-evidence">
       <summary>查看节点证据</summary>
@@ -311,6 +313,25 @@ function NodeEvidence({ item }: { item: ObservationItem }) {
       <div className="cell-subtitle">诊断原因：{item.reason_code || "未上报"}</div>
       <div className="cell-subtitle">诊断消息：{item.message || "未上报"}</div>
       <div className="cell-subtitle">观察新鲜度：{freshness}</div>
+      <div className="cell-subtitle">节点观察时间：{formatTime(item.observed_at)}</div>
+      <div className="cell-subtitle">节点有效截止：{formatTime(item.expires_at)}</div>
+      <div className="cell-subtitle">同项目、集群、来源及 Node UID 的 GPU 上报：{reports.length} 条</div>
+      {reports.length === 0 ? <div className="cell-subtitle">未取得可关联的 GPU 上报，不代表没有 GPU。</div> :
+        <ul className="node-related-reports">
+          {reports.map(report => {
+            const evidence = deriveGPUReportEvidence(report);
+            return <li key={observationIdentity(report)}>
+              <div>资源类型：{report.reported_quantity?.resource_name || "未上报"}</div>
+              <div>Capacity：{evidence.capacity} · Allocatable：{evidence.allocatable}</div>
+              <div>数量证据：{evidence.quantity.kind} · 观察新鲜度：{deriveFreshness(report, new Date())}</div>
+              <div>上报 RV：{report.resource.resource_version || "未上报"}</div>
+              <div>上报来源版本：{evidence.sourceRevision}</div>
+              <div>上报观察时间：{formatTime(report.observed_at)}</div>
+              <div>上报有效截止：{formatTime(report.expires_at)}</div>
+            </li>;
+          })}
+        </ul>}
+      <div className="cell-subtitle">GPU 扩展资源上报不证明物理设备身份、健康或空闲容量。</div>
       <div className="cell-subtitle">主机与物理设备身份：未取得独立证据</div>
     </details>
   );
@@ -350,7 +371,7 @@ function Clusters({ items }: { items: ObservationItem[] }) {
                 <td>
                   <strong>{item.resource.name}</strong>
                   <span className="cell-subtitle">{item.resource.cluster_id}</span>
-                  <NodeEvidence item={item} />
+                  <NodeEvidence key={JSON.stringify([item.resource.uid, item.source])} item={item} items={items} />
                 </td>
                 <td><StatusBadge item={item} /></td>
                 <td className="mono">{item.resource.uid || "未上报"}</td>

@@ -782,3 +782,48 @@ describe("canonical list convergence", () => {
     expect(screen.getByText("demo-worker-01")).toBeInTheDocument();
   });
 });
+
+describe("read-only Node evidence", () => {
+  it("shows current Node evidence and only UID-bound reports, including explicit zero", async () => {
+    const unrelated = { ...demoSnapshot.items[1], resource: { ...demoSnapshot.items[1].resource, name: "other-report", node_uid: "recreated-uid" } };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ ...demoSnapshot, items: [...demoSnapshot.items, unrelated] })));
+    renderConsole("demo");
+    await screen.findByText("Demo 数据已加载");
+    fireEvent.click(screen.getByRole("button", { name: /Clusters/ }));
+    const details = screen.getByText("查看节点证据").closest("details")!;
+    details.open = true;
+    const evidence = within(details);
+    expect(evidence.getByText("来源：synthetic/demo")).toBeInTheDocument();
+    expect(evidence.getByText("同项目、集群、来源及 Node UID 的 GPU 上报：1 条")).toBeInTheDocument();
+    expect(evidence.getByText("Capacity：0 · Allocatable：0")).toBeInTheDocument();
+    expect(evidence.getByText("GPU 扩展资源上报不证明物理设备身份、健康或空闲容量。")).toBeInTheDocument();
+  });
+  it("does not infer zero devices when Node UID is absent", async () => {
+    const node = { ...demoSnapshot.items[0], resource: { ...demoSnapshot.items[0].resource, uid: undefined } };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ ...demoSnapshot, items: [node, demoSnapshot.items[1]] })));
+    renderConsole("demo");
+    await screen.findByText("Demo 数据已加载");
+    fireEvent.click(screen.getByRole("button", { name: /Clusters/ }));
+    expect(screen.getByText("未取得可关联的 GPU 上报，不代表没有 GPU。")).toBeInTheDocument();
+  });
+  it("withdraws expanded Node evidence on Live denial and does not restore expanded details", async () => {
+    const fetcher = stubLive();
+    renderConsole("live");
+    await screen.findByText("Live 会话与项目范围已验证");
+    fireEvent.click(screen.getByRole("button", { name: /Clusters/ }));
+    const details = screen.getByText("查看节点证据").closest("details")!;
+    details.open = true;
+    expect(within(details).getByText("来源：kubernetes/core/v1/node.status")).toBeInTheDocument();
+    let finish!: (value: Response) => void;
+    fetcher.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }));
+    fireEvent.click(screen.getByRole("button", { name: "刷新观察" }));
+    await screen.findByText("正在验证数据源与观察快照…");
+    expect(screen.queryByText("查看节点证据")).not.toBeInTheDocument();
+    expect(screen.queryByText("来源：kubernetes/core/v1/node.status")).not.toBeInTheDocument();
+    finish(response({}, 403));
+    await screen.findByText("诊断代码：FORBIDDEN");
+    fireEvent.click(screen.getByRole("button", { name: "重新验证" }));
+    await screen.findByText("private-worker");
+    expect(screen.getByText("查看节点证据").closest("details")!.open).toBe(false);
+  });
+});
