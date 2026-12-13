@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"os"
 	"strings"
@@ -140,6 +141,58 @@ func TestKindHostLivenessPostgres(t *testing.T) {
 	if !live.Corroborated || live.ExpiresAt.IsZero() {
 		t.Fatalf("real joint L2 evidence not corroborated: %+v", live)
 	}
+	// The display projection consumes the actual bracketed receipt, not a
+	// synthetic Host or GPU row. Use the Observer database clock.
+	scope := hostidentity.ObservationScope{
+		TenantID: tenant, HostID: binding.HostID, ProviderID: binding.ProviderID,
+		ClusterScope: binding.ClusterScope, NodeUID: binding.NodeUID,
+	}
+	receipt, ok := live.Receipt()
+	if !ok {
+		t.Fatal("joint observation missing bracketed receipt")
+	}
+	var projectionNow time.Time
+	if err := observer.QueryRowContext(ctx, "SELECT pg_catalog.clock_timestamp()").Scan(&projectionNow); err != nil {
+		t.Fatal("read Observer projection clock:", err)
+	}
+	projection, ok := receipt.InventoryEvidence(scope, projectionNow)
+	if !ok || projection.HostID != binding.HostID || projection.ProviderID != binding.ProviderID ||
+		projection.ClusterScope != binding.ClusterScope || projection.NodeUID != nodeUID ||
+		projection.NodeResourceVersion == "" || projection.LeaseUID == "" || projection.LeaseResourceVersion == "" ||
+		projection.LastRecordedAt.IsZero() || projection.ObservedAt.Before(projection.LastRecordedAt) ||
+		projection.ObservedAt.After(projectionNow) || !projection.ExpiresAt.Equal(live.ExpiresAt) {
+		t.Fatal("joint observation failed sanitized projection")
+	}
+	encoded, err := json.Marshal(projection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &fields); err != nil {
+		t.Fatal(err)
+	}
+	allowed := []string{"host_id", "provider_id", "cluster_scope", "node_uid", "node_resource_version", "lease_uid", "lease_resource_version", "last_recorded_at", "observed_at", "expires_at"}
+	if len(fields) != len(allowed) {
+		t.Fatal("unexpected Host Inventory JSON field count")
+	}
+	for _, key := range allowed {
+		if _, ok := fields[key]; !ok {
+			t.Fatalf("missing Host Inventory JSON field %s", key)
+		}
+	}
+	foreignScope := scope
+	foreignScope.TenantID += "-foreign"
+	if got, ok := receipt.InventoryEvidence(foreignScope, projectionNow); ok || got != (hostidentity.HostInventoryEvidence{}) {
+		t.Fatal("foreign scope obtained inventory evidence")
+	}
+	if got, ok := receipt.InventoryEvidence(scope, projection.ExpiresAt); ok || got != (hostidentity.HostInventoryEvidence{}) {
+		t.Fatal("expired receipt obtained inventory evidence")
+	}
+	if got, err := observeRestrictedHostLiveness(ctx, observer, tenant, binding, "project-kind-foreign", nodeName, reader, time.Minute, time.Minute, 10*time.Second); !errors.Is(err, kubeinventory.ErrScope) || got.Corroborated {
+		t.Fatalf("foreign project observation not denied: %v", err)
+	} else if _, ok := got.Receipt(); ok {
+		t.Fatal("foreign project obtained a receipt")
+	}
 	if err := observer.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -230,6 +283,25 @@ func TestKindHostLivenessPostgres(t *testing.T) {
 	if got, err := resolver(ctx, grant); err != nil || len(got.Hosts) != 0 {
 		t.Fatalf("enrollment incorrectly grants consumer host route: %+v err=%v", got, err)
 	}
+	readGrant := func(ctx context.Context, target pd.InventoryPoolBinding) (pd.PoolGrantSnapshot, error) {
+		return grants.Read(ctx, principal, target)
+	}
+	readHostInventory := func() ([]hostidentity.HostInventoryEvidence, error) {
+		return pd.ReadPoolHostInventory(ctx, pool, readGrant, resolver, 10*time.Second)
+	}
+	if got, err := readHostInventory(); err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("authorized empty host routes: %v", err)
+	}
+	foreignPrincipal := principal
+	foreignPrincipal.ProjectIDs = []string{"foreign-project"}
+	if got, err := pd.ReadPoolHostInventory(ctx, pool, func(ctx context.Context, target pd.InventoryPoolBinding) (pd.PoolGrantSnapshot, error) {
+		return grants.Read(ctx, foreignPrincipal, target)
+	}, func(context.Context, pd.PoolGrantSnapshot) (pd.InventoryPoolHostAuthority, error) {
+		t.Fatal("foreign principal reached Host Observer")
+		return pd.InventoryPoolHostAuthority{}, pd.ErrUnproven
+	}, 10*time.Second); !errors.Is(err, pd.ErrUnproven) || got != nil {
+		t.Fatal("foreign principal obtained inventory evidence")
+	}
 	if _, err := admin.ExecContext(ctx, "INSERT INTO public.compute_pool_grant_host_routes(grant_id,host_id,node_name) VALUES($1,$2,$3)", grantID, binding.HostID, nodeName); err != nil {
 		t.Fatal(err)
 	}
@@ -268,6 +340,34 @@ func TestKindHostLivenessPostgres(t *testing.T) {
 		view.Coverage.PhysicalCapacityVerified || !view.Coverage.ExpiresAt.Before(reloaded.ObservedAt.Add(time.Minute)) {
 		t.Fatalf("signed pool read with real host observation: %+v err=%v", view, err)
 	}
+	// Exercise the new project-scoped read with the same restricted database
+	// and Kubernetes identities. Retry only unproven reads because kubelet
+	// may legitimately renew a Lease between the two complete resolutions.
+	var inventory []hostidentity.HostInventoryEvidence
+	for attempt := 0; attempt < 5; attempt++ {
+		inventory, err = readHostInventory()
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, pd.ErrUnproven) {
+			t.Fatal(err)
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	if err != nil || len(inventory) != 1 {
+		t.Fatalf("authorized Host Inventory read failed: %v", err)
+	}
+	item := inventory[0]
+	if item.HostID != binding.HostID || item.ProviderID != binding.ProviderID ||
+		item.ClusterScope != binding.ClusterScope || item.NodeUID != nodeUID ||
+		item.LeaseUID == "" || item.NodeResourceVersion == "" || item.LeaseResourceVersion == "" ||
+		!item.ObservedAt.Before(item.ExpiresAt) || item.ExpiresAt.After(grant.ExpiresAt) {
+		t.Fatal("authorized Host Inventory evidence is not bound to the persisted route")
+	}
 	// Execute the genuine Lease read, then revoke in PostgreSQL before the
 	// second database observation. No injected success or synthetic Lease.
 	revoked := false
@@ -288,6 +388,8 @@ func TestKindHostLivenessPostgres(t *testing.T) {
 	})
 	if got, err := observe(revoking); !revoked || !errors.Is(err, ErrHostSessionUnauthorized) || got.Corroborated || !got.ExpiresAt.IsZero() {
 		t.Fatalf("revocation did not fence joint evidence: revoked=%t result=%+v err=%v", revoked, got, err)
+	} else if _, ok := got.Receipt(); ok {
+		t.Fatal("revoked observation produced a new receipt")
 	}
 	if err := observer.Close(); err != nil {
 		t.Fatal(err)
@@ -300,6 +402,9 @@ func TestKindHostLivenessPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if got, err := readHostInventory(); !errors.Is(err, pd.ErrUnproven) || got != nil {
+		t.Fatal("revoked Host retained authorized inventory evidence")
+	}
 	readsBefore := evidenceReads
 	if got, err := pd.ReadInventoryPoolViewWithHosts(ctx, pool, resolvePool, readEvidence, 10*time.Second); err == nil || got != (pd.InventoryPoolView{}) || evidenceReads != readsBefore {
 		t.Fatalf("revoked host retained pool coverage: %+v err=%v", got, err)
@@ -310,6 +415,11 @@ func TestKindHostLivenessPostgres(t *testing.T) {
 	if got, err := grants.readPoolHostRoutes(ctx, grant); err != nil || len(got) != 0 {
 		t.Fatalf("revoked route remains visible: %+v err=%v", got, err)
 	}
+	if got, err := readHostInventory(); err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("revoked route retained authorized inventory: %v", err)
+	}
+	t.Log("kind_host_inventory_authorized_read=PASS postgres=real kubelet=real project=restricted no_route=empty foreign=denied route=bound host_revocation=denied route_revocation=empty physical_gpu=false")
+	t.Log("kind_host_inventory_projection=PASS postgres=real kubelet=real fields=10 foreign_scope=denied foreign_project=denied expiry=denied revoked_read=denied physical_gpu=false")
 	t.Log("kind_pool_persisted_authority=PASS postgres=real kubelet=real grant=restricted signer=database gpu_inventory=fixture physical_capacity=false")
 	t.Log("kind_pool_host_receipt=PASS postgres=real kubelet=real gpu_inventory=fixture physical_capacity=false")
 	t.Log("verified independent execute-only PostgreSQL Observer login + UID-bound Kubernetes Lease L2; no physical GPU evidence")
