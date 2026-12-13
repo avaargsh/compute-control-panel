@@ -25,12 +25,12 @@ import (
 
 // Only the upstream Node and reference source are fixtures. The browser uses
 // the existing Go session, authorization and reference HTTP projection.
-type browserReferenceFixture struct {
+type reactBrowserReferenceFixture struct {
 	calls  atomic.Int32
 	offset *atomic.Int64
 }
 
-func (r *browserReferenceFixture) Read(_ context.Context, tenant string, projects []string, resource string) (gpuobservation.NodeReferenceSummary, error) {
+func (r *reactBrowserReferenceFixture) Read(_ context.Context, tenant string, projects []string, resource string) (gpuobservation.NodeReferenceSummary, error) {
 	if tenant != "tenant-a" || len(projects) != 1 || projects[0] != "project-a" || resource != "nvidia.com/gpu" {
 		return gpuobservation.NodeReferenceSummary{}, errors.New("unexpected fixture scope")
 	}
@@ -92,7 +92,7 @@ func TestReactLiveGPUReferencesChromium(t *testing.T) {
 	}
 	server := httptest.NewUnstartedServer(nil)
 	defer server.Close()
-	reader := &browserReferenceFixture{offset: &offset}
+	reader := &reactBrowserReferenceFixture{offset: &offset}
 	api, err := consoleauth.NewHandlerWithGPUReferences(consoleauth.Config{
 		Username: "admin", PasswordBcryptHash: hash, TenantID: "tenant-a", ProjectID: "project-a",
 		Origin: "https://" + server.Listener.Addr().String(), SessionTTL: 5 * time.Minute, Now: now,
