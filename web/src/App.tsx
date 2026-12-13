@@ -199,8 +199,39 @@ function Dashboard({ snapshot }: { snapshot: ObservationSnapshot }) {
   );
 }
 
+// Search only the current, validated snapshot. Keep query state inside each
+// resource view so Live revalidation, logout and page navigation unmount it.
+function searchObservations(items: ObservationItem[], query: string): ObservationItem[] {
+  const term = query.trim().toLowerCase();
+  if (!term) return items;
+  return items.filter(({ resource, reported_quantity }) => [
+    resource.cluster_id,
+    resource.name,
+    resource.uid,
+    resource.node_uid,
+    reported_quantity?.resource_name,
+  ].some((value) => value?.toLowerCase().includes(term)));
+}
+
+function ResourceSearch({ query, onChange }: { query: string; onChange: (value: string) => void }) {
+  return (
+    <div className="panel-heading">
+      <label>
+        搜索资源
+        <input type="search" value={query} onChange={(event) => onChange(event.target.value)}
+          placeholder="集群、节点、资源类型或 UID" autoComplete="off" />
+      </label>
+      <button className="secondary-button" type="button" onClick={() => onChange("")} disabled={!query}>
+        清除搜索
+      </button>
+    </div>
+  );
+}
+
 function Clusters({ items }: { items: ObservationItem[] }) {
+  const [query, setQuery] = useState("");
   const nodes = items.filter((item) => item.resource.kind === "Node");
+  const matches = searchObservations(nodes, query);
   if (nodes.length === 0) return <EmptyState>当前授权快照没有 Node 观察记录。</EmptyState>;
 
   return (
@@ -210,9 +241,10 @@ function Clusters({ items }: { items: ObservationItem[] }) {
           <h2>Clusters / Nodes</h2>
           <p>节点状态、身份和观察时效</p>
         </div>
-        <span className="record-count">{nodes.length} 条记录</span>
+        <span className="record-count">{matches.length} / {nodes.length} 条记录</span>
       </div>
-      <div className="table-scroll">
+      <ResourceSearch query={query} onChange={setQuery} />
+      {matches.length === 0 ? <EmptyState>没有匹配的观察记录。</EmptyState> : <div className="table-scroll">
         <table>
           <thead>
             <tr>
@@ -225,7 +257,7 @@ function Clusters({ items }: { items: ObservationItem[] }) {
             </tr>
           </thead>
           <tbody>
-            {nodes.map((item) => (
+            {matches.map((item) => (
               <tr key={observationIdentity(item)}>
                 <td>
                   <strong>{item.resource.name}</strong>
@@ -240,13 +272,15 @@ function Clusters({ items }: { items: ObservationItem[] }) {
             ))}
           </tbody>
         </table>
-      </div>
+      </div>}
     </section>
   );
 }
 
 function GPUs({ items }: { items: ObservationItem[] }) {
+  const [query, setQuery] = useState("");
   const reports = items.filter((item) => item.resource.kind === "NodeGPUResource");
+  const matches = searchObservations(reports, query);
   if (reports.length === 0) return <EmptyState>当前授权快照没有 GPU 扩展资源上报。</EmptyState>;
 
   return (
@@ -261,9 +295,10 @@ function GPUs({ items }: { items: ObservationItem[] }) {
             <h2>GPU Resource Reports</h2>
             <p>按节点与扩展资源类型展示原始上报值</p>
           </div>
-          <span className="record-count">{reports.length} 条记录</span>
+          <span className="record-count">{matches.length} / {reports.length} 条记录</span>
         </div>
-        <div className="table-scroll">
+        <ResourceSearch query={query} onChange={setQuery} />
+        {matches.length === 0 ? <EmptyState>没有匹配的观察记录。</EmptyState> : <div className="table-scroll">
           <table>
             <thead>
               <tr>
@@ -277,7 +312,7 @@ function GPUs({ items }: { items: ObservationItem[] }) {
               </tr>
             </thead>
             <tbody>
-              {reports.map((item) => {
+              {matches.map((item) => {
                 const evidence = deriveGPUReportEvidence(item);
                 const { quantity, capacity, allocatable } = evidence;
                 const freshness = deriveFreshness(item, new Date());
@@ -320,7 +355,7 @@ function GPUs({ items }: { items: ObservationItem[] }) {
               })}
             </tbody>
           </table>
-        </div>
+        </div>}
       </section>
     </>
   );
