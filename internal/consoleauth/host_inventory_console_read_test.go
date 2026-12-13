@@ -37,6 +37,12 @@ func TestHostInventoryConsoleAuthorization(t *testing.T) {
 		{"clock-rollback", 401, 1},
 		{"source-error", 502, 1},
 		{"foreign-data", 502, 1},
+		{"encoded-alias", 404, 0},
+		{"stale-initial-grant", 403, 0},
+		{"cancelled-during-authorization", 502, 0},
+		{"logout-during-authorization", 401, 0},
+		{"expired-during-authorization", 401, 0},
+		{"publication-window-clipped", 200, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			now := time.Date(2026, 12, 14, 0, 0, 2, 0, time.UTC)
@@ -57,6 +63,12 @@ func TestHostInventoryConsoleAuthorization(t *testing.T) {
 			if tc.name == "query" {
 				req.URL.RawQuery = "pool=foreign"
 			}
+			ctx, cancel := context.WithCancel(req.Context())
+			defer cancel()
+			req = req.WithContext(ctx)
+			if tc.name == "encoded-alias" {
+				req.URL.RawPath = "/api/v1/console/host-%69nventory"
+			}
 			grant := pd.PoolGrantSnapshot{GrantID: "grant-a", ClusterScope: "cluster-a", Subject: "ccp-console-admin:admin", Service: "console", ProjectVersion: 1, PoolVersion: 1, ProviderVersion: 1, Fence: pd.InventoryRevisionFence{Scope: binding.Scope, ProviderID: binding.ProviderID, ClusterUID: binding.ClusterUID, PoolRevision: 1, TopologyRevision: 1}, ObservedAt: now, ExpiresAt: now.Add(time.Minute)}
 			if tc.name == "clipped" {
 				grant.ExpiresAt = now.Add(time.Second)
@@ -72,6 +84,32 @@ func TestHostInventoryConsoleAuthorization(t *testing.T) {
 				}
 				g := grant
 				g.ObservedAt = now
+				if tc.name == "stale-initial-grant" {
+					g.ObservedAt = now.Add(-30 * time.Second)
+				}
+				if tc.name == "publication-window-clipped" && authorizations == 1 {
+					g.ObservedAt = now.Add(-29 * time.Second)
+				}
+				if tc.name == "cancelled-during-authorization" {
+					cancel()
+				}
+				if tc.name == "expired-during-authorization" {
+					now = now.Add(2 * time.Hour)
+					g.ObservedAt = now
+					g.ExpiresAt = now.Add(time.Minute)
+				}
+				if tc.name == "logout-during-authorization" {
+					_, session, err := m.authSession(req)
+					if err != nil {
+						t.Fatal("fixture session missing")
+					}
+					logout := tlsRequest("POST", "/api/v1/console/logout", cfg.Origin, "")
+					logout.AddCookie(cookie)
+					logout.Header.Set("X-CCP-CSRF", session.csrf)
+					if response(http.HandlerFunc(m.logout), logout).Code != 204 {
+						t.Fatal("fixture logout failed")
+					}
+				}
 				if tc.name == "foreign-binding" {
 					g.Fence.Scope.Model = "other"
 				}
@@ -137,7 +175,7 @@ func TestHostInventoryConsoleAuthorization(t *testing.T) {
 			} else if !strings.Contains(w.Body.String(), "host-a") {
 				t.Fatal("positive evidence absent")
 			}
-			if tc.name == "clipped" && !strings.Contains(w.Body.String(), `"expires_at":"2026-12-14T00:00:03Z"`) {
+			if (tc.name == "clipped" || tc.name == "publication-window-clipped") && !strings.Contains(w.Body.String(), `"expires_at":"2026-12-14T00:00:03Z"`) {
 				t.Fatal("publication outlives grant")
 			}
 		})
