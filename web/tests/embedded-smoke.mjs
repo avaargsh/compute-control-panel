@@ -203,9 +203,44 @@ try {
     await assert.rejects(invoke(liveBinary, ["-addr", "0.0.0.0:8443", ...args.slice(2), "-ui-react", "-check-config"]),
       err => err.code === 1 && err.stderr.includes("must bind explicitly to 127.0.0.1"));
   }
-  const preflight = await invoke(liveBinary, [...args, "-ui-react", "-check-config"]);
-  assert.match(preflight.stderr, /console local configuration valid/);
-  assert.equal(reads, 0);
+  // Both installation checks must work even while the configured Console
+  // port is occupied: they never start a listener or a browser session.
+  const occupied = createPortProbe();
+  await new Promise((done, reject) => occupied.listen(Number(liveAddr.split(":")[1]), "127.0.0.1", done).once("error", reject));
+  try {
+    const preflight = await invoke(liveBinary, [...args, "-ui-react", "-check-config"]);
+    assert.match(preflight.stderr, /console local configuration valid/);
+    assert.equal(reads, 0, "offline configuration check must not contact Kubernetes");
+    const online = await invoke(liveBinary, [...args, "-ui-react", "-check-node-source"]);
+    assert.match(online.stderr, /console Node source read verified/);
+    assert.match(online.stderr, /\bnodes=1\b/);
+    assert.match(online.stderr, /\bgpu_reports=2\b/);
+    assert.match(online.stderr, /\bphysical_gpu_verified=false\b/);
+    assert.doesNotMatch(online.stderr, /browser-react-node|uid-react|browser-fixture-token/);
+    assert.equal(reads, 1);
+    // The fixture denies exactly the second request, then recovers.
+    await assert.rejects(invoke(liveBinary, [...args, "-ui-react", "-check-node-source"]), err => {
+      assert.equal(err.code, 1);
+      assert.match(err.stderr, /reason_code=SOURCE_PERMISSION\b/);
+      assert.doesNotMatch(err.stderr, /\bnodes=|\bgpu_reports=|browser-react-node|uid-react|browser-fixture-token/);
+      return true;
+    });
+    assert.equal(reads, 2);
+    const recovered = await invoke(liveBinary, [...args, "-ui-react", "-check-node-source"]);
+    assert.match(recovered.stderr, /console Node source read verified/);
+    assert.match(recovered.stderr, /\bnodes=1\b/);
+    assert.match(recovered.stderr, /\bgpu_reports=2\b/);
+    assert.equal(reads, 3);
+    await assert.rejects(invoke(liveBinary, [...args, "-ui-react", "-check-config", "-check-node-source"]),
+      err => err.code === 2 && err.stderr.includes("mutually exclusive"));
+    assert.equal(reads, 3, "invalid preflight flags must not contact Kubernetes");
+    console.log("react_setup_preflight=PASS offline_no_read=verified online_counts=verified denial=verified recovery=verified occupied_port=verified physical_gpu=false");
+  } finally {
+    await new Promise(done => occupied.close(done));
+  }
+  // Reset only the fixture's request counter to exercise the independent
+  // authenticated browser sequence (success, denial, recovery) below.
+  reads = 0;
   let live = await start(liveBinary, args, "console HTTPS listener bound");
   assert.equal((await trustedGet(origin, certificate)).status, 404);
   await stop(live);
