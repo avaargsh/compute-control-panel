@@ -1,7 +1,7 @@
 import { parseHostInventory, type HostInventory } from './host-inventory.ts';
 
-type SessionMarker = { tenant_id: string; project_id: string; pool_id: string; provider_id: string; cluster_scope: string; marker: string };
-const scopeKeys = ['tenant_id', 'project_id', 'pool_id', 'provider_id', 'cluster_scope', 'marker'] as const;
+type SessionMarker = { tenant_id: string; project_id: string; pool_id: string; provider_id: string; cluster_scope: string; cluster_uid: string; model_id: string; gpu_id: string; shape_id: string; fabric_id: string; marker: string };
+const scopeKeys = ['tenant_id', 'project_id', 'pool_id', 'provider_id', 'cluster_scope', 'cluster_uid', 'model_id', 'gpu_id', 'shape_id', 'fabric_id', 'marker'] as const;
 export type HostInventoryViewInput = {
   session?: SessionMarker;
   evidence?: { session: SessionMarker; payload: unknown };
