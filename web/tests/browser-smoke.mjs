@@ -170,11 +170,11 @@ try {
   await click("GPUs");
   await filterStatus("AVAILABLE");
   await contains("没有匹配的资源，请调整搜索或筛选条件。");
-  await absent("nvidia.com/gpu");
+  assert.equal(await evaluate("document.querySelectorAll('tbody tr').length"), 0, "filtered GPU rows absent while authorized facet options remain");
   await filterStatus("all");
   await searchResources("no-such-gpu");
   await contains("没有匹配的资源，请调整搜索或筛选条件。");
-  await absent("nvidia.com/gpu");
+  assert.equal(await evaluate("document.querySelectorAll('tbody tr').length"), 0, "filtered GPU rows absent while authorized facet options remain");
   await searchResources("NVIDIA.COM/GPU");
   await contains("nvidia.com/gpu");
   await contains("CONFLICT");

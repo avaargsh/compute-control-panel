@@ -20,11 +20,12 @@ import {
 } from "./observation";
 
 import { workloadAccess } from "./workload-access";
+import { SetupDiagnostics } from "./SetupDiagnostics";
 import { selectResourceRows, observationSearchFields } from "./resource-list";
 import { resolveConsoleMode, type ConsoleMode } from "./console-mode";
 import { parseRFC3339Nano } from "./timestamp";
 
-type Page = "dashboard" | "clusters" | "gpus" | "workloads";
+type Page = "dashboard" | "clusters" | "gpus" | "workloads" | "setup";
 interface SnapshotEnvelope {
   snapshot: ObservationSnapshot;
   session?: { project_id: string; marker: string };
@@ -204,6 +205,8 @@ function useResourceList(items: ObservationItem[]) {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
   const [cluster, setCluster] = useState("");
+  const [resourceName, setResourceName] = useState("");
+  const resourceNames = [...new Set(items.map(item => item.reported_quantity?.resource_name ?? "").filter(Boolean))].sort();
   const clusters = [...new Set(items.map((item) => item.resource.cluster_id))].sort();
   const [descending, setDescending] = useState(false);
   const [page, setPage] = useState(1);
@@ -214,22 +217,24 @@ function useResourceList(items: ObservationItem[]) {
     cluster: item.resource.cluster_id,
     status: deriveDisplayStatus(item, now),
     search: observationSearchFields(item),
-  })), { query, status, cluster, descending, page, pageSize: 20 });
+    resourceName: item.reported_quantity?.resource_name,
+  })), { query, status, cluster, resourceName, descending, page, pageSize: 20 });
   useEffect(() => {
     if (page !== result.page) setPage(result.page);
   }, [page, result.page]);
   return {
-    ...result, query, status, cluster, clusters, descending, sourceTotal: items.length,
+    ...result, query, status, cluster, clusters, resourceName, resourceNames, descending, sourceTotal: items.length,
     changeQuery: (value: string) => { setQuery(value); setPage(1); },
     changeStatus: (value: string) => { setStatus(value); setPage(1); },
     changeCluster: (value: string) => { setCluster(value); setPage(1); },
+    changeResourceName: (value: string) => { setResourceName(value); setPage(1); },
     changeSort: (value: boolean) => { setDescending(value); setPage(1); },
-    reset: () => { setQuery(""); setStatus("all"); setCluster(""); setDescending(false); setPage(1); },
+    reset: () => { setQuery(""); setStatus("all"); setCluster(""); setResourceName(""); setDescending(false); setPage(1); },
     setPage,
   };
 }
 
-function ResourceListControls({ list }: { list: ReturnType<typeof useResourceList> }) {
+function ResourceListControls({ list, showResourceType = false }: { list: ReturnType<typeof useResourceList>; showResourceType?: boolean }) {
   return (
     <div className="resource-list-controls resource-search">
       <label>搜索资源
@@ -253,6 +258,12 @@ function ResourceListControls({ list }: { list: ReturnType<typeof useResourceLis
           {list.clusters.map((cluster) => <option key={cluster} value={cluster}>集群：{cluster}</option>)}
         </select>
       </label>
+      {showResourceType && <label>资源类型筛选
+        <select name="resourceName" value={list.resourceName} onChange={(event) => list.changeResourceName(event.target.value)}>
+          <option value="">全部资源类型</option>
+          {list.resourceNames.map(name => <option key={name} value={name}>资源类型：{name}</option>)}
+        </select>
+      </label>}
       <button type="button" className="secondary-button" disabled={!list.query} onClick={() => list.changeQuery("")}>清除搜索</button>
       <button type="button" className="secondary-button" onClick={list.reset}>重置筛选</button>
       <span className="record-count" aria-live="polite">匹配 {list.total} / 共 {list.sourceTotal} 条记录</span>
@@ -349,7 +360,7 @@ function GPUs({ items }: { items: ObservationItem[] }) {
           </div>
           <span className="record-count">{reports.length} 条记录</span>
         </div>
-        <ResourceListControls list={list} />
+        <ResourceListControls list={list} showResourceType />
         {list.total === 0 && <EmptyState>没有匹配的资源，请调整搜索或筛选条件。</EmptyState>}
         <div className="table-scroll">
           <table>
@@ -626,6 +637,9 @@ function Console({ mode }: { mode: ConsoleMode }) {
           <button className={page === "workloads" ? "nav-button active" : "nav-button"} onClick={() => setPage("workloads")} type="button">
             <span className="nav-icon">▧</span>Workloads
           </button>
+          <button className={page === "setup" ? "nav-button active" : "nav-button"} onClick={() => setPage("setup")} type="button">
+            <span className="nav-icon" aria-hidden="true">⚙</span>Setup
+          </button>
         </nav>
         <div className="sidebar-bottom">
           <span className="read-only-mark">READ ONLY</span>
@@ -675,8 +689,8 @@ function Console({ mode }: { mode: ConsoleMode }) {
               <div className="page-heading">
                 <div>
                   <p className="eyebrow">COMPUTE / OBSERVABILITY</p>
-                  <h1>{page === "dashboard" ? "资源总览" : page === "clusters" ? "集群与节点" : page === "gpus" ? "GPU 资源上报" : "Workload 管理"}</h1>
-                  <p>{page === "dashboard" ? "从可信来源、项目范围和观察时间理解基础设施。" : page === "clusters" ? "查看 Kubernetes Node 状态、身份和观察有效期。" : page === "gpus" ? "查看节点上报的扩展资源数量，不推导设备可用性。" : "查看当前 Workload 接口和操作授权边界。"}</p>
+                  <h1>{page === "dashboard" ? "资源总览" : page === "clusters" ? "集群与节点" : page === "gpus" ? "GPU 资源上报" : page === "setup" ? "安装与接入诊断" : "Workload 管理"}</h1>
+                  <p>{page === "dashboard" ? "从可信来源、项目范围和观察时间理解基础设施。" : page === "clusters" ? "查看 Kubernetes Node 状态、身份和观察有效期。" : page === "gpus" ? "查看节点上报的扩展资源数量，不推导设备可用性。" : page === "setup" ? "查看已验证的观察读取证据及未完成的部署检查。" : "查看当前 Workload 接口和操作授权边界。"}</p>
                 </div>
                 <button className="secondary-button" disabled={snapshotQuery.isFetching} onClick={() => void snapshotQuery.refetch()} type="button">
                   {snapshotQuery.isFetching ? "验证中…" : "刷新观察"}
@@ -694,7 +708,9 @@ function Console({ mode }: { mode: ConsoleMode }) {
                   ? <Clusters items={snapshot.items} />
                   : page === "gpus"
                     ? <GPUs items={snapshot.items} />
-                    : <Workloads mode={mode} sessionVerified={Boolean(session)} />}
+                    : page === "setup"
+                      ? <SetupDiagnostics mode={mode} snapshot={snapshot} sessionVerified={Boolean(session)} />
+                      : <Workloads mode={mode} sessionVerified={Boolean(session)} />}
             </>
           ) : null}
           <footer className="footer">Compute Control Panel · Read-only infrastructure observations · Preview build</footer>
