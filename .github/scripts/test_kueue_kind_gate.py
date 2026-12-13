@@ -106,6 +106,21 @@ class WorkflowTriggerTest(unittest.TestCase):
         self.assertIn("    branches: [main]\n", push)
 
 
+    def test_host_inventory_publication_triggers_real_kind_acceptance(self):
+        inventory = (WORKFLOW.parent / "inventory-kind-smoke.yml").read_text(encoding="utf-8")
+        pr = inventory.split("  pull_request:\n", 1)[1].split("  workflow_dispatch:\n", 1)[0]
+        for pattern in (
+            "internal/consoleauth/host_inventory*.go",
+            "web/src/host-inventory*.ts",
+            "web/src/HostInventoryPanel.tsx",
+            "web/src/host-inventory-panel.test.tsx",
+            "web/tests/host-inventory*.node.mjs",
+        ):
+            with self.subTest(pattern=pattern):
+                self.assertIn(f"      - '{pattern}'", pr)
+        self.assertIn("ref: ${{ github.event.pull_request.head.sha || github.sha }}", inventory)
+        self.assertIn("run: bash scripts/kubeinventory_kind_smoke.sh", inventory)
+
 class WorkflowVerdictTest(unittest.TestCase):
     def test_verdict_truth_table(self):
         source = WORKFLOW.read_text(encoding="utf-8")

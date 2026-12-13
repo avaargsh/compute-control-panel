@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deriveHostInventoryView } from '../src/host-inventory-view.ts';
 
-const current = { tenant_id: 'tenant-a', project_id: 'project-a', pool_id: 'pool-a', provider_id: 'provider-a', cluster_scope: 'cluster-a', marker: 'session-a' };
+const current = { tenant_id: 'tenant-a', project_id: 'project-a', pool_id: 'pool-a', provider_id: 'provider-a', cluster_scope: 'cluster-a', cluster_uid: 'cluster-uid-a', model_id: 'model-a', gpu_id: 'gpu-a', shape_id: 'shape-a', fabric_id: 'fabric-a', marker: 'session-a' };
 const now = '2026-12-14T00:00:02Z';
 const host = {
   host_id: 'host-a', provider_id: 'provider-a', cluster_scope: 'cluster-a', node_uid: 'node-a',
@@ -50,3 +50,14 @@ test('fails closed on missing scope metadata or evidence session', () => {
   }
   assert.deepEqual(deriveHostInventoryView({ ...input, evidence: { payload } }), { state: 'NOT_VERIFIED' });
 });
+
+for (const field of ['cluster_uid', 'model_id', 'gpu_id', 'shape_id', 'fabric_id']) {
+  test(`withdraws positive and empty evidence when ${field} changes`, () => {
+    for (const items of [[host], []]) {
+      const data = { ...payload, items };
+      assert.deepEqual(deriveHostInventoryView({ ...input, session: { ...current, [field]: 'other' }, evidence: { session: current, payload: data } }), { state: 'NOT_VERIFIED' });
+      const incomplete = { ...current, [field]: undefined };
+      assert.deepEqual(deriveHostInventoryView({ ...input, session: incomplete, evidence: { session: incomplete, payload: data } }), { state: 'NOT_VERIFIED' });
+    }
+  });
+}
