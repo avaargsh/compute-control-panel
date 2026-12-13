@@ -94,6 +94,12 @@ class WorkflowTriggerTest(unittest.TestCase):
             "feat/portal-resource-search-20261214",
             "feat/react-console-vite-20261204",
             "integration/v0.2-host-runtime-consolidated-20261203",
+            "integration/p02-host-inventory-portal-20261214",
+            "fix/p02-host-inventory-scope-fence-20261214",
+            "feat/p02-host-inventory-mtls-transport-20261214",
+            "feat/p02-host-inventory-console-authorization-20261214",
+            "test/portal-host-inventory-mtls-publication-20261214",
+            "fix/portal-host-inventory-bound-transport-20261214",
         ):
             with self.subTest(target=target):
                 self.assertIn(target, branches)
