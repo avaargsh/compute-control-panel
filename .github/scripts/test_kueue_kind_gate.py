@@ -71,9 +71,32 @@ class WorkflowTriggerTest(unittest.TestCase):
         source = WORKFLOW.read_text(encoding="utf-8")
         pr = source.split("  pull_request:\n", 1)[1].split("  push:\n", 1)[0]
         push = source.split("  push:\n", 1)[1].split("  workflow_dispatch:", 1)[0]
-        self.assertIn(
-            '    branches: [main, "feat/native-gpu-observation-20261201", "integration/product-stack-20261201", "integration/gpu-reference-session-20261201", "staging/pool-kind-acceptance-20261202", "integration/v0.1-delivery-20261203", "test/portal-scoped-reference-entry-20261214", "test/portal-reference-kind-positive-20261214", "integration/portal-p0-gpu-reference-20261214", "integration/portal-setup-gpu-facet-convergence-20261214"]\n', pr
-        )
+        declaration = next(line for line in pr.splitlines() if line.startswith("    branches: "))
+        raw = declaration.removeprefix("    branches: ")
+        self.assertTrue(raw.startswith("[") and raw.endswith("]"))
+        branches = [part.strip().strip('\"\'') for part in raw[1:-1].split(",")]
+        self.assertEqual(len(branches), len(set(branches)), "duplicate PR target")
+        for target in (
+            "main",
+            "feat/native-gpu-observation-20261201",
+            "integration/product-stack-20261201",
+            "integration/gpu-reference-session-20261201",
+            "staging/pool-kind-acceptance-20261202",
+            "integration/v0.1-delivery-20261203",
+            "test/portal-scoped-reference-entry-20261214",
+            "test/portal-reference-kind-positive-20261214",
+            "integration/portal-p0-gpu-reference-20261214",
+            "integration/portal-setup-gpu-facet-convergence-20261214",
+            "integration/portal-unified-delivery-20261214",
+            "integration/portal-node-evidence-list-20261214",
+            "fix/p02-host-inventory-full-scope-20261214",
+            "test/portal-host-inventory-source-binding-20261214",
+            "feat/portal-resource-search-20261214",
+            "feat/react-console-vite-20261204",
+            "integration/v0.2-host-runtime-consolidated-20261203",
+        ):
+            with self.subTest(target=target):
+                self.assertIn(target, branches)
         self.assertIn("    branches: [main]\n", push)
 
 
