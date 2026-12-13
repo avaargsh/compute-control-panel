@@ -33,6 +33,9 @@ func TestHostInventoryConsoleMTLSPublication(t *testing.T) {
 		{"foreign-provider", 502, 1},
 		{"upstream-denial", 502, 1},
 		{"redirect", 502, 1},
+		{"foreign-pool", 502, 1},
+		{"foreign-pool-empty", 502, 1},
+		{"missing-binding", 502, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			now := time.Date(2026, 12, 14, 0, 0, 2, 0, time.UTC)
@@ -47,6 +50,17 @@ func TestHostInventoryConsoleMTLSPublication(t *testing.T) {
 			req.Header.Set("Authorization", "Bearer browser-only")
 			req.Header.Set("X-CCP-CSRF", "browser-only")
 			req.Header.Set("X-Forwarded-Host", "browser-only")
+			req.Header.Set(pd.HostInventoryBindingHeader, "browser-only")
+			expectedDigest, err := pd.HostInventoryBindingDigest(binding, "cluster-a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			foreignBinding := binding
+			foreignBinding.Scope.Pool = "pool-b"
+			foreignDigest, err := pd.HostInventoryBindingDigest(foreignBinding, "cluster-a")
+			if err != nil {
+				t.Fatal(err)
+			}
 			roots, serverCert, clientCert := hostTransportTLS(t)
 			var calls atomic.Int32
 			var revoked atomic.Bool
@@ -56,7 +70,7 @@ func TestHostInventoryConsoleMTLSPublication(t *testing.T) {
 					r.TLS == nil || r.TLS.Version != tls.VersionTLS13 || len(r.TLS.VerifiedChains) == 0 {
 					t.Error("unexpected upstream request or missing verified service certificate")
 				}
-				for _, key := range []string{"Cookie", "Authorization", "X-CCP-CSRF", "X-Forwarded-Host", "Origin"} {
+				for _, key := range []string{"Cookie", "Authorization", "X-CCP-CSRF", "X-Forwarded-Host", "Origin", pd.HostInventoryBindingHeader} {
 					if r.Header.Get(key) != "" {
 						t.Errorf("browser header forwarded: %s", key)
 					}
@@ -72,19 +86,24 @@ func TestHostInventoryConsoleMTLSPublication(t *testing.T) {
 					revoked.Store(true)
 				}
 				items := row
-				if tc.name == "empty" {
+				if tc.name == "empty" || tc.name == "foreign-pool-empty" {
 					items = ""
 				}
 				if tc.name == "foreign-provider" {
 					items = strings.Replace(row, "provider-a", "foreign-secret", 1)
 				}
 				w.Header().Set("Content-Type", "application/json")
+				if tc.name == "foreign-pool" || tc.name == "foreign-pool-empty" {
+					w.Header().Set(pd.HostInventoryBindingHeader, foreignDigest)
+				} else if tc.name != "missing-binding" {
+					w.Header().Set(pd.HostInventoryBindingHeader, expectedDigest)
+				}
 				_, _ = w.Write([]byte(`{"kind":"AUTHORIZED_HOST_LIVENESS_EVIDENCE","items":[` + items + `],"expires_at":"2026-12-14T00:00:04Z","physical_gpu_verified":false}`))
 			}))
 			upstream.TLS = &tls.Config{Certificates: []tls.Certificate{serverCert}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots, MinVersion: tls.VersionTLS13}
 			upstream.StartTLS()
 			defer upstream.Close()
-			transport, err := newHostInventoryTransport(upstream.URL, roots, clientCert, 5*time.Second)
+			transport, err := newHostInventoryTransport(upstream.URL, roots, clientCert, 5*time.Second, expectedDigest)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -111,6 +130,9 @@ func TestHostInventoryConsoleMTLSPublication(t *testing.T) {
 			}
 			if w.Code != tc.code || calls.Load() != tc.calls || authorizations != wantAuth || w.Header().Get("Cache-Control") != "no-store" {
 				t.Fatalf("status=%d calls=%d authorizations=%d", w.Code, calls.Load(), authorizations)
+			}
+			if len(w.Header().Values(pd.HostInventoryBindingHeader)) != 0 {
+				t.Fatal("server-only binding exposed to browser")
 			}
 			body := w.Body.String()
 			if tc.code != 200 {
