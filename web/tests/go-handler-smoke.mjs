@@ -91,7 +91,11 @@ try {
     await click("Clusters");
     await contains("browser-react-node");
     await contains("project-a");
+    await evaluate("document.querySelector('tbody .node-evidence summary').click()");
+    await contains("来源：kubernetes/core/v1/node.status");
+    await contains("主机与物理设备身份：未取得独立证据");
     await click("GPUs");
+    assert.equal(await evaluate("document.querySelector('tbody .node-evidence')"), null);
     await contains("huawei.com/Ascend910");
     const reports = await rows();
     assert.deepEqual(reports.map(row => [row[1], row[2], row[3]]).sort(), [
