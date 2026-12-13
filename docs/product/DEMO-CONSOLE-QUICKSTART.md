@@ -6,7 +6,7 @@
 
 For a verified extracted candidate bundle, run `bin/ccp-demo -addr 127.0.0.1:8081` from the bundle root. No Go toolchain or source checkout is needed.
 
-For building from source, requirements: a locally installed Go toolchain matching `go.mod` (Go 1.27.0 or newer). GitHub Go validation pins Go 1.27.4 with `GOTOOLCHAIN=local`. No running Kubernetes cluster, GPU, PostgreSQL service, npm or cloud credentials are needed.
+For building from source, requirements: a locally installed Go toolchain matching `go.mod` (Go 1.27.0 or newer). GitHub Go validation pins Go 1.27.5 with `GOTOOLCHAIN=local`. No running Kubernetes cluster, GPU, PostgreSQL service, npm or cloud credentials are needed.
 
 For source checkouts only, run from the repository root.
 
@@ -90,4 +90,4 @@ The process logs `CCP Demo stopped` and exits non-zero when startup fails. The `
 
 A usable observations response has `"data_mode":"demo"` and every item `"source":"synthetic/demo"`. If either differs, stop using that response. The preview does not report physical GPU readiness.
 
-`go.mod` requires Go 1.27.0 or newer. GitHub Go validation pins Go 1.27.4 with `GOTOOLCHAIN=local` and does not download a toolchain. If `GOTOOLCHAIN=local go version` reports a release older than 1.27.0, install a matching release before `go run` or `go test`.
+`go.mod` requires Go 1.27.0 or newer. GitHub Go validation pins Go 1.27.5 with `GOTOOLCHAIN=local` and does not download a toolchain. If `GOTOOLCHAIN=local go version` reports a release older than 1.27.0, install a matching release before `go run` or `go test`.
