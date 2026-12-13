@@ -71,6 +71,14 @@ func newHostInventoryConsoleReadHandler(m *Manager, binding pd.InventoryPoolBind
 				return pd.PoolGrantSnapshot{}, http.StatusBadGateway
 			}
 			grant, err := authorize(ctx, principal, binding)
+			// The authorization reader can block. Recheck cancellation and the
+			// original browser session before dispatching any service read.
+			if ctx.Err() != nil {
+				return pd.PoolGrantSnapshot{}, http.StatusBadGateway
+			}
+			if _, _, sessionErr := m.authSession(r); sessionErr != nil {
+				return pd.PoolGrantSnapshot{}, http.StatusUnauthorized
+			}
 			now := m.cfg.Now()
 			if err != nil || !grant.ValidFor(binding) || grant.Subject != principal.Subject ||
 				grant.Service != principal.Service || grant.ClusterScope != clusterScope ||
