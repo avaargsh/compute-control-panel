@@ -145,6 +145,9 @@ try {
   await absent("fixture-worker");
   await filterStatus("STALE");
   await contains("fixture-worker");
+  const filterCluster = value => evaluate(`(() => { const select = document.querySelectorAll('.resource-list-controls select')[2]; select.value = ${JSON.stringify(value)}; select.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await filterCluster("fixture-cluster");
+  await contains("匹配 1 / 共 1 条记录");
   const searchResources = value => evaluate(`(() => { const input = document.querySelector('.resource-list-controls input'); const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set; setter.call(input, ${JSON.stringify(value)}); input.dispatchEvent(new Event("input", { bubbles: true })); })()`);
   await searchResources("no-such-node");
   await contains("没有匹配的资源，请调整搜索或筛选条件。");
@@ -159,6 +162,11 @@ try {
   await evaluate("document.querySelector('tbody .node-evidence summary').click()");
   await contains("来源：synthetic/demo");
   await contains("主机与物理设备身份：未取得独立证据");
+  await searchResources("no-such-node");
+  await until(() => evaluate("document.querySelector('tbody .node-evidence') === null"), "filtered Node evidence withdrawn");
+  await click("清除搜索");
+  await contains("fixture-worker");
+  assert.equal(await evaluate("document.querySelector('tbody .node-evidence').open"), false);
   await click("GPUs");
   await filterStatus("AVAILABLE");
   await contains("没有匹配的资源，请调整搜索或筛选条件。");
@@ -203,6 +211,8 @@ try {
   assert.equal(await evaluate("document.querySelector('tbody details').open"), true);
   await contains("来源：kubernetes/core/v1/node.status");
   await searchResources("fixture-worker");
+  await filterCluster("fixture-cluster");
+  await contains("匹配 1 / 共 1 条记录");
   let release;
   hold = new Promise((resolve) => { release = resolve; });
   forbidden = true;
@@ -227,8 +237,11 @@ try {
   await click("重新验证");
   await contains("fixture-worker");
   assert.equal(await evaluate("document.querySelector('.resource-list-controls input').value"), "");
+  assert.equal(await evaluate("document.querySelectorAll('.resource-list-controls select')[2].value"), "");
+  console.log("react_cluster_filter=PASS demo=verified live_withdrawal=verified recovery=verified");
   await click("Clusters");
   await searchResources("NODE-UID");
+  await filterCluster("fixture-cluster");
   await contains("fixture-worker");
   await evaluate("document.querySelector('tbody .node-evidence summary').click()");
   await contains("来源：kubernetes/core/v1/node.status");
@@ -249,6 +262,7 @@ try {
   await contains("fixture-worker");
   assert.equal(await evaluate("document.querySelector('tbody .node-evidence').open"), false);
   assert.equal(await evaluate("document.querySelector('.resource-list-controls input').value"), "");
+  assert.equal(await evaluate("document.querySelectorAll('.resource-list-controls select')[2].value"), "");
   await evaluate("document.querySelector('tbody .node-evidence summary').click()");
   await evaluate("window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))");
   await absent("fixture-worker");

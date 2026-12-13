@@ -203,6 +203,8 @@ function Dashboard({ snapshot }: { snapshot: ObservationSnapshot }) {
 function useResourceList(items: ObservationItem[]) {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
+  const [cluster, setCluster] = useState("");
+  const clusters = [...new Set(items.map((item) => item.resource.cluster_id))].sort();
   const [descending, setDescending] = useState(false);
   const [page, setPage] = useState(1);
   const now = new Date();
@@ -212,16 +214,17 @@ function useResourceList(items: ObservationItem[]) {
     cluster: item.resource.cluster_id,
     status: deriveDisplayStatus(item, now),
     search: observationSearchFields(item),
-  })), { query, status, descending, page, pageSize: 20 });
+  })), { query, status, cluster, descending, page, pageSize: 20 });
   useEffect(() => {
     if (page !== result.page) setPage(result.page);
   }, [page, result.page]);
   return {
-    ...result, query, status, descending, sourceTotal: items.length,
+    ...result, query, status, cluster, clusters, descending, sourceTotal: items.length,
     changeQuery: (value: string) => { setQuery(value); setPage(1); },
     changeStatus: (value: string) => { setStatus(value); setPage(1); },
+    changeCluster: (value: string) => { setCluster(value); setPage(1); },
     changeSort: (value: boolean) => { setDescending(value); setPage(1); },
-    reset: () => { setQuery(""); setStatus("all"); setDescending(false); setPage(1); },
+    reset: () => { setQuery(""); setStatus("all"); setCluster(""); setDescending(false); setPage(1); },
     setPage,
   };
 }
@@ -242,6 +245,12 @@ function ResourceListControls({ list }: { list: ReturnType<typeof useResourceLis
       <label>名称排序
         <select value={list.descending ? "desc" : "asc"} onChange={(event) => list.changeSort(event.target.value === "desc")}>
           <option value="asc">升序</option><option value="desc">降序</option>
+        </select>
+      </label>
+      <label>所属集群
+        <select value={list.cluster} onChange={(event) => list.changeCluster(event.target.value)}>
+          <option value="">全部集群</option>
+          {list.clusters.map((cluster) => <option key={cluster} value={cluster}>集群：{cluster}</option>)}
         </select>
       </label>
       <button type="button" className="secondary-button" disabled={!list.query} onClick={() => list.changeQuery("")}>清除搜索</button>
