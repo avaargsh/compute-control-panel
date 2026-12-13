@@ -24,7 +24,7 @@ func TestHostInventoryUserGrantFile(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, "grant.json")
-			uid := uint32(os.Geteuid())
+			uid, gid := uint32(os.Geteuid()), uint32(os.Getegid())
 			g, p, b := grant, principal, binding
 			switch name {
 			case "expired":
@@ -70,7 +70,10 @@ func TestHostInventoryUserGrantFile(t *testing.T) {
 					raw = make([]byte, (64<<10)+1)
 				}
 				tmp := path + ".new"
-				if err := os.WriteFile(tmp, raw, 0600); err != nil {
+				if err := os.WriteFile(tmp, raw, 0640); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(tmp, 0640); err != nil {
 					t.Fatal(err)
 				}
 				if err := os.Rename(tmp, path); err != nil {
@@ -91,10 +94,12 @@ func TestHostInventoryUserGrantFile(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			source, err := newHostInventoryUserGrantFile(path, uid, binding, "cluster-a", func() time.Time { return now })
-			if err != nil {
-				t.Fatal(err)
+			// Same-process fixtures exercise parsing and file checks only; the
+			// deployment constructor must reject this non-independent publisher.
+			if _, err := newHostInventoryUserGrantFile(path, uint32(os.Geteuid()), gid, binding, "cluster-a", func() time.Time { return now }); err == nil {
+				t.Fatal("same-UID publisher accepted")
 			}
+			source := &hostInventoryUserGrantFile{path: path, publisherUID: uid, readerGID: gid, binding: binding, clusterScope: "cluster-a", now: func() time.Time { return now }}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			if name == "cancelled" {

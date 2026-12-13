@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/avaargsh/compute-control-panel/internal/capacity/pd"
@@ -29,27 +28,34 @@ type hostInventoryUserGrantDocument struct {
 }
 
 // A deployment-controlled read-only user grant snapshot, never a grant issuer.
-// The configured UID and all parent directories must be independently trusted;
-// the Console must not have write access to the publisher directory or file.
+// Require a separate publisher UID and dedicated read-only group (0640).
+// Parent directories, ACLs, mount permissions and dropped Linux capabilities
+// must be independently verified; the Console must not be able to write or
+// replace the publisher directory or file.
 // A separate authority publishes canonical short-lived snapshots by atomic
 // rename and removes them on revocation. No cache, SPIFFE substitution, or
 // renewal of the issuer's observation time. This remains unmounted.
 type hostInventoryUserGrantFile struct {
 	path         string
 	publisherUID uint32
+	readerGID    uint32
 	binding      pd.InventoryPoolBinding
 	clusterScope string
 	now          func() time.Time
 }
 
-func newHostInventoryUserGrantFile(path string, publisherUID uint32, binding pd.InventoryPoolBinding, clusterScope string, now func() time.Time) (*hostInventoryUserGrantFile, error) {
+func newHostInventoryUserGrantFile(path string, publisherUID, readerGID uint32, binding pd.InventoryPoolBinding, clusterScope string, now func() time.Time) (*hostInventoryUserGrantFile, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || now == nil {
 		return nil, errHostInventoryUserGrant
 	}
 	if _, err := pd.HostInventoryBindingDigest(binding, clusterScope); err != nil {
 		return nil, errHostInventoryUserGrant
 	}
-	return &hostInventoryUserGrantFile{path: path, publisherUID: publisherUID, binding: binding, clusterScope: clusterScope, now: now}, nil
+	groups, err := os.Getgroups()
+	if err != nil || !hostInventoryGrantReaderAllowed(uint32(os.Geteuid()), publisherUID, readerGID, append(groups, os.Getegid())) {
+		return nil, errHostInventoryUserGrant
+	}
+	return &hostInventoryUserGrantFile{path: path, publisherUID: publisherUID, readerGID: readerGID, binding: binding, clusterScope: clusterScope, now: now}, nil
 }
 
 func (s *hostInventoryUserGrantFile) read(ctx context.Context, principal httpapi.WorkloadPrincipal, binding pd.InventoryPoolBinding) (pd.PoolGrantSnapshot, error) {
@@ -66,9 +72,7 @@ func (s *hostInventoryUserGrantFile) read(ctx context.Context, principal httpapi
 	f := os.NewFile(uintptr(fd), s.path)
 	defer f.Close()
 	validFile := func(info os.FileInfo) bool {
-		st, ok := info.Sys().(*syscall.Stat_t)
-		return ok && st.Uid == s.publisherUID && st.Nlink == 1 && info.Mode().IsRegular() &&
-			info.Mode().Perm()&0077 == 0 && info.Size() > 0 && info.Size() <= maxHostInventoryUserGrantBytes
+		return hostInventoryGrantFilePermissions(info, s.publisherUID, s.readerGID)
 	}
 	before, err := f.Stat()
 	if err != nil || !validFile(before) {
