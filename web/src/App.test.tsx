@@ -596,3 +596,36 @@ describe("exact cluster filtering", () => {
     expect(screen.getByLabelText("所属集群")).toHaveValue("");
   });
 });
+
+describe("Setup diagnostics", () => {
+  it("does not turn Demo observations into a verified cluster connection", async () => {
+    const fetcher = vi.fn().mockResolvedValue(response(demoSnapshot));
+    vi.stubGlobal("fetch", fetcher);
+    renderConsole("demo");
+    await screen.findByText("Demo 数据已加载");
+    fireEvent.click(screen.getByRole("button", { name: /Setup/ }));
+    expect(screen.getByRole("heading", { name: "安装与接入诊断" })).toBeInTheDocument();
+    expect(screen.getByText("DEMO_ONLY")).toBeInTheDocument();
+    expect(screen.getByText("不代表集群已接入")).toBeInTheDocument();
+    expect(fetcher.mock.calls.every(([path]) => path === "/api/v1/observations")).toBe(true);
+  });
+
+  it("withdraws Setup facts while Live refresh is pending and denied", async () => {
+    const fetcher = stubLive();
+    renderConsole("live");
+    await screen.findByText("Live 会话与项目范围已验证");
+    fireEvent.click(screen.getByRole("button", { name: /Setup/ }));
+    expect(screen.getByText("NODE_OBSERVATIONS_READ")).toBeInTheDocument();
+    expect(screen.getByText("安装状态与 RBAC 完整权限未验证")).toBeInTheDocument();
+    let finish!: (value: Response) => void;
+    fetcher.mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; }));
+    fireEvent.click(screen.getByRole("button", { name: "刷新观察" }));
+    await screen.findByText("正在验证数据源与观察快照…");
+    expect(screen.queryByText("NODE_OBSERVATIONS_READ")).not.toBeInTheDocument();
+    finish(response({}, 403));
+    await screen.findByText("诊断代码：FORBIDDEN");
+    expect(screen.queryByText("NODE_OBSERVATIONS_READ")).not.toBeInTheDocument();
+    expect(fetcher.mock.calls.every(([path]) => path === "/api/v1/observations" || path === "/api/v1/console/session")).toBe(true);
+  });
+});
+
