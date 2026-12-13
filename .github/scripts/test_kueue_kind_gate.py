@@ -72,9 +72,26 @@ class WorkflowTriggerTest(unittest.TestCase):
         pr = source.split("  pull_request:\n", 1)[1].split("  push:\n", 1)[0]
         push = source.split("  push:\n", 1)[1].split("  workflow_dispatch:", 1)[0]
         self.assertIn(
-            '    branches: [main, "feat/native-gpu-observation-20261201", "integration/product-stack-20261201", "integration/gpu-reference-session-20261201", "staging/pool-kind-acceptance-20261202", "integration/v0.1-delivery-20261203", "test/portal-scoped-reference-entry-20261214"]\n', pr
+            '    branches: [main, "feat/native-gpu-observation-20261201", "integration/product-stack-20261201", "integration/gpu-reference-session-20261201", "staging/pool-kind-acceptance-20261202", "integration/v0.1-delivery-20261203", "test/portal-scoped-reference-entry-20261214", "test/portal-reference-kind-positive-20261214"]\n', pr
         )
         self.assertIn("    branches: [main]\n", push)
+
+
+    def test_final_reference_target_requires_installed_react_probe(self):
+        source = WORKFLOW.read_text(encoding="utf-8")
+        pr = source.split("  pull_request:\n", 1)[1].split("  push:\n", 1)[0]
+        target = "test/portal-reference-kind-positive-20261214"
+        self.assertIn(f'"{target}"', pr)
+        conditions = [
+            line for line in source.splitlines()
+            if "github.base_ref == 'test/portal-scoped-reference-entry-20261214'" in line
+        ]
+        self.assertEqual(len(conditions), 3)
+        for line in conditions:
+            with self.subTest(condition=line):
+                self.assertIn(f"github.base_ref == '{target}'", line)
+                self.assertIn("github.event_name == 'push'", line)
+        self.assertEqual(sum("CCP_IDENTITY_REQUIRE_REACT:" in line for line in conditions), 1)
 
 
 class WorkflowVerdictTest(unittest.TestCase):
