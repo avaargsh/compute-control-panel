@@ -526,15 +526,15 @@ describe("resource search integration coverage", () => {
     await screen.findByText("Demo 数据已加载");
     fireEvent.click(screen.getByRole("button", { name: /GPUs/ }));
     expect(screen.getByRole("cell", { name: "nvidia.com/gpu" })).toBeInTheDocument();
-    expect(screen.getByText("amd.com/gpu")).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "amd.com/gpu" })).toBeInTheDocument();
     const search = screen.getByRole("searchbox", { name: "搜索资源" });
     fireEvent.change(search, { target: { value: "AMD.COM" } });
     expect(screen.queryByRole("cell", { name: "nvidia.com/gpu" })).not.toBeInTheDocument();
-    expect(screen.getByText("amd.com/gpu")).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "amd.com/gpu" })).toBeInTheDocument();
     expect(screen.getAllByText("0")).toHaveLength(2);
     fireEvent.change(search, { target: { value: "no-match" } });
     expect(screen.getByText("没有匹配的资源，请调整搜索或筛选条件。")).toBeInTheDocument();
-    expect(screen.queryByText("amd.com/gpu")).not.toBeInTheDocument();
+    expect(screen.queryByRole("cell", { name: "amd.com/gpu" })).not.toBeInTheDocument();
   });
 
 });
@@ -574,7 +574,7 @@ describe("exact cluster filtering", () => {
     await screen.findByText("Demo 数据已加载");
     fireEvent.click(screen.getByRole("button", { name: /GPUs/ }));
     fireEvent.change(screen.getByLabelText("所属集群"), { target: { value: "all" } });
-    expect(screen.getByText("amd.com/gpu")).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "amd.com/gpu" })).toBeInTheDocument();
     expect(screen.queryByRole("cell", { name: "nvidia.com/gpu" })).not.toBeInTheDocument();
     expect(screen.getAllByText("0")).toHaveLength(2);
     expect(screen.getByText("查看上报证据")).toBeInTheDocument();
@@ -689,3 +689,48 @@ describe("Setup diagnostics", () => {
   });
 });
 
+
+describe("Dashboard resource navigation", () => {
+  it("opens the corresponding authorized resource list from Dashboard without changing reported quantities", async () => {
+    const fetcher = vi.fn().mockResolvedValue(response(demoSnapshot));
+    vi.stubGlobal("fetch", fetcher);
+    renderConsole("demo");
+    await screen.findByText("Demo 数据已加载");
+
+    fireEvent.click(screen.getByRole("button", { name: "查看集群" }));
+    expect(screen.getByRole("heading", { name: "集群与节点" })).toBeInTheDocument();
+    expect(screen.getByText("demo-worker-01")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Dashboard/ }));
+
+    fireEvent.click(screen.getByRole("button", { name: "查看节点" }));
+    expect(screen.getByRole("heading", { name: "集群与节点" })).toBeInTheDocument();
+    expect(screen.getByText("demo-node-uid")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Dashboard/ }));
+
+    fireEvent.click(screen.getByRole("button", { name: "查看 GPU 资源上报" }));
+    expect(screen.getByRole("heading", { name: "GPU 资源上报" })).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "nvidia.com/gpu" })).toBeInTheDocument();
+    expect(screen.getAllByText("0")).toHaveLength(2);
+    expect(screen.getByText("Node.status 资源上报，不是设备清单")).toBeInTheDocument();
+    expect(fetcher.mock.calls.every(([path]) => path === "/api/v1/observations")).toBe(true);
+  });
+
+  it("withdraws Dashboard shortcuts when Live verification fails and never reveals Demo data", async () => {
+    const fetcher = stubLive();
+    renderConsole("live");
+    await screen.findByText("Live 会话与项目范围已验证");
+    expect(screen.getByRole("button", { name: "查看节点" })).toBeInTheDocument();
+
+    let finish!: (value: Response) => void;
+    fetcher.mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; }));
+    fireEvent.click(screen.getByRole("button", { name: "刷新观察" }));
+    await screen.findByText("正在验证数据源与观察快照…");
+    expect(screen.queryByRole("button", { name: "查看节点" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "查看 GPU 资源上报" })).not.toBeInTheDocument();
+    finish(response({}, 403));
+    await screen.findByText("诊断代码：FORBIDDEN");
+    expect(screen.queryByRole("button", { name: "查看节点" })).not.toBeInTheDocument();
+    expect(screen.queryByText("demo-worker-01")).not.toBeInTheDocument();
+    expect(screen.queryByText("private-project")).not.toBeInTheDocument();
+  });
+});
