@@ -4,7 +4,7 @@ set -euo pipefail
 test "${CCP_DISPOSABLE_KIND_SMOKE:-}" = 1
 test -n "${EXPECTED_SOURCE_SHA:-}" && test -n "${CCP_PD_CANDIDATE_OUTPUT:-}"
 test "$(git rev-parse --verify HEAD)" = "$EXPECTED_SOURCE_SHA"
-test "$(go env GOVERSION)" = go1.27.4
+test "$(go env GOVERSION)" = go1.27.5
 dir="$CCP_PD_CANDIDATE_OUTPUT"
 manifest_digest="${EXPECTED_CANDIDATE_CHECKSUMS:-}"
 [[ "$manifest_digest" =~ ^[0-9a-f]{64}$ ]]
