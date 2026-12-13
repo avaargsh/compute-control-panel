@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { App } from "./App";
 
@@ -81,9 +81,9 @@ describe("React Console experience", () => {
     expect(screen.getByRole("button", { name: /GPUs/ })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /GPUs/ }));
-    expect(await screen.findByText("nvidia.com/gpu")).toBeInTheDocument();
+    expect(await screen.findByRole("cell", { name: "nvidia.com/gpu" })).toBeInTheDocument();
     expect(screen.getAllByText("0")).toHaveLength(2);
-    expect(screen.getByText("未验证")).toBeInTheDocument();
+    expect(within(screen.getByRole("table")).getByText("未验证")).toBeInTheDocument();
     expect(screen.queryByText(/空闲 GPU 数量/)).not.toBeInTheDocument();
   });
 
@@ -207,8 +207,8 @@ it("marks expired observations stale without waiting for a network refresh", asy
   renderConsole("demo");
   await screen.findByText("Demo 数据已加载");
   fireEvent.click(screen.getByRole("button", { name: /Clusters/ }));
-  expect(await screen.findByText("来源报告正常")).toBeInTheDocument();
-  expect(await screen.findByText("观察过期", {}, { timeout: 3000 })).toBeInTheDocument();
+  expect(await within(screen.getByRole("table")).findByText("来源报告正常")).toBeInTheDocument();
+  expect(await within(screen.getByRole("table")).findByText("观察过期", {}, { timeout: 3000 })).toBeInTheDocument();
 });
 
 it("shows an individual zero and expandable GPU report evidence without claiming physical devices", async () => {
@@ -271,7 +271,7 @@ it("marks an expanded GPU report stale at expiry without claiming device health"
   const details = (await screen.findByText("查看上报证据")).closest("details")!;
   details.open = true;
   expect(screen.getByText(/观察新鲜度：CURRENT/)).toBeInTheDocument();
-  await screen.findByText("观察过期", {}, { timeout: 3000 });
+  await within(screen.getByRole("table")).findByText("观察过期", {}, { timeout: 3000 });
   expect(screen.getByText(/观察新鲜度：STALE/)).toBeInTheDocument();
   expect(details.open).toBe(true);
   expect(screen.getByText("设备身份、型号、驱动、显存：未取得设备级证据")).toBeInTheDocument();
@@ -368,14 +368,15 @@ describe("resource text search", () => {
     fireEvent.click(screen.getByRole("button", { name: /GPUs/ }));
     const search = screen.getByLabelText("搜索资源");
     fireEvent.change(search, { target: { value: " NVIDIA.COM/GPU " } });
-    expect(screen.getByText("nvidia.com/gpu")).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "nvidia.com/gpu" })).toBeInTheDocument();
     expect(screen.getAllByText("0")).toHaveLength(2);
     expect(screen.getByText("查看上报证据")).toBeInTheDocument();
     fireEvent.change(search, { target: { value: "missing" } });
-    expect(screen.queryByText("nvidia.com/gpu")).not.toBeInTheDocument();
+    expect(screen.queryByRole("cell", { name: "nvidia.com/gpu" })).not.toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "nvidia.com/gpu" })).toBeInTheDocument();
     expect(screen.queryByText("查看上报证据")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "清除搜索" }));
-    expect(screen.getByText("nvidia.com/gpu")).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "nvidia.com/gpu" })).toBeInTheDocument();
   });
 
   it("distinguishes a genuinely empty snapshot from a search miss", async () => {
