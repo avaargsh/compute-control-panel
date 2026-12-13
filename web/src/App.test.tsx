@@ -498,3 +498,20 @@ it("resets search, status, sort and page together without changing the snapshot"
   expect(screen.getByLabelText("名称排序")).toHaveValue("asc");
   expect(screen.getByText("reset-worker-00")).toBeInTheDocument();
 });
+
+it("preserves Node and owning Node UID search in the shared resource controls", async () => {
+  const node = { ...demoSnapshot.items[0], resource: { ...demoSnapshot.items[0].resource, uid: "NODE-ID-A" } };
+  const gpu = { ...demoSnapshot.items[1], resource: { ...demoSnapshot.items[1].resource, node_uid: "NODE-ID-B" } };
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ ...demoSnapshot, items: [node, gpu] })));
+  renderConsole("demo");
+  await screen.findByText("Demo 数据已加载");
+  fireEvent.click(screen.getByRole("button", { name: /Clusters/ }));
+  fireEvent.change(screen.getByLabelText("搜索资源"), { target: { value: " node-id-a " } });
+  expect(screen.getByText(node.resource.name)).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("搜索资源"), { target: { value: "undefined" } });
+  expect(screen.queryByText(node.resource.name)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /GPUs/ }));
+  fireEvent.change(screen.getByLabelText("搜索资源"), { target: { value: " NODE-ID-B " } });
+  expect(screen.getByText("nvidia.com/gpu")).toBeInTheDocument();
+  expect(screen.getAllByText("0")).toHaveLength(2);
+});

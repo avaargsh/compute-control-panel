@@ -20,7 +20,7 @@ import {
 } from "./observation";
 
 import { workloadAccess } from "./workload-access";
-import { selectResourceRows } from "./resource-list";
+import { selectResourceRows, observationSearchFields } from "./resource-list";
 import { resolveConsoleMode, type ConsoleMode } from "./console-mode";
 import { parseRFC3339Nano } from "./timestamp";
 
@@ -211,7 +211,7 @@ function useResourceList(items: ObservationItem[]) {
     name: item.resource.name,
     cluster: item.resource.cluster_id,
     status: deriveDisplayStatus(item, now),
-    search: [item.reported_quantity?.resource_name ?? ""],
+    search: observationSearchFields(item),
   })), { query, status, descending, page, pageSize: 20 });
   useEffect(() => {
     if (page !== result.page) setPage(result.page);
