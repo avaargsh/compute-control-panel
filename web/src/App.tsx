@@ -21,6 +21,7 @@ import {
 
 import { workloadAccess } from "./workload-access";
 import { SetupDiagnostics } from "./SetupDiagnostics";
+import { GPUReferencePanel } from "./GPUReferencePanel";
 import { selectResourceRows, observationSearchFields } from "./resource-list";
 import { resolveConsoleMode, type ConsoleMode } from "./console-mode";
 import { parseRFC3339Nano } from "./timestamp";
@@ -217,13 +218,22 @@ function Dashboard({ snapshot, onNavigate }: {
   );
 }
 
+const resourcePageSizes = [10, 20, 25, 50, 100] as const;
+
+function resourceFacetOptions(values: readonly string[], selected: string) {
+  const current = new Set(values.filter(Boolean));
+  return [...new Set(selected ? [...current, selected] : current)].sort()
+    .map(value => ({ value, missing: !current.has(value) }));
+}
+
 function useResourceList(items: ObservationItem[]) {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
   const [cluster, setCluster] = useState("");
   const [resourceName, setResourceName] = useState("");
-  const resourceNames = [...new Set(items.map(item => item.reported_quantity?.resource_name ?? "").filter(Boolean))].sort();
-  const clusters = [...new Set(items.map((item) => item.resource.cluster_id))].sort();
+  const resourceNames = resourceFacetOptions(items.map(item => item.reported_quantity?.resource_name ?? ""), resourceName);
+  const clusters = resourceFacetOptions(items.map(item => item.resource.cluster_id), cluster);
+  const [pageSize, setPageSize] = useState(20);
   const [descending, setDescending] = useState(false);
   const [page, setPage] = useState(1);
   const now = new Date();
@@ -234,16 +244,17 @@ function useResourceList(items: ObservationItem[]) {
     status: deriveDisplayStatus(item, now),
     search: observationSearchFields(item),
     resourceName: item.reported_quantity?.resource_name,
-  })), { query, status, cluster, resourceName, descending, page, pageSize: 20 });
+  })), { query, status, cluster, resourceName, descending, page, pageSize });
   useEffect(() => {
     if (page !== result.page) setPage(result.page);
   }, [page, result.page]);
   return {
-    ...result, query, status, cluster, clusters, resourceName, resourceNames, descending, sourceTotal: items.length,
+    ...result, query, status, cluster, clusters, resourceName, resourceNames, descending, pageSize, sourceTotal: items.length,
     changeQuery: (value: string) => { setQuery(value); setPage(1); },
     changeStatus: (value: string) => { setStatus(value); setPage(1); },
     changeCluster: (value: string) => { setCluster(value); setPage(1); },
     changeResourceName: (value: string) => { setResourceName(value); setPage(1); },
+    changePageSize: (value: number) => { setPageSize(value); setPage(1); },
     changeSort: (value: boolean) => { setDescending(value); setPage(1); },
     reset: () => { setQuery(""); setStatus("all"); setCluster(""); setResourceName(""); setDescending(false); setPage(1); },
     setPage,
@@ -271,18 +282,23 @@ function ResourceListControls({ list, showResourceType = false }: { list: Return
       <label>所属集群
         <select value={list.cluster} onChange={(event) => list.changeCluster(event.target.value)}>
           <option value="">全部集群</option>
-          {list.clusters.map((cluster) => <option key={cluster} value={cluster}>集群：{cluster}</option>)}
+          {list.clusters.map(({ value, missing }) => <option key={value} value={value}>集群：{value}{missing ? "（当前快照未上报）" : ""}</option>)}
         </select>
       </label>
       {showResourceType && <label>资源类型筛选
         <select name="resourceName" value={list.resourceName} onChange={(event) => list.changeResourceName(event.target.value)}>
           <option value="">全部资源类型</option>
-          {list.resourceNames.map(name => <option key={name} value={name}>资源类型：{name}</option>)}
+          {list.resourceNames.map(({ value, missing }) => <option key={value} value={value}>资源类型：{value}{missing ? "（当前快照未上报）" : ""}</option>)}
         </select>
       </label>}
       <button type="button" className="secondary-button" disabled={!list.query} onClick={() => list.changeQuery("")}>清除搜索</button>
       <button type="button" className="secondary-button" onClick={list.reset}>重置筛选</button>
       <span className="record-count" aria-live="polite">匹配 {list.total} / 共 {list.sourceTotal} 条记录</span>
+      <label>每页条数
+        <select value={list.pageSize} onChange={event => list.changePageSize(Number(event.target.value))}>
+          {resourcePageSizes.map(size => <option key={size} value={size}>{size}</option>)}
+        </select>
+      </label>
       <div className="resource-list-pagination">
         <span role="status">第 {list.page} / {list.pageCount} 页</span>
         <button type="button" className="secondary-button" disabled={list.page <= 1} onClick={() => list.setPage(list.page - 1)}>上一页</button>
@@ -500,6 +516,7 @@ function Console({ mode }: { mode: ConsoleMode }) {
   const lastSessionMarker = useRef<string | null>(null);
   const [liveSuspended, setLiveSuspended] = useState(document.visibilityState === "hidden");
   const [liveEpoch, setLiveEpoch] = useState(0);
+  const [referenceEpoch, setReferenceEpoch] = useState(0);
 
   useEffect(() => {
     if (mode !== "live") return;
@@ -618,6 +635,17 @@ function Console({ mode }: { mode: ConsoleMode }) {
   const verifiedData = mode === "live" && (signedOut || liveRevalidating || snapshotQuery.isError)
     ? undefined
     : snapshotQuery.data;
+  function withdrawReferenceAuthority(error: ConsoleAPIError) {
+    setReferenceEpoch((epoch) => epoch + 1);
+    if (error.status === 401 || error.code === "SESSION_CHANGED" || error.code === "SESSION_UNVERIFIED" || error.code === "SESSION_FINGERPRINT_UNAVAILABLE") {
+      lastSessionMarker.current = null;
+      setSignedOut(true);
+      void queryClient.cancelQueries({ queryKey: ["observations", "live"] });
+      setLiveEpoch((epoch) => epoch + 1);
+    } else {
+      void snapshotQuery.refetch();
+    }
+  }
   const session = verifiedData?.session;
   const snapshot = verifiedData?.snapshot;
   const [clockRevision, setClockRevision] = useState(0);
@@ -708,7 +736,7 @@ function Console({ mode }: { mode: ConsoleMode }) {
                   <h1>{page === "dashboard" ? "资源总览" : page === "clusters" ? "集群与节点" : page === "gpus" ? "GPU 资源上报" : page === "setup" ? "安装与接入诊断" : "Workload 管理"}</h1>
                   <p>{page === "dashboard" ? "从可信来源、项目范围和观察时间理解基础设施。" : page === "clusters" ? "查看 Kubernetes Node 状态、身份和观察有效期。" : page === "gpus" ? "查看节点上报的扩展资源数量，不推导设备可用性。" : page === "setup" ? "查看已验证的观察读取证据及未完成的部署检查。" : "查看当前 Workload 接口和操作授权边界。"}</p>
                 </div>
-                <button className="secondary-button" disabled={snapshotQuery.isFetching} onClick={() => void snapshotQuery.refetch()} type="button">
+                <button className="secondary-button" disabled={snapshotQuery.isFetching} onClick={() => { setReferenceEpoch((epoch) => epoch + 1); void snapshotQuery.refetch(); }} type="button">
                   {snapshotQuery.isFetching ? "验证中…" : "刷新观察"}
                 </button>
               </div>
@@ -723,7 +751,10 @@ function Console({ mode }: { mode: ConsoleMode }) {
                 : page === "clusters"
                   ? <Clusters items={snapshot.items} />
                   : page === "gpus"
-                    ? <GPUs items={snapshot.items} />
+                    ? <>
+                        <GPUs items={snapshot.items} />
+                        {mode === "live" && session && <GPUReferencePanel key={JSON.stringify([liveEpoch, referenceEpoch, snapshotQuery.dataUpdatedAt, session.marker])} session={session} onAuthorityFailure={withdrawReferenceAuthority} />}
+                      </>
                     : page === "setup"
                       ? <SetupDiagnostics mode={mode} snapshot={snapshot} sessionVerified={Boolean(session)} />
                       : <Workloads mode={mode} sessionVerified={Boolean(session)} />}

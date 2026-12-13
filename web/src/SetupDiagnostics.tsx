@@ -28,7 +28,8 @@ export function SetupDiagnostics({ mode, snapshot, sessionVerified }: { mode: Co
           <li>使用已验证的安装候选及独立校验值，核对目标版本。</li>
           <li>在部署主机运行 <code>ccp-console -check-config</code>，携带已配置的启动参数。此离线检查不访问 Kubernetes。</li>
           <li>使用专用 Node 只读 ServiceAccount、受信任 CA 和 HTTPS；由部署管理员核对 RBAC 与 token 轮换。</li>
-          <li>启动 Live Console 后登录并刷新观察，确认当前授权范围和数据来源。</li>
+          <li>离线检查成功后，将 <code>-check-config</code> 替换为 <code>-check-node-source</code>，保留相同的已验证启动参数。在线预检通过 TLS 和专用凭据读取 Node 观察，不监听 Console 端口；两个预检参数不能同时使用。</li>
+          <li>任一预检非零退出时停止启动，按诊断代码排查；两项成功后移除预检参数，启动 Live Console 并登录刷新观察，确认当前授权范围和数据来源。预检成功不代表物理 GPU 就绪。</li>
         </ol>
         <p className="muted">不在浏览器填写或保存 kubeconfig、证书、token 或管理员密钥；未提供集群写入接口。</p>
       </div>

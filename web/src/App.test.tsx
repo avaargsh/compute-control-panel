@@ -83,7 +83,7 @@ describe("React Console experience", () => {
     fireEvent.click(screen.getByRole("button", { name: /GPUs/ }));
     expect(await screen.findByRole("cell", { name: "nvidia.com/gpu" })).toBeInTheDocument();
     expect(screen.getAllByText("0")).toHaveLength(2);
-    expect(screen.getByText("未验证")).toBeInTheDocument();
+    expect(within(screen.getByRole("table")).getByText("未验证")).toBeInTheDocument();
     expect(screen.queryByText(/空闲 GPU 数量/)).not.toBeInTheDocument();
   });
 
@@ -447,7 +447,7 @@ it("distinguishes selectable status labels from the actual observation badge", a
   await screen.findByText("Demo 数据已加载");
   fireEvent.click(screen.getByRole("button", { name: /GPUs/ }));
   expect(screen.getByRole("option", { name: "状态：未验证" })).toBeInTheDocument();
-  expect(screen.getByText("未验证")).toBeInTheDocument();
+  expect(within(screen.getByRole("table")).getByText("未验证")).toBeInTheDocument();
   expect(screen.getByRole("option", { name: "状态：观察过期" })).toBeInTheDocument();
   expect(screen.queryByText("观察过期")).not.toBeInTheDocument();
 });
@@ -667,6 +667,9 @@ describe("Setup diagnostics", () => {
     expect(screen.getByRole("heading", { name: "安装与接入诊断" })).toBeInTheDocument();
     expect(screen.getByText("DEMO_ONLY")).toBeInTheDocument();
     expect(screen.getByText("不代表集群已接入")).toBeInTheDocument();
+    expect(screen.getByText("ccp-console -check-config", { selector: "code" })).toBeInTheDocument();
+    expect(screen.getByText("-check-node-source", { selector: "code" })).toBeInTheDocument();
+    expect(screen.getByText(/任一预检非零退出时停止启动/)).toBeInTheDocument();
     expect(fetcher.mock.calls.every(([path]) => path === "/api/v1/observations")).toBe(true);
   });
 
@@ -732,5 +735,43 @@ describe("Dashboard resource navigation", () => {
     expect(screen.queryByRole("button", { name: "查看节点" })).not.toBeInTheDocument();
     expect(screen.queryByText("demo-worker-01")).not.toBeInTheDocument();
     expect(screen.queryByText("private-project")).not.toBeInTheDocument();
+  });
+});
+
+describe("converged resource table", () => {
+  it("resets to page one for a new page size without discarding the current sort", async () => {
+    const nodes = Array.from({ length: 27 }, (_, i) => ({
+      ...demoSnapshot.items[0],
+      resource: { ...demoSnapshot.items[0].resource, name: "paging-worker-" + String(i + 1).padStart(2, "0") },
+    }));
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ ...demoSnapshot, items: nodes })));
+    renderConsole("demo");
+    await screen.findByText("Demo 数据已加载");
+    fireEvent.click(screen.getByRole("button", { name: /Clusters/ }));
+    fireEvent.change(screen.getByLabelText("名称排序"), { target: { value: "desc" } });
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    expect(screen.queryByText("paging-worker-27")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("每页条数"), { target: { value: "10" } });
+    expect(screen.getByText("第 1 / 3 页")).toBeInTheDocument();
+    expect(screen.getByText("paging-worker-27")).toBeInTheDocument();
+    expect(screen.queryByText("paging-worker-17")).not.toBeInTheDocument();
+  });
+
+  it("shows a disappeared cluster as selected after a successful Demo refresh", async () => {
+    const node = demoSnapshot.items[0];
+    const west = { ...node, resource: { ...node.resource, cluster_id: "west", name: "west-retired-worker" } };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(response({ ...demoSnapshot, items: [node, west] }))
+      .mockResolvedValue(response({ ...demoSnapshot, items: [node] })));
+    renderConsole("demo");
+    await screen.findByText("Demo 数据已加载");
+    fireEvent.click(screen.getByRole("button", { name: /Clusters/ }));
+    fireEvent.change(screen.getByLabelText("所属集群"), { target: { value: "west" } });
+    expect(screen.getByText("west-retired-worker")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "刷新观察" }));
+    const missing = await screen.findByRole("option", { name: "集群：west（当前快照未上报）" });
+    expect(missing).toHaveProperty("selected", true);
+    expect(screen.queryByText("demo-worker-01")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "重置筛选" }));
+    expect(screen.getByText("demo-worker-01")).toBeInTheDocument();
   });
 });
