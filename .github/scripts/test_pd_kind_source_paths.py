@@ -217,6 +217,7 @@ class PDKueueKindSourceCoverageTests(unittest.TestCase):
         for base in (
             "main", "integration/portal-setup-gpu-facet-convergence-20261214",
             "integration/portal-p0-gpu-reference-20261214",
+            "integration/portal-unified-delivery-20261214",
             "test/portal-scoped-reference-entry-20261214",
             "test/portal-reference-kind-positive-20261214",
         ):
