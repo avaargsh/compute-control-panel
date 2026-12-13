@@ -83,7 +83,7 @@ describe("React Console experience", () => {
     fireEvent.click(screen.getByRole("button", { name: /GPUs/ }));
     expect(await screen.findByRole("cell", { name: "nvidia.com/gpu" })).toBeInTheDocument();
     expect(screen.getAllByText("0")).toHaveLength(2);
-    expect(screen.getByText("未验证")).toBeInTheDocument();
+    expect(within(screen.getByRole("table")).getByText("未验证")).toBeInTheDocument();
     expect(screen.queryByText(/空闲 GPU 数量/)).not.toBeInTheDocument();
   });
 
@@ -447,7 +447,7 @@ it("distinguishes selectable status labels from the actual observation badge", a
   await screen.findByText("Demo 数据已加载");
   fireEvent.click(screen.getByRole("button", { name: /GPUs/ }));
   expect(screen.getByRole("option", { name: "状态：未验证" })).toBeInTheDocument();
-  expect(screen.getByText("未验证")).toBeInTheDocument();
+  expect(within(screen.getByRole("table")).getByText("未验证")).toBeInTheDocument();
   expect(screen.getByRole("option", { name: "状态：观察过期" })).toBeInTheDocument();
   expect(screen.queryByText("观察过期")).not.toBeInTheDocument();
 });
@@ -667,6 +667,9 @@ describe("Setup diagnostics", () => {
     expect(screen.getByRole("heading", { name: "安装与接入诊断" })).toBeInTheDocument();
     expect(screen.getByText("DEMO_ONLY")).toBeInTheDocument();
     expect(screen.getByText("不代表集群已接入")).toBeInTheDocument();
+    expect(screen.getByText("ccp-console -check-config", { selector: "code" })).toBeInTheDocument();
+    expect(screen.getByText("-check-node-source", { selector: "code" })).toBeInTheDocument();
+    expect(screen.getByText(/任一预检非零退出时停止启动/)).toBeInTheDocument();
     expect(fetcher.mock.calls.every(([path]) => path === "/api/v1/observations")).toBe(true);
   });
 

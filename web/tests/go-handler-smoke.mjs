@@ -57,6 +57,9 @@ try {
     await click("Setup");
     await contains("DEMO_ONLY");
     await contains("不代表集群已接入");
+    await contains("ccp-console -check-config");
+    await contains("-check-node-source");
+    await contains("任一预检非零退出时停止启动");
     await click("Workloads");
     await contains("DEMO_UNSUPPORTED");
     assert.equal(await evaluate("[...document.querySelectorAll('.workload-actions button')].length === 2 && [...document.querySelectorAll('.workload-actions button')].every(b => b.disabled)"), true);
@@ -123,6 +126,9 @@ try {
     await click("Setup");
     await contains("NODE_OBSERVATIONS_READ");
     await contains("安装状态与 RBAC 完整权限未验证");
+    await contains("ccp-console -check-config");
+    await contains("-check-node-source");
+    await contains("预检成功不代表物理 GPU 就绪");
     await click("Workloads");
     await contains("API_UNAVAILABLE");
     assert.equal(await evaluate("[...document.querySelectorAll('.workload-actions button')].length === 2 && [...document.querySelectorAll('.workload-actions button')].every(b => b.disabled)"), true);
