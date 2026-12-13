@@ -36,6 +36,7 @@ func TestHostInventoryConsoleMTLSPublication(t *testing.T) {
 		{"foreign-pool", 502, 1},
 		{"foreign-pool-empty", 502, 1},
 		{"missing-binding", 502, 1},
+		{"duplicate-binding", 502, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			now := time.Date(2026, 12, 14, 0, 0, 2, 0, time.UTC)
@@ -93,9 +94,14 @@ func TestHostInventoryConsoleMTLSPublication(t *testing.T) {
 					items = strings.Replace(row, "provider-a", "foreign-secret", 1)
 				}
 				w.Header().Set("Content-Type", "application/json")
-				if tc.name == "foreign-pool" || tc.name == "foreign-pool-empty" {
+				switch tc.name {
+				case "foreign-pool", "foreign-pool-empty":
 					w.Header().Set(pd.HostInventoryBindingHeader, foreignDigest)
-				} else if tc.name != "missing-binding" {
+				case "missing-binding":
+				case "duplicate-binding":
+					w.Header().Add(pd.HostInventoryBindingHeader, expectedDigest)
+					w.Header().Add(pd.HostInventoryBindingHeader, expectedDigest)
+				default:
 					w.Header().Set(pd.HostInventoryBindingHeader, expectedDigest)
 				}
 				_, _ = w.Write([]byte(`{"kind":"AUTHORIZED_HOST_LIVENESS_EVIDENCE","items":[` + items + `],"expires_at":"2026-12-14T00:00:04Z","physical_gpu_verified":false}`))

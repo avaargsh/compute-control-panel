@@ -220,6 +220,7 @@ class PDKueueKindSourceCoverageTests(unittest.TestCase):
             "integration/portal-unified-delivery-20261214",
             "integration/portal-node-evidence-list-20261214",
             "fix/p02-host-inventory-full-scope-20261214",
+            "test/portal-host-inventory-source-binding-20261214",
             "test/portal-scoped-reference-entry-20261214",
             "test/portal-reference-kind-positive-20261214",
         ):

@@ -72,7 +72,7 @@ class WorkflowTriggerTest(unittest.TestCase):
         pr = source.split("  pull_request:\n", 1)[1].split("  push:\n", 1)[0]
         push = source.split("  push:\n", 1)[1].split("  workflow_dispatch:", 1)[0]
         self.assertIn(
-            '    branches: [main, "feat/native-gpu-observation-20261201", "integration/product-stack-20261201", "integration/gpu-reference-session-20261201", "staging/pool-kind-acceptance-20261202", "integration/v0.1-delivery-20261203", "test/portal-scoped-reference-entry-20261214", "test/portal-reference-kind-positive-20261214", "integration/portal-p0-gpu-reference-20261214", "integration/portal-setup-gpu-facet-convergence-20261214", "integration/portal-unified-delivery-20261214", "integration/portal-node-evidence-list-20261214", "fix/p02-host-inventory-full-scope-20261214"]\n', pr
+            '    branches: [main, "feat/native-gpu-observation-20261201", "integration/product-stack-20261201", "integration/gpu-reference-session-20261201", "staging/pool-kind-acceptance-20261202", "integration/v0.1-delivery-20261203", "test/portal-scoped-reference-entry-20261214", "test/portal-reference-kind-positive-20261214", "integration/portal-p0-gpu-reference-20261214", "integration/portal-setup-gpu-facet-convergence-20261214", "integration/portal-unified-delivery-20261214", "integration/portal-node-evidence-list-20261214", "fix/p02-host-inventory-full-scope-20261214", "test/portal-host-inventory-source-binding-20261214"]\n', pr
         )
         self.assertIn("    branches: [main]\n", push)
 
