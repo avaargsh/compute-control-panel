@@ -330,3 +330,66 @@ it("shows impossible GPU observation timestamps as unverified instead of normali
   expect(screen.getByText(/观察新鲜度：UNKNOWN/)).toBeInTheDocument();
   expect(screen.getByText("观察时间：时间未验证")).toBeInTheDocument();
 });
+
+describe("read-only resource search", () => {
+  it("filters authorized Node rows by case-insensitive trimmed name and restores them when cleared", async () => {
+    const first = demoSnapshot.items[0];
+    const second = { ...first, resource: { ...first.resource, name: "demo-worker-02", uid: "demo-node-uid-02" } };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ ...demoSnapshot, items: [first, second] })));
+    renderConsole("demo");
+    await screen.findByText("Demo 数据已加载");
+    fireEvent.click(screen.getByRole("button", { name: /Clusters/ }));
+    expect(screen.getByText("demo-worker-01")).toBeInTheDocument();
+    expect(screen.getByText("demo-worker-02")).toBeInTheDocument();
+    const search = screen.getByRole("searchbox", { name: "搜索节点" });
+    fireEvent.change(search, { target: { value: "  WORKER-02  " } });
+    expect(screen.queryByText("demo-worker-01")).not.toBeInTheDocument();
+    expect(screen.getByText("demo-worker-02")).toBeInTheDocument();
+    fireEvent.change(search, { target: { value: "no-match" } });
+    expect(screen.queryByText("demo-worker-02")).not.toBeInTheDocument();
+    expect(screen.getByText("没有匹配的节点。")).toBeInTheDocument();
+    fireEvent.change(search, { target: { value: "" } });
+    expect(screen.getByText("demo-worker-01")).toBeInTheDocument();
+    expect(screen.getByText("demo-worker-02")).toBeInTheDocument();
+  });
+
+  it("filters GPU reports by reported resource name without changing evidence semantics", async () => {
+    const first = demoSnapshot.items[1];
+    const second = { ...first, resource: { ...first.resource, name: "demo-worker-02", node_uid: "demo-node-uid-02" }, reported_quantity: { ...first.reported_quantity, resource_name: "amd.com/gpu" } };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ ...demoSnapshot, items: [first, second] })));
+    renderConsole("demo");
+    await screen.findByText("Demo 数据已加载");
+    fireEvent.click(screen.getByRole("button", { name: /GPUs/ }));
+    expect(screen.getByText("nvidia.com/gpu")).toBeInTheDocument();
+    expect(screen.getByText("amd.com/gpu")).toBeInTheDocument();
+    const search = screen.getByRole("searchbox", { name: "搜索 GPU 上报" });
+    fireEvent.change(search, { target: { value: "AMD.COM" } });
+    expect(screen.queryByText("nvidia.com/gpu")).not.toBeInTheDocument();
+    expect(screen.getByText("amd.com/gpu")).toBeInTheDocument();
+    expect(screen.getAllByText("0")).toHaveLength(2);
+    fireEvent.change(search, { target: { value: "no-match" } });
+    expect(screen.getByText("没有匹配的 GPU 上报。")).toBeInTheDocument();
+    expect(screen.queryByText("amd.com/gpu")).not.toBeInTheDocument();
+  });
+
+  it("withdraws search controls and private matches on Live refresh and denial", async () => {
+    const fetcher = stubLive();
+    renderConsole("live");
+    await screen.findByText("Live 会话与项目范围已验证");
+    fireEvent.click(screen.getByRole("button", { name: /Clusters/ }));
+    const search = screen.getByRole("searchbox", { name: "搜索节点" });
+    fireEvent.change(search, { target: { value: "private-worker" } });
+    expect(screen.getByText("private-worker")).toBeInTheDocument();
+    let finish!: (value: Response) => void;
+    fetcher.mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; }));
+    fireEvent.click(screen.getByRole("button", { name: "刷新观察" }));
+    await screen.findByText("正在验证数据源与观察快照…");
+    expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
+    expect(screen.queryByText("private-worker")).not.toBeInTheDocument();
+    expect(screen.queryByText("private-project")).not.toBeInTheDocument();
+    finish(response({}, 403));
+    await screen.findByText("诊断代码：FORBIDDEN");
+    expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
+    expect(screen.queryByText("private-worker")).not.toBeInTheDocument();
+  });
+});
