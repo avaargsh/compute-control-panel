@@ -123,7 +123,7 @@ func TestHostInventoryConsoleAuthorization(t *testing.T) {
 						t.Fatal("fixture logout failed")
 					}
 				case "session-expired":
-					now = now.Add(2*time.Hour)
+					now = now.Add(2 * time.Hour)
 				case "clock-rollback":
 					now = now.Add(-time.Second)
 				case "source-error":
