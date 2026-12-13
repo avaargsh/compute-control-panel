@@ -121,7 +121,7 @@ def create(output, revision, image_id, arch, image, chart, binary):
     verify_image(image, revision, image_id, arch)
     verify_chart(chart)
     go_version = subprocess.check_output(["go", "env", "GOVERSION"], text=True).strip()
-    require(go_version == "go1.27.4", "unexpected image inspection Go toolchain")
+    require(go_version == "go1.27.5", "unexpected image inspection Go toolchain")
     image_digest = digest(image)
     document, count = image_sbom(binary, revision, arch, image_id, image_digest, go_version)
     output.mkdir(mode=0o700)  # no overwrite, no existing/symlink destination
@@ -162,7 +162,7 @@ def verify(directory, revision, expected_checksums, binary=None):
     validate_identity(revision, info["image_config_id"], info["arch"])
     require(info["format"] == "ccp-pd-cleanup-candidate/v1" and
             info["source_sha"] == revision and info["image_tag"] == "ccp-pd-cleanup:ci-" + revision and
-            info["os"] == "linux" and info["go_version"] == "go1.27.4" and
+            info["os"] == "linux" and info["go_version"] == "go1.27.5" and
             info["sbom_scope"] == "linked_go_only" and info["production"] is False and info["signed"] is False and
             info["image_archive_sha256"] == digest(directory / IMAGE) and
             info["chart_sha256"] == digest(directory / CHART) and
