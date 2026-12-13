@@ -363,3 +363,34 @@ it("searches GPU resource names without hiding evidence boundaries", async () =>
   expect(screen.getByText("nvidia.com/gpu")).toBeInTheDocument();
   expect(screen.getByText("Node.status 资源上报，不是设备清单")).toBeInTheDocument();
 });
+
+
+it("distinguishes selectable status labels from the actual observation badge", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response(demoSnapshot)));
+  renderConsole("demo");
+  await screen.findByText("Demo 数据已加载");
+  fireEvent.click(screen.getByRole("button", { name: /GPUs/ }));
+  expect(screen.getByRole("option", { name: "状态：未验证" })).toBeInTheDocument();
+  expect(screen.getByText("未验证")).toBeInTheDocument();
+  expect(screen.getByRole("option", { name: "状态：观察过期" })).toBeInTheDocument();
+  expect(screen.queryByText("观察过期")).not.toBeInTheDocument();
+});
+
+it("withdraws private search terms and results when Live observations are denied", async () => {
+  const fetcher = stubLive();
+  renderConsole("live");
+  await screen.findByText("Live 会话与项目范围已验证");
+  fireEvent.click(screen.getByRole("button", { name: /Clusters/ }));
+  fireEvent.change(screen.getByLabelText("搜索资源"), { target: { value: "private-worker" } });
+  expect(screen.getByText("private-worker")).toBeInTheDocument();
+  let finish!: (value: Response) => void;
+  fetcher.mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; }));
+  fireEvent.click(screen.getByRole("button", { name: "刷新观察" }));
+  await screen.findByText("正在验证数据源与观察快照…");
+  expect(screen.queryByLabelText("搜索资源")).not.toBeInTheDocument();
+  expect(screen.queryByText("private-worker")).not.toBeInTheDocument();
+  finish(response({}, 403));
+  await screen.findByText("诊断代码：FORBIDDEN");
+  expect(screen.queryByLabelText("搜索资源")).not.toBeInTheDocument();
+  expect(screen.queryByText("private-worker")).not.toBeInTheDocument();
+});

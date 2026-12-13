@@ -235,7 +235,7 @@ function ResourceListControls({ list }: { list: ReturnType<typeof useResourceLis
       <label>观察状态
         <select value={list.status} onChange={(event) => list.changeStatus(event.target.value)}>
           <option value="all">全部状态</option>
-          {Object.entries(statusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          {Object.entries(statusLabels).map(([value, label]) => <option key={value} value={value}>状态：{label}</option>)}
         </select>
       </label>
       <label>名称排序

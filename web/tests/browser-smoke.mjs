@@ -138,8 +138,18 @@ try {
   assert.equal(await evaluate("[...document.querySelectorAll('.workload-actions button')].length === 2 && [...document.querySelectorAll('.workload-actions button')].every(b => b.disabled)"), true);
   assert.equal(await evaluate("performance.getEntriesByType('resource').some(e => new URL(e.name).pathname.startsWith('/api/v1/workloads'))"), false);
   await click("Clusters");
-  await contains("观察过期");
+  await until(() => evaluate("document.querySelector('tbody .badge')?.innerText === '观察过期'"), "actual stale Node badge");
+  const filterStatus = value => evaluate(`(() => { const select = document.querySelector('.resource-list-controls select'); select.value = ${JSON.stringify(value)}; select.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await filterStatus("AVAILABLE");
+  await contains("没有匹配的资源，请调整搜索或筛选条件。");
+  await absent("fixture-worker");
+  await filterStatus("STALE");
+  await contains("fixture-worker");
   await click("GPUs");
+  await filterStatus("AVAILABLE");
+  await contains("没有匹配的资源，请调整搜索或筛选条件。");
+  await absent("nvidia.com/gpu");
+  await filterStatus("all");
   await contains("CONFLICT");
   await contains("未验证");
   assert.equal(await evaluate("document.querySelector('tbody tr').cells[2].innerText"), "0");
@@ -178,6 +188,7 @@ try {
   forbidden = true;
   await click("刷新观察");
   await contains("正在验证数据源与观察快照");
+  assert.equal(await evaluate("document.querySelector('.resource-list-controls')"), null);
   await absent("fixture-worker");
   await absent("fixture-project");
   assert.equal(await evaluate("document.querySelector('tbody details')"), null);
