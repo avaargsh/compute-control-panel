@@ -15,7 +15,7 @@ import (
 func TestReadPoolHostInventoryAuthorityBracket(t *testing.T) {
 	now := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
 	binding := InventoryPoolBinding{
-		Scope: Scope{Tenant: "tenant-a", Project: "project-a", Pool: "pool-a", Model: "model-a", GPU: "gpu-a", Shape: "shape-a", Fabric: "fabric-a"},
+		Scope:      Scope{Tenant: "tenant-a", Project: "project-a", Pool: "pool-a", Model: "model-a", GPU: "gpu-a", Shape: "shape-a", Fabric: "fabric-a"},
 		ProviderID: "provider-a", ClusterUID: "cluster-uid-a",
 	}
 	fence := InventoryRevisionFence{Scope: binding.Scope, ProviderID: binding.ProviderID, ClusterUID: binding.ClusterUID, PoolRevision: 1, TopologyRevision: 1}
@@ -30,7 +30,7 @@ func TestReadPoolHostInventoryAuthorityBracket(t *testing.T) {
 		h := hostidentity.HeartbeatObservation{
 			Scope: scope, Epoch: 1, Sequence: seq, ObservedAt: at.Add(-2 * time.Millisecond),
 			LastRecordedAt: now.Add(-time.Second),
-			Freshness: hostidentity.HeartbeatFreshness{State: hostidentity.HeartbeatFresh, ExpiresAt: now.Add(10 * time.Second)},
+			Freshness:      hostidentity.HeartbeatFreshness{State: hostidentity.HeartbeatFresh, ExpiresAt: now.Add(10 * time.Second)},
 		}
 		l := hostidentity.NodeLeaseEvidence{
 			Scope: scope, ObservedAt: at.Add(-time.Millisecond), ExpiresAt: now.Add(10 * time.Second),
@@ -55,11 +55,11 @@ func TestReadPoolHostInventoryAuthorityBracket(t *testing.T) {
 	first := receipt(firstAt, 1)
 	second := receipt(secondAt, 1)
 	for _, tc := range []struct {
-		name string
-		changeGrant func(*PoolGrantSnapshot)
-		changeAuthority func(*InventoryPoolHostAuthority)
+		name                                     string
+		changeGrant                              func(*PoolGrantSnapshot)
+		changeAuthority                          func(*InventoryPoolHostAuthority)
 		denyInitial, denyFinal, empty, cancelled bool
-		fail bool
+		fail                                     bool
 	}{
 		{name: "stable authorized route"},
 		{name: "authorized empty routes", empty: true},
