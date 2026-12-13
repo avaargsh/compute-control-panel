@@ -289,6 +289,37 @@ func checkFacilityPermitPersistenceCandidate(t *testing.T, ctx context.Context, 
 	if created, err := r.reserveSignedFacilityWithPermitCandidate(ctx, requests[loser], verified[loser], mapping, issued[loser][0].(string)); created || !errors.Is(err, errFacilityFence) {
 		t.Fatalf("revoked new hold created=%v err=%v", created, err)
 	}
+	// A spent, revoked permit remains a charged hold until an authorized
+	// lifecycle transition exists. Raw terminal-shaped writes are not proof.
+	t.Run("terminal-shaped writes cannot bypass durable permit", func(t *testing.T) {
+		allocationID := requests[winner].AllocationID
+		const snapshotSQL = `SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY domain_id,kind),'[]'::jsonb)::text
+			FROM public.compute_facility_capacity_reservations r WHERE allocation_id=$1`
+		var before, after string
+		if err := admin.QueryRowContext(ctx, snapshotSQL, allocationID).Scan(&before); err != nil {
+			t.Fatal(err)
+		}
+		const releaseSQL = `UPDATE public.compute_facility_capacity_reservations
+			SET state='RELEASED',released_at=clock_timestamp(),release_event_id=$2,release_evidence_digest=$3
+			WHERE allocation_id=$1`
+		for _, tc := range []struct {
+			name, code, message string
+			db                  *sql.DB
+		}{
+			{"restricted consumer", "42501", "", consumer},
+			{"administrative candidate", "23514", "facility permit receipt is immutable", admin},
+		} {
+			if _, err := tc.db.ExecContext(ctx, releaseSQL, allocationID,
+				"sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)); !databaseState(err, tc.code) ||
+				(tc.message != "" && !strings.Contains(err.Error(), tc.message)) {
+				t.Fatalf("%s terminal-shaped write: expected %s, got %v", tc.name, tc.code, err)
+			}
+		}
+		if err := admin.QueryRowContext(ctx, snapshotSQL, allocationID).Scan(&after); err != nil || before != after {
+			t.Fatalf("signed reservation receipt changed: %v", err)
+		}
+		t.Log("facility_permit_terminal_write_negative_control=PASS postgres=real consumer=denied admin_row_fence=denied receipt=unchanged production=false")
+	})
 	assertDurable()
 	t.Log("facility_historical_hold_recovery=PASS postgres=real missing=no_write exact=found alternate=denied revoked=historical dispatch=false production=false")
 	t.Log("facility_reservation_permit_observation=PASS postgres=real verifier=restricted timely=recorded immutable=true own_uncommitted=denied reconnect=verified duplicate=no_write alternate=denied revoked_replay=historical revoked_append=denied consumer=denied writer=denied raw_verifier=denied dispatch=false production=false")
