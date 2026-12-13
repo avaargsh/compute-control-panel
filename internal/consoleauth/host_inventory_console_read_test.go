@@ -33,6 +33,9 @@ func TestHostInventoryConsoleAuthorization(t *testing.T) {
 		{"replacement", 403, 1},
 		{"revoked-grant", 403, 1},
 		{"logout", 401, 1},
+		{"logout-during-first-authorization", 401, 0},
+		{"expiry-during-first-authorization", 401, 0},
+		{"cancel-during-first-authorization", 502, 0},
 		{"session-expired", 401, 1},
 		{"clock-rollback", 401, 1},
 		{"source-error", 502, 1},
@@ -48,6 +51,9 @@ func TestHostInventoryConsoleAuthorization(t *testing.T) {
 			}
 			cookie := login.Result().Cookies()[0]
 			req := tlsRequest("GET", consoleHostInventoryPath, "", "")
+			ctx, cancel := context.WithCancel(req.Context())
+			defer cancel()
+			req = req.WithContext(ctx)
 			if tc.name != "anonymous" {
 				req.AddCookie(cookie)
 			}
@@ -69,6 +75,25 @@ func TestHostInventoryConsoleAuthorization(t *testing.T) {
 				}
 				if tc.name == "denied" || (tc.name == "revoked-grant" && authorizations == 2) {
 					return pd.PoolGrantSnapshot{}, errors.New("private grant error")
+				}
+				if authorizations == 1 {
+					switch tc.name {
+					case "logout-during-first-authorization":
+						_, session, err := m.authSession(req)
+						if err != nil {
+							t.Fatal(err)
+						}
+						logout := tlsRequest("POST", "/api/v1/console/logout", cfg.Origin, "")
+						logout.AddCookie(cookie)
+						logout.Header.Set("X-CCP-CSRF", session.csrf)
+						if response(http.HandlerFunc(m.logout), logout).Code != 204 {
+							t.Fatal("fixture logout failed")
+						}
+					case "expiry-during-first-authorization":
+						now = now.Add(2 * time.Hour)
+					case "cancel-during-first-authorization":
+						cancel()
+					}
 				}
 				g := grant
 				g.ObservedAt = now
