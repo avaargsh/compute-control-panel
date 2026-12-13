@@ -1,3 +1,4 @@
+import { parseGPUReference, type GPUReferenceSummary } from "./gpu-reference";
 import {
   ObservationConflictError,
   validateSnapshot,
@@ -169,4 +170,27 @@ export async function logoutConsole(fetcher: FetchLike = fetch): Promise<void> {
   }, fetcher);
   if (!response.ok) throw httpError(response.status);
   if (response.status !== 204) throw new ConsoleAPIError("LOGOUT_UNVERIFIED", response.status);
+}
+
+// Explicit read only, bound to the currently verified Live snapshot session.
+export async function fetchGPUReferences(
+  expected: LiveSnapshotResult["session"],
+  fetcher: FetchLike = fetch,
+): Promise<GPUReferenceSummary | { state: "NOT_ENABLED" }> {
+  const before = await readSession(fetcher);
+  if (before.project_id !== expected.project_id || await sessionMarker(before) !== expected.marker) {
+    throw new ConsoleAPIError("SESSION_CHANGED");
+  }
+  const response = await request("/api/v1/gpu-references", { method: "GET" }, fetcher);
+  const value = response.status === 404 ? undefined : await responseJSON<unknown>(response);
+  const after = await readSession(fetcher);
+  if (before.project_id !== after.project_id || before.csrf_token !== after.csrf_token) {
+    throw new ConsoleAPIError("SESSION_CHANGED");
+  }
+  if (response.status === 404) return { state: "NOT_ENABLED" };
+  try {
+    return parseGPUReference(value);
+  } catch {
+    throw new ConsoleAPIError("GPU_REFERENCE_INVALID");
+  }
 }

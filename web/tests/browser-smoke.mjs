@@ -132,6 +132,22 @@ try {
   const navigate = (path, base = origin) => browser.navigate(base + path);
   await navigate("/");
   await contains("Demo 数据已加载");
+  // Dashboard shortcuts use the existing authorized lists, not new API calls.
+  for (const [label, heading] of [["查看集群", "集群与节点"], ["查看节点", "集群与节点"], ["查看 GPU 资源上报", "GPU 资源上报"]]) {
+    await click(label);
+    await until(() => evaluate(`document.querySelector("main h1")?.textContent === ${JSON.stringify(heading)}`), label);
+    await contains("fixture-worker");
+    if (label === "查看 GPU 资源上报") {
+      await contains("Node.status 资源上报，不是设备清单");
+      assert.equal(await evaluate("document.querySelector('tbody tr').cells[2].innerText"), "0");
+    }
+    await click("Dashboard");
+    await contains("查看节点");
+  }
+  await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 800, deviceScaleFactor: 1, mobile: false });
+  await until(() => evaluate("innerWidth === 320"), "Dashboard narrow viewport");
+  assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth"), true, "Dashboard 320px layout");
+  await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 800, deviceScaleFactor: 1, mobile: false });
   await click("Workloads");
   await contains("DEMO_UNSUPPORTED");
   await contains("未读取 Workload 列表，不代表零条记录");
@@ -200,6 +216,29 @@ try {
   await fillLogin();
   await contains("Live 会话与项目范围已验证");
   assert.equal(await evaluate("document.cookie.includes('ccp_fixture') || localStorage.length || sessionStorage.length"), 0);
+  await contains("查看节点");
+  let dashboardRelease;
+  hold = new Promise(resolve => { dashboardRelease = resolve; });
+  forbidden = true;
+  await click("刷新观察");
+  try {
+    await contains("正在验证数据源与观察快照");
+    for (const label of ["查看集群", "查看节点", "查看 GPU 资源上报"]) await absent(label);
+    await absent("fixture-project");
+  } finally {
+    dashboardRelease();
+    hold = undefined;
+  }
+  await contains("诊断代码：FORBIDDEN");
+  for (const label of ["查看集群", "查看节点", "查看 GPU 资源上报"]) await absent(label);
+  forbidden = false;
+  await click("重新验证");
+  await contains("查看节点");
+  await click("查看节点");
+  await contains("fixture-worker");
+  await click("Dashboard");
+  await contains("查看 GPU 资源上报");
+  console.log("react_dashboard_navigation=PASS demo=verified live_withdrawal=verified recovery=verified narrow_layout=verified");
   await click("Workloads");
   await contains("API_UNAVAILABLE");
   assert.equal(await evaluate("[...document.querySelectorAll('.workload-actions button')].length === 2 && [...document.querySelectorAll('.workload-actions button')].every(b => b.disabled)"), true);
