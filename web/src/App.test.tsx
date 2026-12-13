@@ -737,3 +737,48 @@ describe("Dashboard resource navigation", () => {
     expect(screen.queryByText("private-project")).not.toBeInTheDocument();
   });
 });
+
+
+describe("canonical list convergence", () => {
+  it("preserves the default 20-row view and supports configurable paging and source order", async () => {
+    const nodes = Array.from({ length: 27 }, (_, i) => {
+      const name = "converge-node-" + String(i + 1).padStart(2, "0");
+      return { ...demoSnapshot.items[0], resource: { ...demoSnapshot.items[0].resource, name, uid: "uid-" + name } };
+    }).reverse();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ ...demoSnapshot, items: nodes })));
+    renderConsole("demo");
+    await screen.findByText("Demo 数据已加载");
+    fireEvent.click(screen.getByRole("button", { name: /Clusters/ }));
+    expect(screen.getByLabelText("每页条数")).toHaveValue("20");
+    fireEvent.change(screen.getByLabelText("每页条数"), { target: { value: "10" } });
+    expect(screen.getByText("第 1 / 3 页")).toBeInTheDocument();
+    expect(screen.getByText("converge-node-01")).toBeInTheDocument();
+    expect(screen.queryByText("converge-node-11")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    expect(screen.getByText("converge-node-11")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("名称排序"), { target: { value: "source" } });
+    expect(screen.getByText("第 1 / 3 页")).toBeInTheDocument();
+    expect(screen.getByText("converge-node-27")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "重置筛选" }));
+    expect(screen.getByLabelText("每页条数")).toHaveValue("20");
+    expect(screen.getByLabelText("名称排序")).toHaveValue("asc");
+  });
+
+  it("keeps a missing selected cluster explicit after a Demo refresh", async () => {
+    const other = { ...demoSnapshot.items[0], resource: { ...demoSnapshot.items[0].resource, name: "other-node", cluster_id: "other-cluster", uid: "other-uid" } };
+    const fetcher = vi.fn().mockResolvedValue(response({ ...demoSnapshot, items: [demoSnapshot.items[0], other] }));
+    vi.stubGlobal("fetch", fetcher);
+    renderConsole("demo");
+    await screen.findByText("Demo 数据已加载");
+    fireEvent.click(screen.getByRole("button", { name: /Clusters/ }));
+    fireEvent.change(screen.getByLabelText("所属集群"), { target: { value: "other-cluster" } });
+    expect(screen.getByText("other-node")).toBeInTheDocument();
+    fetcher.mockResolvedValue(response(demoSnapshot));
+    fireEvent.click(screen.getByRole("button", { name: "刷新观察" }));
+    await screen.findByRole("option", { name: "集群：other-cluster（当前快照未上报）" });
+    expect(screen.getByLabelText("所属集群")).toHaveValue("other-cluster");
+    expect(screen.queryByText("demo-worker-01")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "重置筛选" }));
+    expect(screen.getByText("demo-worker-01")).toBeInTheDocument();
+  });
+});

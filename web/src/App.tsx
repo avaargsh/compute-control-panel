@@ -22,7 +22,7 @@ import {
 import { workloadAccess } from "./workload-access";
 import { SetupDiagnostics } from "./SetupDiagnostics";
 import { GPUReferencePanel } from "./GPUReferencePanel";
-import { selectResourceRows, observationSearchFields } from "./resource-list";
+import { selectResourceRows, observationSearchFields, observationFacetOptions, resourcePageSizes, defaultResourcePageSize } from "./resource-list";
 import { resolveConsoleMode, type ConsoleMode } from "./console-mode";
 import { parseRFC3339Nano } from "./timestamp";
 
@@ -223,9 +223,10 @@ function useResourceList(items: ObservationItem[]) {
   const [status, setStatus] = useState("all");
   const [cluster, setCluster] = useState("");
   const [resourceName, setResourceName] = useState("");
-  const resourceNames = [...new Set(items.map(item => item.reported_quantity?.resource_name ?? "").filter(Boolean))].sort();
-  const clusters = [...new Set(items.map((item) => item.resource.cluster_id))].sort();
-  const [descending, setDescending] = useState(false);
+  const resourceNames = observationFacetOptions(items.map(item => item.reported_quantity?.resource_name ?? ""), resourceName);
+  const clusters = observationFacetOptions(items.map(item => item.resource.cluster_id), cluster);
+  const [order, setOrder] = useState<"asc" | "desc" | "source">("asc");
+  const [pageSize, setPageSize] = useState(defaultResourcePageSize);
   const [page, setPage] = useState(1);
   const now = new Date();
   const result = selectResourceRows(items.map((item) => ({
@@ -235,18 +236,20 @@ function useResourceList(items: ObservationItem[]) {
     status: deriveDisplayStatus(item, now),
     search: observationSearchFields(item),
     resourceName: item.reported_quantity?.resource_name,
-  })), { query, status, cluster, resourceName, descending, page, pageSize: 20 });
+    identity: observationIdentity(item),
+  })), { query, status, cluster, resourceName, descending: order === "desc", sourceOrder: order === "source", page, pageSize });
   useEffect(() => {
     if (page !== result.page) setPage(result.page);
   }, [page, result.page]);
   return {
-    ...result, query, status, cluster, clusters, resourceName, resourceNames, descending, sourceTotal: items.length,
+    ...result, query, status, cluster, clusters, resourceName, resourceNames, order, pageSize, sourceTotal: items.length,
     changeQuery: (value: string) => { setQuery(value); setPage(1); },
     changeStatus: (value: string) => { setStatus(value); setPage(1); },
     changeCluster: (value: string) => { setCluster(value); setPage(1); },
     changeResourceName: (value: string) => { setResourceName(value); setPage(1); },
-    changeSort: (value: boolean) => { setDescending(value); setPage(1); },
-    reset: () => { setQuery(""); setStatus("all"); setCluster(""); setResourceName(""); setDescending(false); setPage(1); },
+    changeSort: (value: "asc" | "desc" | "source") => { setOrder(value); setPage(1); },
+    changePageSize: (value: number) => { setPageSize(value); setPage(1); },
+    reset: () => { setQuery(""); setStatus("all"); setCluster(""); setResourceName(""); setOrder("asc"); setPageSize(defaultResourcePageSize); setPage(1); },
     setPage,
   };
 }
@@ -265,22 +268,27 @@ function ResourceListControls({ list, showResourceType = false }: { list: Return
         </select>
       </label>
       <label>名称排序
-        <select value={list.descending ? "desc" : "asc"} onChange={(event) => list.changeSort(event.target.value === "desc")}>
-          <option value="asc">升序</option><option value="desc">降序</option>
+        <select name="sort" value={list.order} onChange={(event) => list.changeSort(event.target.value as "asc" | "desc" | "source")}>
+          <option value="asc">升序</option><option value="desc">降序</option><option value="source">来源顺序</option>
         </select>
       </label>
       <label>所属集群
         <select value={list.cluster} onChange={(event) => list.changeCluster(event.target.value)}>
           <option value="">全部集群</option>
-          {list.clusters.map((cluster) => <option key={cluster} value={cluster}>集群：{cluster}</option>)}
+          {list.clusters.map(({ value, missing }) => <option key={value} value={value}>集群：{value}{missing ? "（当前快照未上报）" : ""}</option>)}
         </select>
       </label>
       {showResourceType && <label>资源类型筛选
         <select name="resourceName" value={list.resourceName} onChange={(event) => list.changeResourceName(event.target.value)}>
           <option value="">全部资源类型</option>
-          {list.resourceNames.map(name => <option key={name} value={name}>资源类型：{name}</option>)}
+          {list.resourceNames.map(({ value, missing }) => <option key={value} value={value}>资源类型：{value}{missing ? "（当前快照未上报）" : ""}</option>)}
         </select>
       </label>}
+      <label>每页条数
+        <select name="pageSize" value={list.pageSize} onChange={(event) => list.changePageSize(Number(event.target.value))}>
+          {resourcePageSizes.map(size => <option key={size} value={size}>{size}</option>)}
+        </select>
+      </label>
       <button type="button" className="secondary-button" disabled={!list.query} onClick={() => list.changeQuery("")}>清除搜索</button>
       <button type="button" className="secondary-button" onClick={list.reset}>重置筛选</button>
       <span className="record-count" aria-live="polite">匹配 {list.total} / 共 {list.sourceTotal} 条记录</span>

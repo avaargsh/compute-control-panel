@@ -29,6 +29,7 @@ let mode = "demo";
 let authenticated = false;
 let forbidden = false;
 let duplicate = false;
+let extraDemoNodes = 0;
 let hold;
 let logoutAccepted = false;
 let browser, server, vite, go, goVite;
@@ -49,6 +50,12 @@ function snapshot() {
     { ...common, status: "UNKNOWN", resource: { ...resource, kind: "NodeGPUResource", node_uid: "node-uid" },
       reported_quantity: { resource_name: "nvidia.com/gpu", capacity: "0", allocatable: "1" } },
   ];
+  if (mode === "demo") {
+    for (let i = extraDemoNodes; i >= 1; i--) {
+      const name = "paging-node-" + String(i).padStart(2, "0");
+      items.push({ ...common, resource: { ...resource, kind: "Node", name, uid: "uid-" + name } });
+    }
+  }
   if (duplicate) items.push(items[0]);
   return { data_mode: mode, generated_at: new Date(at).toISOString(), items };
 }
@@ -207,6 +214,31 @@ try {
     await until(() => evaluate(`innerWidth === ${width}`), "viewport " + width);
     assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth"), true, "layout " + width);
   }
+
+  extraDemoNodes = 26;
+  await click("Clusters");
+  await click("重置筛选");
+  await click("刷新观察");
+  await contains("匹配 27 / 共 27 条记录");
+  await evaluate(`(() => { const select = document.querySelector('.resource-list-controls select[name="pageSize"]'); select.value = "10"; select.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+  await contains("第 1 / 3 页");
+  const pageNames = () => evaluate("[...document.querySelectorAll('tbody tr td:first-child strong')].map(node => node.innerText)");
+  const expectedPageNames = ["fixture-worker", ...Array.from({ length: 26 }, (_, i) => "paging-node-" + String(i + 1).padStart(2, "0"))];
+  assert.deepEqual(await pageNames(), expectedPageNames.slice(0, 10));
+  await click("下一页");
+  await contains("第 2 / 3 页");
+  assert.deepEqual(await pageNames(), expectedPageNames.slice(10, 20));
+  await click("下一页");
+  await contains("第 3 / 3 页");
+  assert.deepEqual(await pageNames(), expectedPageNames.slice(20));
+  extraDemoNodes = 1;
+  await click("刷新观察");
+  await contains("匹配 2 / 共 2 条记录");
+  await contains("第 1 / 1 页");
+  assert.deepEqual(await pageNames(), expectedPageNames.slice(0, 2));
+  assert.equal(await evaluate("[...document.querySelectorAll('.resource-list-pagination button')].every(button => button.disabled)"), true);
+  extraDemoNodes = 0;
+  console.log("react_console_pagination=PASS source=synthetic pages=3 shrink=verified physical_gpu=false");
 
   mode = "live";
   await navigate("/live.html");
