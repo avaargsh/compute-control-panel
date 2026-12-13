@@ -26,7 +26,7 @@ func TestHostInventoryUserGrantMTLSPublication(t *testing.T) {
 	grant := pd.PoolGrantSnapshot{
 		GrantID: "private-user-grant", ClusterScope: "cluster-a", Subject: "ccp-console-admin:admin", Service: "console",
 		ProjectVersion: 1, PoolVersion: 1, ProviderVersion: 1,
-		Fence: pd.InventoryRevisionFence{Scope: binding.Scope, ProviderID: binding.ProviderID, ClusterUID: binding.ClusterUID, PoolRevision: 1, TopologyRevision: 1},
+		Fence:      pd.InventoryRevisionFence{Scope: binding.Scope, ProviderID: binding.ProviderID, ClusterUID: binding.ClusterUID, PoolRevision: 1, TopologyRevision: 1},
 		ObservedAt: now, ExpiresAt: now.Add(time.Second),
 	}
 	digest, err := pd.HostInventoryBindingDigest(binding, "cluster-a")
