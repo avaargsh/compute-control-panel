@@ -4,7 +4,7 @@ Go-based Compute Control Plane for self-hosted, Kubernetes-first heterogeneous c
 
 ## Try the local Demo
 
-The synthetic-only Dashboard, Clusters and GPUs preview is available on `main`. It needs a Go toolchain matching `go.mod` (Go 1.27.0 or newer), but no Kubernetes cluster, GPU, PostgreSQL or cloud credentials. GitHub Go validation pins Go 1.27.4 with `GOTOOLCHAIN=local`.
+The synthetic-only Dashboard, Clusters and GPUs preview is available on `main`. It needs a Go toolchain matching `go.mod` (Go 1.27.0 or newer), but no Kubernetes cluster, GPU, PostgreSQL or cloud credentials. GitHub Go validation pins Go 1.27.5 with `GOTOOLCHAIN=local`.
 
 ```bash
 make demo
