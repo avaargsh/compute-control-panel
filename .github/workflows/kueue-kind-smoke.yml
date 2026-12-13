@@ -3,7 +3,7 @@ name: Kueue real-controller kind smoke (no GPU readiness claim)
 on:
   pull_request:
     # Keep reviewed stacked targets; v0.2 must exercise Kueue against v0.1 delivery.
-    branches: [main, "feat/native-gpu-observation-20261201", "integration/product-stack-20261201", "integration/gpu-reference-session-20261201", "staging/pool-kind-acceptance-20261202", "integration/v0.1-delivery-20261203", "test/portal-scoped-reference-entry-20261214"]
+    branches: [main, "feat/native-gpu-observation-20261201", "integration/product-stack-20261201", "integration/gpu-reference-session-20261201", "staging/pool-kind-acceptance-20261202", "integration/v0.1-delivery-20261203", "test/portal-scoped-reference-entry-20261214", "integration/portal-setup-gpu-facet-convergence-20261214", "integration/portal-p0-gpu-reference-20261214", "test/portal-reference-kind-positive-20261214"]
     types: [opened, synchronize, reopened, ready_for_review, edited]
   push:
     branches: [main]
@@ -136,11 +136,11 @@ jobs:
           test "$(go env GOVERSION)" = "go1.27.5"
           go version
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # immutable
-        if: ${{ github.base_ref == 'test/portal-scoped-reference-entry-20261214' || github.event_name == 'push' }}
+        if: ${{ github.base_ref == 'test/portal-scoped-reference-entry-20261214' || github.base_ref == 'integration/portal-setup-gpu-facet-convergence-20261214' || github.base_ref == 'integration/portal-p0-gpu-reference-20261214' || github.base_ref == 'test/portal-reference-kind-positive-20261214' || github.base_ref == 'main' || github.event_name == 'push' }}
         with:
           node-version: '22'
       - name: Build locked React assets for installed scoped reference probe
-        if: ${{ github.base_ref == 'test/portal-scoped-reference-entry-20261214' || github.event_name == 'push' }}
+        if: ${{ github.base_ref == 'test/portal-scoped-reference-entry-20261214' || github.base_ref == 'integration/portal-setup-gpu-facet-convergence-20261214' || github.base_ref == 'integration/portal-p0-gpu-reference-20261214' || github.base_ref == 'test/portal-reference-kind-positive-20261214' || github.base_ref == 'main' || github.event_name == 'push' }}
         working-directory: web
         run: |
           npm ci --no-audit --no-fund
@@ -180,7 +180,7 @@ jobs:
         env:
           CCP_DISPOSABLE_KIND_SMOKE: '1'
           CCP_PD_CANDIDATE_OUTPUT: ${{ runner.temp }}/ccp-pd-cleanup-candidate
-          CCP_IDENTITY_REQUIRE_REACT: ${{ (github.base_ref == 'test/portal-scoped-reference-entry-20261214' || github.event_name == 'push') && '1' || '0' }}
+          CCP_IDENTITY_REQUIRE_REACT: ${{ (github.base_ref == 'test/portal-scoped-reference-entry-20261214' || github.base_ref == 'integration/portal-setup-gpu-facet-convergence-20261214' || github.base_ref == 'integration/portal-p0-gpu-reference-20261214' || github.base_ref == 'test/portal-reference-kind-positive-20261214' || github.base_ref == 'main' || github.event_name == 'push') && '1' || '0' }}
         run: bash scripts/kueue_kind_smoke.sh
       - name: Verify exact image archive reload, linked Go SBOM and vulnerability gate
         env:
