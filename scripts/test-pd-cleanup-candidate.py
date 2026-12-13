@@ -50,7 +50,7 @@ class Contract(unittest.TestCase):
         self.info = {"format": "ccp-pd-cleanup-candidate/v1", "source_sha": REV,
                      "image_tag": "ccp-pd-cleanup:ci-" + REV,
                      "image_config_id": self.image_id, "os": "linux", "arch": "amd64",
-                     "go_version": "go1.27.4", "binary_sha256": "b" * 64,
+                     "go_version": "go1.27.5", "binary_sha256": "b" * 64,
                      "image_archive_sha256": candidate.digest(self.image),
                      "chart_sha256": candidate.digest(self.directory / candidate.CHART),
                      "sbom_sha256": candidate.digest(self.directory / candidate.INVENTORY),
@@ -77,6 +77,12 @@ class Contract(unittest.TestCase):
             self.verify("f" * 40)
         with self.assertRaisesRegex(ValueError, "manifest digest mismatch"):
             self.verify(expected="c" * 64)
+
+    def test_previous_toolchain_rejected_even_with_rehashed_metadata(self):
+        self.info["go_version"] = "go1.27.4"
+        self.rehash()
+        with self.assertRaisesRegex(ValueError, "metadata identity"):
+            self.verify()
 
     def test_tampered_file_rejected(self):
         (self.directory / candidate.CHART).write_bytes(b"tampered")
