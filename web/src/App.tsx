@@ -19,6 +19,7 @@ import {
   type ObservationStatus,
 } from "./observation";
 
+import { GPUReferencePanel } from "./GPUReferencePanel";
 import { workloadAccess } from "./workload-access";
 import { selectResourceRows, observationSearchFields } from "./resource-list";
 import { resolveConsoleMode, type ConsoleMode } from "./console-mode";
@@ -464,6 +465,7 @@ function Console({ mode }: { mode: ConsoleMode }) {
   const lastSessionMarker = useRef<string | null>(null);
   const [liveSuspended, setLiveSuspended] = useState(document.visibilityState === "hidden");
   const [liveEpoch, setLiveEpoch] = useState(0);
+  const [referenceEpoch, setReferenceEpoch] = useState(0);
 
   useEffect(() => {
     if (mode !== "live") return;
@@ -582,6 +584,17 @@ function Console({ mode }: { mode: ConsoleMode }) {
   const verifiedData = mode === "live" && (signedOut || liveRevalidating || snapshotQuery.isError)
     ? undefined
     : snapshotQuery.data;
+  function withdrawReferenceAuthority(error: ConsoleAPIError) {
+    setReferenceEpoch((epoch) => epoch + 1);
+    if (error.status === 401 || error.code === "SESSION_CHANGED" || error.code === "SESSION_UNVERIFIED" || error.code === "SESSION_FINGERPRINT_UNAVAILABLE") {
+      lastSessionMarker.current = null;
+      setSignedOut(true);
+      void queryClient.cancelQueries({ queryKey: ["observations", "live"] });
+      setLiveEpoch((epoch) => epoch + 1);
+    } else {
+      void snapshotQuery.refetch();
+    }
+  }
   const session = verifiedData?.session;
   const snapshot = verifiedData?.snapshot;
   const [clockRevision, setClockRevision] = useState(0);
@@ -669,7 +682,7 @@ function Console({ mode }: { mode: ConsoleMode }) {
                   <h1>{page === "dashboard" ? "资源总览" : page === "clusters" ? "集群与节点" : page === "gpus" ? "GPU 资源上报" : "Workload 管理"}</h1>
                   <p>{page === "dashboard" ? "从可信来源、项目范围和观察时间理解基础设施。" : page === "clusters" ? "查看 Kubernetes Node 状态、身份和观察有效期。" : page === "gpus" ? "查看节点上报的扩展资源数量，不推导设备可用性。" : "查看当前 Workload 接口和操作授权边界。"}</p>
                 </div>
-                <button className="secondary-button" disabled={snapshotQuery.isFetching} onClick={() => void snapshotQuery.refetch()} type="button">
+                <button className="secondary-button" disabled={snapshotQuery.isFetching} onClick={() => { setReferenceEpoch((epoch) => epoch + 1); void snapshotQuery.refetch(); }} type="button">
                   {snapshotQuery.isFetching ? "验证中…" : "刷新观察"}
                 </button>
               </div>
@@ -684,7 +697,10 @@ function Console({ mode }: { mode: ConsoleMode }) {
                 : page === "clusters"
                   ? <Clusters items={snapshot.items} />
                   : page === "gpus"
-                    ? <GPUs items={snapshot.items} />
+                    ? <>
+                        <GPUs items={snapshot.items} />
+                        {mode === "live" && session && <GPUReferencePanel key={JSON.stringify([liveEpoch, referenceEpoch, snapshotQuery.dataUpdatedAt, session.marker])} session={session} onAuthorityFailure={withdrawReferenceAuthority} />}
+                      </>
                     : <Workloads mode={mode} sessionVerified={Boolean(session)} />}
             </>
           ) : null}

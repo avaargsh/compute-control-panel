@@ -66,6 +66,8 @@ try {
       ["huawei.com/Ascend910", "8", "6"], ["nvidia.com/gpu", "4", "4"],
     ]);
     assert.ok(reports.every(row => row[5].includes("物理设备状态：未验证")));
+    await absent("读取 GPU 引用");
+    assert.equal(await evaluate("performance.getEntriesByType('resource').some(e => new URL(e.name).pathname === '/api/v1/gpu-references')"), false);
     assert.equal(await status("/api/v1/console/session"), 404);
     assert.equal(await status("/live.html"), 404);
     assert.equal(await status("/api/v1/observations?project_id=other"), 400);
@@ -107,6 +109,11 @@ try {
       ["huawei.com/Ascend910", "4", "3"], ["nvidia.com/gpu", "0", "0"],
     ]);
     assert.ok(reports.every(row => row[5].includes("物理设备状态：未验证")));
+    await contains("尚未读取本次快照的引用");
+    assert.equal(await evaluate("performance.getEntriesByType('resource').some(e => new URL(e.name).pathname === '/api/v1/gpu-references')"), false);
+    await click("读取 GPU 引用");
+    await contains("未启用或入口不可用");
+    await absent("同资源插件引用：");
     await searchResources(" NVIDIA.COM/GPU ");
     await until(async () => (await rows()).length === 1, "filtered GPU row");
     assert.deepEqual((await rows())[0].slice(1, 4), ["nvidia.com/gpu", "0", "0"]);
@@ -126,6 +133,8 @@ try {
     await click("重新验证");
     await contains("browser-react-node");
     assert.equal(await evaluate("document.querySelector('.resource-search input').value"), "");
+    await contains("尚未读取本次快照的引用");
+    await absent("未启用或入口不可用");
     await click("退出登录");
     await contains("管理员登录");
     // The rendered login panel appears before revocation finishes: poll the
