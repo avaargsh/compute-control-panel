@@ -197,8 +197,15 @@ try {
     err => err.code === 1 && err.stderr.includes("React Console is not embedded"));
   await assert.rejects(invoke(liveBinary, [...args, "-ui-react", "-ui-enable"]),
     err => err.code === 2 && err.stderr.includes("mutually exclusive"));
-  await assert.rejects(invoke(liveBinary, [...args, "-ui-react", "-gpu-reference-enable"]),
-    err => err.code === 2 && err.stderr.includes("mutually exclusive"));
+  // Explicit opt-in does not authorize an incomplete scope or source.
+  for (const extra of [[], ["-check-config"]]) {
+    await assert.rejects(invoke(liveBinary, [...args, "-ui-react", "-gpu-reference-enable", ...extra]), err => {
+      assert.equal(err.code, 1);
+      assert.match(err.stderr, /GPU reference configuration requires complete fixed scope and local source/);
+      return true;
+    });
+  }
+  assert.equal(reads, 0, "incomplete reference configuration must not contact Kubernetes");
   if (image) {
     await assert.rejects(invoke(liveBinary, ["-addr", "0.0.0.0:8443", ...args.slice(2), "-ui-react", "-check-config"]),
       err => err.code === 1 && err.stderr.includes("must bind explicitly to 127.0.0.1"));
