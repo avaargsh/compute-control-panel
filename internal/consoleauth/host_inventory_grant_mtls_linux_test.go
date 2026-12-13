@@ -44,6 +44,8 @@ func TestHostInventoryUserGrantMTLSPublication(t *testing.T) {
 		{"missing-before-read", 403, 0},
 		{"foreign-before-read", 403, 0},
 		{"revoked-during-read", 403, 1},
+		{"revoked-empty-during-read", 403, 1},
+		{"foreign-binding-during-read", 403, 1},
 		{"replaced-during-read", 403, 1},
 		{"expired-during-read", 403, 1},
 		{"writable-during-read", 403, 1},
@@ -101,8 +103,12 @@ func TestHostInventoryUserGrantMTLSPublication(t *testing.T) {
 				var changeErr error
 				if !recovery.Load() {
 					switch tc.name {
-					case "revoked-during-read":
+					case "revoked-during-read", "revoked-empty-during-read":
 						changeErr = os.Remove(path)
+					case "foreign-binding-during-read":
+						next := grant
+						next.Fence.Scope.Pool = "pool-b"
+						changeErr = publish(next)
 					case "replaced-during-read":
 						next := grant
 						next.GrantID = "replacement-grant"
@@ -121,7 +127,7 @@ func TestHostInventoryUserGrantMTLSPublication(t *testing.T) {
 					return
 				}
 				items := row
-				if tc.name == "empty" {
+				if tc.name == "empty" || (tc.name == "revoked-empty-during-read" && !recovery.Load()) {
 					items = ""
 				}
 				w.Header().Set("Content-Type", "application/json")
