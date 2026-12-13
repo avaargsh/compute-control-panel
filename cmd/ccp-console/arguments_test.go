@@ -96,3 +96,20 @@ func TestConsoleRejectsMixedPreflightModesBeforeConfig(t *testing.T) {
 		t.Fatalf("err=%v stdout=%q stderr=%q", err, stdout.String(), stderr.String())
 	}
 }
+
+func TestConsoleRejectsMixedReactModesBeforeConfig(t *testing.T) {
+	for _, other := range []string{"-ui-enable", "-gpu-reference-enable"} {
+		t.Run(other, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestConsoleArgumentHelper$", "--", "-ui-react", other)
+			cmd.Env = append(os.Environ(), "CCP_CONSOLE_ARGUMENT_HELPER=1")
+			output, err := cmd.CombinedOutput()
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 2 ||
+				!strings.Contains(string(output), "console -ui-react is mutually exclusive") {
+				t.Fatalf("err=%v output=%q", err, output)
+			}
+		})
+	}
+}

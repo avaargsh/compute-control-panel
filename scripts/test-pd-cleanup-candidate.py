@@ -8,6 +8,7 @@ from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location("candidate", Path(__file__).with_name("pd-cleanup-candidate.py"))
 candidate = importlib.util.module_from_spec(spec)
@@ -50,7 +51,7 @@ class Contract(unittest.TestCase):
         self.info = {"format": "ccp-pd-cleanup-candidate/v1", "source_sha": REV,
                      "image_tag": "ccp-pd-cleanup:ci-" + REV,
                      "image_config_id": self.image_id, "os": "linux", "arch": "amd64",
-                     "go_version": "go1.27.4", "binary_sha256": "b" * 64,
+                     "go_version": "go1.27.5", "binary_sha256": "b" * 64,
                      "image_archive_sha256": candidate.digest(self.image),
                      "chart_sha256": candidate.digest(self.directory / candidate.CHART),
                      "sbom_sha256": candidate.digest(self.directory / candidate.INVENTORY),
@@ -77,6 +78,39 @@ class Contract(unittest.TestCase):
             self.verify("f" * 40)
         with self.assertRaisesRegex(ValueError, "manifest digest mismatch"):
             self.verify(expected="c" * 64)
+
+    def test_rejects_old_or_unapproved_toolchain_even_if_rehashed(self):
+        for version in ("go1.27.4", "go1.27.6", "devel"):
+            with self.subTest(version=version):
+                self.info["go_version"] = version
+                self.rehash()
+                with self.assertRaisesRegex(ValueError, "metadata identity"):
+                    self.verify()
+
+    def test_create_requires_exact_patched_inspection_toolchain(self):
+        for version in ("go1.27.4", "go1.27.6", "devel"):
+            with self.subTest(version=version), \
+                 mock.patch.object(candidate.subprocess, "check_output", return_value=version + "\n"), \
+                 mock.patch.object(candidate, "image_sbom") as collect:
+                with self.assertRaisesRegex(ValueError, "unexpected image inspection Go toolchain"):
+                    candidate.create(self.directory / "output", REV, self.image_id, "amd64",
+                                     self.image, self.directory / candidate.CHART, self.image)
+                collect.assert_not_called()
+        with mock.patch.object(candidate.subprocess, "check_output", return_value="go1.27.5\n"), \
+             mock.patch.object(candidate, "image_sbom", side_effect=RuntimeError("SBOM stage reached")) as collect:
+            with self.assertRaisesRegex(RuntimeError, "SBOM stage reached"):
+                candidate.create(self.directory / "output", REV, self.image_id, "amd64",
+                                 self.image, self.directory / candidate.CHART, self.image)
+            self.assertEqual(collect.call_args.args[-1], "go1.27.5")
+
+    def test_cleanup_delivery_toolchain_matches_build_and_ci(self):
+        root = Path(__file__).resolve().parents[1]
+        self.assertIn("FROM golang:1.27.5-bookworm@sha256:",
+                      (root / "Dockerfile.pd-cleanup").read_text())
+        self.assertIn("go-version: '1.27.5'",
+                      (root / ".github/workflows/kueue-kind-smoke.yml").read_text())
+        self.assertIn('test "$(go env GOVERSION)" = go1.27.5',
+                      (root / "scripts/verify-pd-cleanup-candidate-ci.sh").read_text())
 
     def test_tampered_file_rejected(self):
         (self.directory / candidate.CHART).write_bytes(b"tampered")
