@@ -109,7 +109,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
       - name: Verify installed binaries from exact source
         shell: bash
@@ -119,7 +119,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse --verify HEAD)" = "$EXPECTED_SOURCE_SHA"
-          test "$(go env GOVERSION)" = go1.27.4
+          test "$(go env GOVERSION)" = go1.27.5
           export CCP_TEST_CHROME="$(command -v google-chrome || command -v chromium)"
           test -n "$CCP_TEST_CHROME"
           "$CCP_TEST_CHROME" --version
@@ -155,7 +155,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse --verify HEAD)" = "$EXPECTED_SOURCE_SHA"
-          test "$(go env GOVERSION)" = go1.27.4
+          test "$(go env GOVERSION)" = go1.27.5
           archive="dist/ccp-candidate-$EXPECTED_SOURCE_SHA-linux-$(go env GOARCH).tar.gz"
           log="$(mktemp)"
           trap 'rm -f "$log"' EXIT
@@ -199,7 +199,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
       - name: Require release identity and archive regression tests
         shell: bash
@@ -226,7 +226,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_SHA"
-          test "$(go env GOVERSION)" = go1.27.4
+          test "$(go env GOVERSION)" = go1.27.5
           work="$(mktemp -d)"
           trap 'rm -rf -- "$work"' EXIT
           git init -q "$work/source"
@@ -291,7 +291,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
       - name: Reject unsupported PostgreSQL before any migration writes
         shell: bash
@@ -303,7 +303,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse --verify HEAD)" = "$EXPECTED_SOURCE_SHA"
-          test "$(go env GOVERSION)" = go1.27.4
+          test "$(go env GOVERSION)" = go1.27.5
           psql_args=(--host=127.0.0.1 --username=postgres --dbname=postgres --no-psqlrc --set=ON_ERROR_STOP=1 --tuples-only --no-align)
           version="$(psql "${psql_args[@]}" --command='SHOW server_version_num')"
           [[ "$version" =~ ^15[0-9]{4}$ ]]
