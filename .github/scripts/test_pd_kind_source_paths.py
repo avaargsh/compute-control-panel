@@ -212,7 +212,21 @@ class PDKueueKindSourceCoverageTests(unittest.TestCase):
         ):
             self.assertIn(required, source)
         self.assertIn("CCP_IDENTITY_REQUIRE_REACT:", self.workflow)
-        self.assertIn("github.base_ref == 'test/portal-scoped-reference-entry-20261214'", self.workflow)
+        pr = self.workflow.split("  pull_request:\n", 1)[1].split("  push:\n", 1)[0]
+        branches = next(line for line in pr.splitlines() if line.startswith("    branches: "))
+        for base in (
+            "main", "integration/portal-setup-gpu-facet-convergence-20261214",
+            "integration/portal-p0-gpu-reference-20261214",
+            "test/portal-scoped-reference-entry-20261214",
+            "test/portal-reference-kind-positive-20261214",
+        ):
+            with self.subTest(base=base):
+                self.assertIn(base, branches)
+        job = self.workflow.split("  disposable-kind:\n", 1)[1].split("  required-kind:\n", 1)[0]
+        setup = job.split("      - uses: actions/setup-node@", 1)[1].split("      - name: Install kind", 1)[0]
+        self.assertNotIn("        if:", setup)
+        self.assertIn("CCP_IDENTITY_REQUIRE_REACT: '1'", job)
+        self.assertNotIn("github.base_ref", setup)
         self.assertIn("npm ci --no-audit --no-fund", self.workflow)
         self.assertIn("npm audit --audit-level=high", self.workflow)
         self.assertIn("npm run build", self.workflow)
