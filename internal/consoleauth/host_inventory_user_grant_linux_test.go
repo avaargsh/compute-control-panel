@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -20,7 +21,7 @@ func TestHostInventoryUserGrantFile(t *testing.T) {
 	principal := httpapi.WorkloadPrincipal{TenantID: "tenant-a", Subject: "ccp-console-admin:admin", Service: "console", ProjectIDs: []string{"project-a"}}
 	now := time.Date(2026, 12, 14, 0, 0, 2, 0, time.UTC)
 	grant := pd.PoolGrantSnapshot{GrantID: "user-grant-a", ClusterScope: "cluster-a", Subject: principal.Subject, Service: principal.Service, ProjectVersion: 1, PoolVersion: 1, ProviderVersion: 1, Fence: pd.InventoryRevisionFence{Scope: binding.Scope, ProviderID: binding.ProviderID, ClusterUID: binding.ClusterUID, PoolRevision: 1, TopologyRevision: 1}, ObservedAt: now, ExpiresAt: now.Add(10*time.Second)}
-	for _, name := range []string{"positive", "revoked", "replaced", "expired", "future", "long-window", "stale", "wrong-project", "wrong-pool", "wrong-cluster-uid", "wrong-cluster-scope", "wrong-subject", "service-subject", "multiple-projects", "wrong-owner", "wrong-group", "group-write", "owner-only", "public-mode", "symlink", "malformed", "duplicate", "unknown-field", "oversize", "cancelled"} {
+	for _, name := range []string{"positive", "revoked", "replaced", "expired", "future", "long-window", "stale", "wrong-project", "wrong-pool", "wrong-cluster-uid", "wrong-cluster-scope", "wrong-subject", "service-subject", "multiple-projects", "wrong-owner", "wrong-group", "group-write", "owner-only", "public-mode", "symlink", "parent-symlink", "hardlink", "fifo", "malformed", "duplicate", "unknown-field", "oversize", "cancelled"} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, "grant.json")
@@ -103,6 +104,26 @@ func TestHostInventoryUserGrantFile(t *testing.T) {
 					t.Fatal(err)
 				}
 				if err := os.Symlink(path+".real", path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if name == "parent-symlink" {
+				alias := filepath.Join(t.TempDir(), "alias")
+				if err := os.Symlink(dir, alias); err != nil {
+					t.Fatal(err)
+				}
+				path = filepath.Join(alias, "grant.json")
+			}
+			if name == "hardlink" {
+				if err := os.Link(path, path+".other"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if name == "fifo" {
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				if err := syscall.Mkfifo(path, 0640); err != nil {
 					t.Fatal(err)
 				}
 			}
