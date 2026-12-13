@@ -13,11 +13,15 @@ export interface ResourceListOptions {
   pageSize: number;
 }
 
+export function matchesResourceText(fields: readonly string[], query: string): boolean {
+  const needle = query.trim().toLowerCase();
+  return fields.some((value) => value.toLowerCase().includes(needle));
+}
+
 export function selectResourceRows<T extends ResourceListRow>(rows: readonly T[], options: ResourceListOptions) {
-  const query = options.query.trim().toLowerCase();
   const matched = rows.filter((row) =>
     (options.status === 'all' || row.status === options.status) &&
-    [row.name, row.cluster, ...row.search].some((value) => value.toLowerCase().includes(query)));
+    matchesResourceText([row.name, row.cluster, ...row.search], options.query));
   const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
   matched.sort((a, b) => (options.descending ? -1 : 1) *
     (compare(a.name, b.name) || compare(a.cluster, b.cluster)));

@@ -217,19 +217,20 @@ function useResourceList(items: ObservationItem[]) {
     if (page !== result.page) setPage(result.page);
   }, [page, result.page]);
   return {
-    ...result, query, status, descending,
+    ...result, query, status, descending, sourceTotal: items.length,
     changeQuery: (value: string) => { setQuery(value); setPage(1); },
     changeStatus: (value: string) => { setStatus(value); setPage(1); },
     changeSort: (value: boolean) => { setDescending(value); setPage(1); },
+    reset: () => { setQuery(""); setStatus("all"); setDescending(false); setPage(1); },
     setPage,
   };
 }
 
 function ResourceListControls({ list }: { list: ReturnType<typeof useResourceList> }) {
   return (
-    <div className="resource-list-controls">
+    <div className="resource-list-controls resource-search">
       <label>搜索资源
-        <input type="search" value={list.query} onChange={(event) => list.changeQuery(event.target.value)}
+        <input type="search" autoComplete="off" value={list.query} onChange={(event) => list.changeQuery(event.target.value)}
           placeholder="节点、集群或资源类型" />
       </label>
       <label>观察状态
@@ -243,8 +244,11 @@ function ResourceListControls({ list }: { list: ReturnType<typeof useResourceLis
           <option value="asc">升序</option><option value="desc">降序</option>
         </select>
       </label>
+      <button type="button" className="secondary-button" disabled={!list.query} onClick={() => list.changeQuery("")}>清除搜索</button>
+      <button type="button" className="secondary-button" onClick={list.reset}>重置筛选</button>
+      <span className="record-count" aria-live="polite">匹配 {list.total} / 共 {list.sourceTotal} 条记录</span>
       <div className="resource-list-pagination">
-        <span role="status">匹配 {list.total} 条 · 第 {list.page} / {list.pageCount} 页</span>
+        <span role="status">第 {list.page} / {list.pageCount} 页</span>
         <button type="button" className="secondary-button" disabled={list.page <= 1} onClick={() => list.setPage(list.page - 1)}>上一页</button>
         <button type="button" className="secondary-button" disabled={list.page >= list.pageCount} onClick={() => list.setPage(list.page + 1)}>下一页</button>
       </div>

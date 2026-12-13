@@ -16,6 +16,15 @@ const { send, evaluate, contains, absent, click, exceptions, fillLogin } = brows
 const status = (path, options = {}) => evaluate(`fetch(${JSON.stringify(path)}, ${JSON.stringify(options)}).then(r => r.status)`);
 const rows = () => evaluate(`[...document.querySelectorAll("tbody tr")].map(row => [...row.cells].map(cell => cell.innerText))`);
 
+async function searchResources(query) {
+  await evaluate(`(() => {
+    const input = document.querySelector('.resource-search input');
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+    setter.call(input, ${JSON.stringify(query)});
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`);
+}
+
 // Keep the actual read-only router aligned with the disabled Workloads page.
 // These are deliberate test-only reads, after checking no implicit UI request.
 async function assertUnmountedWorkloadReads(status) {
@@ -38,6 +47,18 @@ try {
     await click("Clusters");
     await contains("demo-cpu-01");
     assert.equal((await rows()).length, 3);
+    await searchResources(" DEMO-CPU-01 ");
+    await until(async () => (await rows()).length === 1, "filtered node row");
+    await searchResources("no-such-node");
+    await contains("没有匹配的资源，请调整搜索或筛选条件。");
+    assert.equal((await rows()).length, 0);
+    await click("清除搜索");
+    await until(async () => (await rows()).length === 3, "reset node rows");
+    const ascending = await rows();
+    await evaluate("(() => { const select = document.querySelectorAll('.resource-list-controls select')[1]; select.value = 'desc'; select.dispatchEvent(new Event('change', { bubbles: true })); })()");
+    await until(async () => JSON.stringify(await rows()) === JSON.stringify([...ascending].reverse()), "descending node rows");
+    await click("重置筛选");
+    await until(async () => JSON.stringify(await rows()) === JSON.stringify(ascending), "reset node sort");
     await click("GPUs");
     await contains("huawei.com/Ascend910");
     const reports = await rows();
@@ -82,6 +103,12 @@ try {
       ["huawei.com/Ascend910", "4", "3"], ["nvidia.com/gpu", "0", "0"],
     ]);
     assert.ok(reports.every(row => row[5].includes("物理设备状态：未验证")));
+    await searchResources(" NVIDIA.COM/GPU ");
+    await until(async () => (await rows()).length === 1, "filtered GPU row");
+    assert.deepEqual((await rows())[0].slice(1, 4), ["nvidia.com/gpu", "0", "0"]);
+    await click("清除搜索");
+    await until(async () => (await rows()).length === 2, "reset GPU rows");
+    await searchResources("browser-react-node");
     assert.equal(await status("/api/v1/console/logout", { method: "POST" }), 403);
     assert.equal(await status("/api/v1/console/session"), 200);
 
@@ -91,8 +118,10 @@ try {
     await contains("诊断代码：HTTP_ERROR");
     await absent("browser-react-node");
     await absent("project-a");
+    assert.equal(await evaluate("document.querySelector('.resource-search input')"), null);
     await click("重新验证");
     await contains("browser-react-node");
+    assert.equal(await evaluate("document.querySelector('.resource-search input').value"), "");
     await click("退出登录");
     await contains("管理员登录");
     // The rendered login panel appears before revocation finishes: poll the

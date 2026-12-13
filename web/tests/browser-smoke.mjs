@@ -145,6 +145,12 @@ try {
   await absent("fixture-worker");
   await filterStatus("STALE");
   await contains("fixture-worker");
+  const searchResources = value => evaluate(`(() => { const input = document.querySelector('.resource-list-controls input'); const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set; setter.call(input, ${JSON.stringify(value)}); input.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+  await searchResources("no-such-node");
+  await contains("没有匹配的资源，请调整搜索或筛选条件。");
+  await absent("fixture-worker");
+  await click("重置筛选");
+  await contains("fixture-worker");
   await click("GPUs");
   await filterStatus("AVAILABLE");
   await contains("没有匹配的资源，请调整搜索或筛选条件。");
@@ -183,6 +189,7 @@ try {
   await evaluate("document.querySelector('tbody details summary').click()");
   assert.equal(await evaluate("document.querySelector('tbody details').open"), true);
   await contains("来源：kubernetes/core/v1/node.status");
+  await searchResources("fixture-worker");
   let release;
   hold = new Promise((resolve) => { release = resolve; });
   forbidden = true;
@@ -205,6 +212,7 @@ try {
   duplicate = false;
   await click("重新验证");
   await contains("fixture-worker");
+  assert.equal(await evaluate("document.querySelector('.resource-list-controls input').value"), "");
 
   await evaluate("window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))");
   await absent("fixture-worker");
