@@ -25,6 +25,14 @@ async function searchResources(query) {
   })()`);
 }
 
+async function selectGPUResource(value) {
+  await evaluate(`(() => {
+    const select = document.querySelector('.resource-search select[name="resourceName"]');
+    select.value = ${JSON.stringify(value)};
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  })()`);
+}
+
 // Keep the actual read-only router aligned with the disabled Workloads page.
 // These are deliberate test-only reads, after checking no implicit UI request.
 async function assertUnmountedWorkloadReads(status) {
@@ -69,6 +77,11 @@ try {
       ["huawei.com/Ascend910", "8", "6"], ["nvidia.com/gpu", "4", "4"],
     ]);
     assert.ok(reports.every(row => row[5].includes("物理设备状态：未验证")));
+    await selectGPUResource("huawei.com/Ascend910");
+    await until(async () => (await rows()).length === 1, "exact GPU resource facet");
+    assert.deepEqual((await rows())[0].slice(1, 4), ["huawei.com/Ascend910", "8", "6"]);
+    await click("重置筛选");
+    await until(async () => (await rows()).length === 2, "reset GPU facets");
     assert.equal(await status("/api/v1/console/session"), 404);
     assert.equal(await status("/live.html"), 404);
     assert.equal(await status("/api/v1/observations?project_id=other"), 400);
@@ -119,6 +132,9 @@ try {
     await click("清除搜索");
     await until(async () => (await rows()).length === 2, "reset GPU rows");
     await searchResources("browser-react-node");
+    await selectGPUResource("nvidia.com/gpu");
+    await until(async () => (await rows()).length === 1, "combined Live search and exact GPU facet");
+    assert.deepEqual((await rows())[0].slice(1, 4), ["nvidia.com/gpu", "0", "0"]);
     assert.equal(await status("/api/v1/console/logout", { method: "POST" }), 403);
     assert.equal(await status("/api/v1/console/session"), 200);
 
@@ -129,9 +145,11 @@ try {
     await absent("browser-react-node");
     await absent("project-a");
     assert.equal(await evaluate("document.querySelector('.resource-search input')"), null);
+    assert.equal(await evaluate("document.querySelector('.resource-search select[name=resourceName]')"), null);
     await click("重新验证");
     await contains("browser-react-node");
     assert.equal(await evaluate("document.querySelector('.resource-search input').value"), "");
+    assert.equal(await evaluate("document.querySelector('.resource-search select[name=resourceName]').value"), "");
     await click("退出登录");
     await contains("管理员登录");
     // The rendered login panel appears before revocation finishes: poll the

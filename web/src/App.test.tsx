@@ -597,6 +597,65 @@ describe("exact cluster filtering", () => {
   });
 });
 
+
+describe("exact GPU resource type convergence", () => {
+  it("intersects exact resource type with cluster and query and resets without changing zero evidence", async () => {
+    const first = demoSnapshot.items[1];
+    const second = { ...first, resource: { ...first.resource, name: "shared-worker" }, reported_quantity: { ...first.reported_quantity, resource_name: "nvidia.com/gpu-shared" } };
+    const third = { ...first, resource: { ...first.resource, cluster_id: "west", name: "west-worker" } };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ ...demoSnapshot, items: [first, second, third] })));
+    renderConsole("demo");
+    await screen.findByText("Demo 数据已加载");
+    fireEvent.click(screen.getByRole("button", { name: /GPUs/ }));
+    fireEvent.change(screen.getByLabelText("资源类型筛选"), { target: { value: "nvidia.com/gpu" } });
+    expect(screen.queryByText("shared-worker")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("所属集群"), { target: { value: "demo-cluster" } });
+    fireEvent.change(screen.getByLabelText("搜索资源"), { target: { value: "NVIDIA" } });
+    expect(screen.queryByText("west-worker")).not.toBeInTheDocument();
+    expect(screen.getAllByText("0")).toHaveLength(2);
+    expect(screen.getByText("查看上报证据")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "重置筛选" }));
+    expect(screen.getByLabelText("资源类型筛选")).toHaveValue("");
+    expect(screen.getByText("shared-worker")).toBeInTheDocument();
+    expect(screen.getByText("west-worker")).toBeInTheDocument();
+  });
+
+  it("withdraws resource facet options and private rows on Live denial and resets on recovery", async () => {
+    const fetcher = stubLive();
+    renderConsole("live");
+    await screen.findByText("Live 会话与项目范围已验证");
+    fireEvent.click(screen.getByRole("button", { name: /GPUs/ }));
+    fireEvent.change(screen.getByLabelText("资源类型筛选"), { target: { value: "nvidia.com/gpu" } });
+    expect(screen.getByText("private-worker")).toBeInTheDocument();
+    fetcher.mockResolvedValueOnce(response({}, 403));
+    fireEvent.click(screen.getByRole("button", { name: "刷新观察" }));
+    await screen.findByText("诊断代码：FORBIDDEN");
+    expect(screen.queryByLabelText("资源类型筛选")).not.toBeInTheDocument();
+    expect(screen.queryByText("private-worker")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "重新验证" }));
+    await screen.findByText("private-worker");
+    expect(screen.getByLabelText("资源类型筛选")).toHaveValue("");
+  });
+
+  it("intersects exact cluster and freshness-aware display status and resets", async () => {
+    const stale = { ...demoSnapshot.items[0], resource: { ...demoSnapshot.items[0].resource, cluster_id: "west", name: "stale-worker" }, observed_at: new Date(Date.now() - 60000).toISOString(), expires_at: new Date(Date.now() - 1000).toISOString() };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ ...demoSnapshot, items: [...demoSnapshot.items, stale] })));
+    renderConsole("demo");
+    await screen.findByText("Demo 数据已加载");
+    fireEvent.click(screen.getByRole("button", { name: /Clusters/ }));
+    fireEvent.change(screen.getByLabelText("所属集群"), { target: { value: "west" } });
+    fireEvent.change(screen.getByLabelText("观察状态"), { target: { value: "STALE" } });
+    expect(screen.getByText("stale-worker")).toBeInTheDocument();
+    expect(screen.queryByText("demo-worker-01")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("观察状态"), { target: { value: "AVAILABLE" } });
+    expect(screen.queryByText("stale-worker")).not.toBeInTheDocument();
+    expect(screen.getByText("匹配 0 / 共 2 条记录")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "重置筛选" }));
+    expect(screen.getByText("stale-worker")).toBeInTheDocument();
+    expect(screen.getByText("demo-worker-01")).toBeInTheDocument();
+  });
+});
+
 describe("Setup diagnostics", () => {
   it("does not turn Demo observations into a verified cluster connection", async () => {
     const fetcher = vi.fn().mockResolvedValue(response(demoSnapshot));
@@ -628,4 +687,3 @@ describe("Setup diagnostics", () => {
     expect(fetcher.mock.calls.every(([path]) => path === "/api/v1/observations" || path === "/api/v1/console/session")).toBe(true);
   });
 });
-
