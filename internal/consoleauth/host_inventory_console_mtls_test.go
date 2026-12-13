@@ -119,7 +119,7 @@ func TestHostInventoryConsoleMTLSPublication(t *testing.T) {
 				}
 				return pd.PoolGrantSnapshot{GrantID: "grant-a", ClusterScope: "cluster-a", Subject: principal.Subject, Service: principal.Service, ProjectVersion: 1, PoolVersion: 1, ProviderVersion: 1, Fence: pd.InventoryRevisionFence{Scope: binding.Scope, ProviderID: binding.ProviderID, ClusterUID: binding.ClusterUID, PoolRevision: 1, TopologyRevision: 1}, ObservedAt: now, ExpiresAt: now.Add(time.Second)}, nil
 			}
-			handler, err := newHostInventoryConsoleReadHandler(m, binding, "cluster-a", authorize, transport.read)
+			handler, err := newBoundHostInventoryConsoleReadHandler(m, binding, "cluster-a", authorize, transport)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -152,6 +152,54 @@ func TestHostInventoryConsoleMTLSPublication(t *testing.T) {
 				}
 			} else if !strings.Contains(body, "host-a") {
 				t.Fatal("positive evidence missing")
+			}
+		})
+	}
+}
+
+func TestBoundHostInventoryConsoleRejectsMismatchedTransport(t *testing.T) {
+	now := time.Date(2026, 12, 14, 0, 0, 2, 0, time.UTC)
+	cfg := sessionConfig(t, func() time.Time { return now })
+	m := &Manager{cfg: cfg, originHost: "ccp.example.test", sessions: make(map[[32]byte]storedSession)}
+	binding := pd.InventoryPoolBinding{Scope: pd.Scope{Tenant: "tenant-a", Project: "project-a", Pool: "pool-a", Model: "model-a", GPU: "gpu-a", Shape: "shape-a", Fabric: "fabric-a"}, ProviderID: "provider-a", ClusterUID: "cluster-uid-a"}
+	roots, _, cert := hostTransportTLS(t)
+	authorize := func(context.Context, httpapi.WorkloadPrincipal, pd.InventoryPoolBinding) (pd.PoolGrantSnapshot, error) {
+		t.Fatal("construction must not authorize or read")
+		return pd.PoolGrantSnapshot{}, errors.New("unexpected authorization")
+	}
+	for _, name := range []string{"match", "pool", "cluster-uid", "cluster-scope", "nil", "uninitialized"} {
+		t.Run(name, func(t *testing.T) {
+			source, scope := binding, "cluster-a"
+			switch name {
+			case "pool":
+				source.Scope.Pool = "pool-b"
+			case "cluster-uid":
+				source.ClusterUID = "cluster-uid-b"
+			case "cluster-scope":
+				scope = "cluster-b"
+			}
+			digest, err := pd.HostInventoryBindingDigest(source, scope)
+			if err != nil {
+				t.Fatal(err)
+			}
+			transport, err := newHostInventoryTransport("https://127.0.0.1:1", roots, cert, time.Second, digest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer transport.client.CloseIdleConnections()
+			switch name {
+			case "nil":
+				transport = nil
+			case "uninitialized":
+				transport = &hostInventoryTransport{expectedBinding: digest}
+			}
+			h, err := newBoundHostInventoryConsoleReadHandler(m, binding, "cluster-a", authorize, transport)
+			if name == "match" {
+				if err != nil || h == nil {
+					t.Fatal("matching source rejected")
+				}
+			} else if err == nil || h != nil {
+				t.Fatal("mismatched or unavailable source accepted")
 			}
 		})
 	}
