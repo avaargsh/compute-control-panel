@@ -130,6 +130,15 @@ try {
   browser = await launchChromium(chrome, pin);
   const { send, evaluate, contains, absent, click, exceptions } = browser;
   const navigate = (path, base = origin) => browser.navigate(base + path);
+  const searchResources = async (value) => {
+    assert.equal(await evaluate(`(() => {
+      const input = document.querySelector('input[type=search]');
+      if (!input) return false;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ${JSON.stringify(value)});
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      return true;
+    })()`), true, "resource search input");
+  };
   await navigate("/");
   await contains("Demo 数据已加载");
   await click("Workloads");
@@ -139,8 +148,20 @@ try {
   assert.equal(await evaluate("performance.getEntriesByType('resource').some(e => new URL(e.name).pathname.startsWith('/api/v1/workloads'))"), false);
   await click("Clusters");
   await contains("观察过期");
+  await searchResources("  FIXTURE-WORKER  ");
+  await contains("显示 1 / 1 条记录");
+  await searchResources("no-such-node");
+  await contains("没有匹配的节点。");
+  await absent("fixture-worker");
+  await searchResources("");
+  await contains("fixture-worker");
   await click("GPUs");
   await contains("CONFLICT");
+  await searchResources("no-such-gpu");
+  await contains("没有匹配的 GPU 上报。");
+  await absent("nvidia.com/gpu");
+  await searchResources("NVIDIA.COM/GPU");
+  await contains("nvidia.com/gpu");
   await contains("未验证");
   assert.equal(await evaluate("document.querySelector('tbody tr').cells[2].innerText"), "0");
   await evaluate("document.querySelector('tbody details summary').click()");
@@ -170,6 +191,8 @@ try {
   await click("Clusters");
   await contains("fixture-worker");
   await click("GPUs");
+  await searchResources("fixture-worker");
+  await contains("显示 1 / 1 条记录");
   await evaluate("document.querySelector('tbody details summary').click()");
   assert.equal(await evaluate("document.querySelector('tbody details').open"), true);
   await contains("来源：kubernetes/core/v1/node.status");
@@ -181,11 +204,13 @@ try {
   await absent("fixture-worker");
   await absent("fixture-project");
   assert.equal(await evaluate("document.querySelector('tbody details')"), null);
+  assert.equal(await evaluate("document.querySelector('input[type=search]')"), null);
   release();
   hold = undefined;
   await contains("诊断代码：FORBIDDEN");
   await absent("fixture-project");
   assert.equal(await evaluate("document.querySelector('tbody details')"), null);
+  assert.equal(await evaluate("document.querySelector('input[type=search]')"), null);
   forbidden = false;
   duplicate = true;
   await click("重新验证");
@@ -194,6 +219,8 @@ try {
   duplicate = false;
   await click("重新验证");
   await contains("fixture-worker");
+  assert.equal(await evaluate("document.querySelector('input[type=search]').value"), "");
+  console.log("react_resource_search=PASS demo=verified live_withdrawal=verified recovery=verified");
 
   await evaluate("window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))");
   await absent("fixture-worker");
