@@ -204,6 +204,8 @@ function useResourceList(items: ObservationItem[]) {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
   const [cluster, setCluster] = useState("");
+  const [resourceName, setResourceName] = useState("");
+  const resourceNames = [...new Set(items.map(item => item.reported_quantity?.resource_name ?? "").filter(Boolean))].sort();
   const clusters = [...new Set(items.map((item) => item.resource.cluster_id))].sort();
   const [descending, setDescending] = useState(false);
   const [page, setPage] = useState(1);
@@ -214,22 +216,24 @@ function useResourceList(items: ObservationItem[]) {
     cluster: item.resource.cluster_id,
     status: deriveDisplayStatus(item, now),
     search: observationSearchFields(item),
-  })), { query, status, cluster, descending, page, pageSize: 20 });
+    resourceName: item.reported_quantity?.resource_name,
+  })), { query, status, cluster, resourceName, descending, page, pageSize: 20 });
   useEffect(() => {
     if (page !== result.page) setPage(result.page);
   }, [page, result.page]);
   return {
-    ...result, query, status, cluster, clusters, descending, sourceTotal: items.length,
+    ...result, query, status, cluster, clusters, resourceName, resourceNames, descending, sourceTotal: items.length,
     changeQuery: (value: string) => { setQuery(value); setPage(1); },
     changeStatus: (value: string) => { setStatus(value); setPage(1); },
     changeCluster: (value: string) => { setCluster(value); setPage(1); },
+    changeResourceName: (value: string) => { setResourceName(value); setPage(1); },
     changeSort: (value: boolean) => { setDescending(value); setPage(1); },
-    reset: () => { setQuery(""); setStatus("all"); setCluster(""); setDescending(false); setPage(1); },
+    reset: () => { setQuery(""); setStatus("all"); setCluster(""); setResourceName(""); setDescending(false); setPage(1); },
     setPage,
   };
 }
 
-function ResourceListControls({ list }: { list: ReturnType<typeof useResourceList> }) {
+function ResourceListControls({ list, showResourceType = false }: { list: ReturnType<typeof useResourceList>; showResourceType?: boolean }) {
   return (
     <div className="resource-list-controls resource-search">
       <label>搜索资源
@@ -253,6 +257,12 @@ function ResourceListControls({ list }: { list: ReturnType<typeof useResourceLis
           {list.clusters.map((cluster) => <option key={cluster} value={cluster}>集群：{cluster}</option>)}
         </select>
       </label>
+      {showResourceType && <label>资源类型筛选
+        <select name="resourceName" value={list.resourceName} onChange={(event) => list.changeResourceName(event.target.value)}>
+          <option value="">全部资源类型</option>
+          {list.resourceNames.map(name => <option key={name} value={name}>资源类型：{name}</option>)}
+        </select>
+      </label>}
       <button type="button" className="secondary-button" disabled={!list.query} onClick={() => list.changeQuery("")}>清除搜索</button>
       <button type="button" className="secondary-button" onClick={list.reset}>重置筛选</button>
       <span className="record-count" aria-live="polite">匹配 {list.total} / 共 {list.sourceTotal} 条记录</span>
@@ -349,7 +359,7 @@ function GPUs({ items }: { items: ObservationItem[] }) {
           </div>
           <span className="record-count">{reports.length} 条记录</span>
         </div>
-        <ResourceListControls list={list} />
+        <ResourceListControls list={list} showResourceType />
         {list.total === 0 && <EmptyState>没有匹配的资源，请调整搜索或筛选条件。</EmptyState>}
         <div className="table-scroll">
           <table>
