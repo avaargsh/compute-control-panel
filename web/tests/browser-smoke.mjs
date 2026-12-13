@@ -149,16 +149,16 @@ try {
   await click("Clusters");
   await contains("观察过期");
   await searchResources("  FIXTURE-WORKER  ");
-  await contains("显示 1 / 1 条记录");
+  await contains("匹配 1 / 共 1 条记录");
   await searchResources("no-such-node");
-  await contains("没有匹配的节点。");
+  await contains("没有匹配的资源，请调整搜索条件。");
   await absent("fixture-worker");
   await searchResources("");
   await contains("fixture-worker");
   await click("GPUs");
   await contains("CONFLICT");
   await searchResources("no-such-gpu");
-  await contains("没有匹配的 GPU 上报。");
+  await contains("没有匹配的资源，请调整搜索条件。");
   await absent("nvidia.com/gpu");
   await searchResources("NVIDIA.COM/GPU");
   await contains("nvidia.com/gpu");
@@ -192,7 +192,7 @@ try {
   await contains("fixture-worker");
   await click("GPUs");
   await searchResources("fixture-worker");
-  await contains("显示 1 / 1 条记录");
+  await contains("匹配 1 / 共 1 条记录");
   await evaluate("document.querySelector('tbody details summary').click()");
   assert.equal(await evaluate("document.querySelector('tbody details').open"), true);
   await contains("来源：kubernetes/core/v1/node.status");

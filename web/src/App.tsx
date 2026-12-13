@@ -19,6 +19,7 @@ import {
   type ObservationStatus,
 } from "./observation";
 
+import { filterObservationItems } from "./observation-search";
 import { workloadAccess } from "./workload-access";
 import { resolveConsoleMode, type ConsoleMode } from "./console-mode";
 import { parseRFC3339Nano } from "./timestamp";
@@ -199,40 +200,29 @@ function Dashboard({ snapshot }: { snapshot: ObservationSnapshot }) {
   );
 }
 
-function matchesResource(item: ObservationItem, search: string): boolean {
-  const query = search.trim().toLowerCase();
-  if (!query) return true;
-  return [
-    item.resource.name,
-    item.resource.cluster_id,
-    item.resource.uid,
-    item.resource.node_uid,
-    item.reported_quantity?.resource_name,
-  ].some((value) => value?.toLowerCase().includes(query));
-}
-
-function ResourceSearch({ label, value, onChange, visible, total }: {
-  label: string;
-  value: string;
+function ResourceSearch({ query, onChange, matched, total }: {
+  query: string;
   onChange: (value: string) => void;
-  visible: number;
+  matched: number;
   total: number;
 }) {
   return (
     <div className="resource-search">
       <label>
-        {label}
-        <input type="search" value={value} onChange={(event) => onChange(event.target.value)} autoComplete="off" />
+        <span>搜索资源</span>
+        <input type="search" value={query} onChange={(event) => onChange(event.target.value)}
+          placeholder="节点 / 集群 / 资源类型" />
       </label>
-      <span className="record-count" aria-live="polite">显示 {visible} / {total} 条记录</span>
+      <button className="secondary-button" type="button" disabled={!query} onClick={() => onChange("")}>清除搜索</button>
+      <span className="record-count" aria-live="polite">匹配 {matched} / 共 {total} 条记录</span>
     </div>
   );
 }
 
 function Clusters({ items }: { items: ObservationItem[] }) {
-  const [search, setSearch] = useState("");
+  const [query, setQuery] = useState("");
   const nodes = items.filter((item) => item.resource.kind === "Node");
-  const visibleNodes = nodes.filter((item) => matchesResource(item, search));
+  const visibleNodes = filterObservationItems(nodes, query);
   if (nodes.length === 0) return <EmptyState>当前授权快照没有 Node 观察记录。</EmptyState>;
 
   return (
@@ -244,8 +234,8 @@ function Clusters({ items }: { items: ObservationItem[] }) {
         </div>
         <span className="record-count">{nodes.length} 条记录</span>
       </div>
-      <ResourceSearch label="搜索节点" value={search} onChange={setSearch} visible={visibleNodes.length} total={nodes.length} />
-      {visibleNodes.length === 0 && <EmptyState>没有匹配的节点。</EmptyState>}
+      <ResourceSearch query={query} onChange={setQuery} matched={visibleNodes.length} total={nodes.length} />
+      {visibleNodes.length === 0 && <EmptyState>没有匹配的资源，请调整搜索条件。</EmptyState>}
       <div className="table-scroll">
         <table>
           <thead>
@@ -280,9 +270,9 @@ function Clusters({ items }: { items: ObservationItem[] }) {
 }
 
 function GPUs({ items }: { items: ObservationItem[] }) {
-  const [search, setSearch] = useState("");
+  const [query, setQuery] = useState("");
   const reports = items.filter((item) => item.resource.kind === "NodeGPUResource");
-  const visibleReports = reports.filter((item) => matchesResource(item, search));
+  const visibleReports = filterObservationItems(reports, query);
   if (reports.length === 0) return <EmptyState>当前授权快照没有 GPU 扩展资源上报。</EmptyState>;
 
   return (
@@ -299,8 +289,8 @@ function GPUs({ items }: { items: ObservationItem[] }) {
           </div>
           <span className="record-count">{reports.length} 条记录</span>
         </div>
-        <ResourceSearch label="搜索 GPU 上报" value={search} onChange={setSearch} visible={visibleReports.length} total={reports.length} />
-        {visibleReports.length === 0 && <EmptyState>没有匹配的 GPU 上报。</EmptyState>}
+        <ResourceSearch query={query} onChange={setQuery} matched={visibleReports.length} total={reports.length} />
+        {visibleReports.length === 0 && <EmptyState>没有匹配的资源，请调整搜索条件。</EmptyState>}
         <div className="table-scroll">
           <table>
             <thead>

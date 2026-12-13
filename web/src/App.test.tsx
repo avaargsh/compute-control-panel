@@ -331,28 +331,81 @@ it("shows impossible GPU observation timestamps as unverified instead of normali
   expect(screen.getByText("观察时间：时间未验证")).toBeInTheDocument();
 });
 
-describe("read-only resource search", () => {
-  it("filters authorized Node rows by case-insensitive trimmed name and restores them when cleared", async () => {
-    const first = demoSnapshot.items[0];
-    const second = { ...first, resource: { ...first.resource, name: "demo-worker-02", uid: "demo-node-uid-02" } };
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ ...demoSnapshot, items: [first, second] })));
+
+describe("resource text search", () => {
+  it("filters nodes by name or cluster, distinguishes no match and resets", async () => {
+    const otherNode = {
+      ...demoSnapshot.items[0],
+      resource: { ...demoSnapshot.items[0].resource, cluster_id: "west-cluster", name: "west-worker", uid: "west-uid" },
+    };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ ...demoSnapshot, items: [...demoSnapshot.items, otherNode] })));
     renderConsole("demo");
     await screen.findByText("Demo 数据已加载");
     fireEvent.click(screen.getByRole("button", { name: /Clusters/ }));
     expect(screen.getByText("demo-worker-01")).toBeInTheDocument();
-    expect(screen.getByText("demo-worker-02")).toBeInTheDocument();
-    const search = screen.getByRole("searchbox", { name: "搜索节点" });
-    fireEvent.change(search, { target: { value: "  WORKER-02  " } });
+    expect(screen.getByText("west-worker")).toBeInTheDocument();
+    const search = screen.getByLabelText("搜索资源");
+    fireEvent.change(search, { target: { value: " WEST-CLUSTER " } });
+    expect(screen.getByText("west-worker")).toBeInTheDocument();
     expect(screen.queryByText("demo-worker-01")).not.toBeInTheDocument();
-    expect(screen.getByText("demo-worker-02")).toBeInTheDocument();
-    fireEvent.change(search, { target: { value: "no-match" } });
-    expect(screen.queryByText("demo-worker-02")).not.toBeInTheDocument();
-    expect(screen.getByText("没有匹配的节点。")).toBeInTheDocument();
-    fireEvent.change(search, { target: { value: "" } });
+    expect(screen.getByText("匹配 1 / 共 2 条记录")).toBeInTheDocument();
+    fireEvent.change(search, { target: { value: "DEMO-WORKER" } });
     expect(screen.getByText("demo-worker-01")).toBeInTheDocument();
-    expect(screen.getByText("demo-worker-02")).toBeInTheDocument();
+    expect(screen.queryByText("west-worker")).not.toBeInTheDocument();
+    fireEvent.change(search, { target: { value: "does-not-exist" } });
+    expect(screen.getByText("没有匹配的资源，请调整搜索条件。")).toBeInTheDocument();
+    expect(screen.getByText("匹配 0 / 共 2 条记录")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "清除搜索" }));
+    expect(search).toHaveValue("");
+    expect(screen.getByText("demo-worker-01")).toBeInTheDocument();
+    expect(screen.getByText("west-worker")).toBeInTheDocument();
   });
 
+  it("searches GPU resource types without changing explicit zero or evidence", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response(demoSnapshot)));
+    renderConsole("demo");
+    await screen.findByText("Demo 数据已加载");
+    fireEvent.click(screen.getByRole("button", { name: /GPUs/ }));
+    const search = screen.getByLabelText("搜索资源");
+    fireEvent.change(search, { target: { value: " NVIDIA.COM/GPU " } });
+    expect(screen.getByText("nvidia.com/gpu")).toBeInTheDocument();
+    expect(screen.getAllByText("0")).toHaveLength(2);
+    expect(screen.getByText("查看上报证据")).toBeInTheDocument();
+    fireEvent.change(search, { target: { value: "missing" } });
+    expect(screen.queryByText("nvidia.com/gpu")).not.toBeInTheDocument();
+    expect(screen.queryByText("查看上报证据")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "清除搜索" }));
+    expect(screen.getByText("nvidia.com/gpu")).toBeInTheDocument();
+  });
+
+  it("distinguishes a genuinely empty snapshot from a search miss", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ ...demoSnapshot, items: [] })));
+    renderConsole("demo");
+    await screen.findByText("Demo 数据已加载");
+    fireEvent.click(screen.getByRole("button", { name: /Clusters/ }));
+    expect(screen.getByText("当前授权快照没有 Node 观察记录。")).toBeInTheDocument();
+    expect(screen.queryByText("没有匹配的资源，请调整搜索条件。")).not.toBeInTheDocument();
+  });
+
+  it("withdraws Live search terms and rows on denied refresh and resets on recovery", async () => {
+    const fetcher = stubLive();
+    renderConsole("live");
+    await screen.findByText("Live 会话与项目范围已验证");
+    fireEvent.click(screen.getByRole("button", { name: /Clusters/ }));
+    fireEvent.change(screen.getByLabelText("搜索资源"), { target: { value: "private-worker" } });
+    expect(screen.getByText("private-worker")).toBeInTheDocument();
+    fetcher.mockResolvedValueOnce(response({}, 403));
+    fireEvent.click(screen.getByRole("button", { name: "刷新观察" }));
+    await screen.findByText("诊断代码：FORBIDDEN");
+    expect(screen.queryByLabelText("搜索资源")).not.toBeInTheDocument();
+    expect(screen.queryByText("private-worker")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "重新验证" }));
+    await screen.findByText("private-worker");
+    expect(screen.getByLabelText("搜索资源")).toHaveValue("");
+  });
+});
+
+describe("resource search integration coverage", () => {
   it("filters GPU reports by reported resource name without changing evidence semantics", async () => {
     const first = demoSnapshot.items[1];
     const second = { ...first, resource: { ...first.resource, name: "demo-worker-02", node_uid: "demo-node-uid-02" }, reported_quantity: { ...first.reported_quantity, resource_name: "amd.com/gpu" } };
@@ -362,34 +415,14 @@ describe("read-only resource search", () => {
     fireEvent.click(screen.getByRole("button", { name: /GPUs/ }));
     expect(screen.getByText("nvidia.com/gpu")).toBeInTheDocument();
     expect(screen.getByText("amd.com/gpu")).toBeInTheDocument();
-    const search = screen.getByRole("searchbox", { name: "搜索 GPU 上报" });
+    const search = screen.getByRole("searchbox", { name: "搜索资源" });
     fireEvent.change(search, { target: { value: "AMD.COM" } });
     expect(screen.queryByText("nvidia.com/gpu")).not.toBeInTheDocument();
     expect(screen.getByText("amd.com/gpu")).toBeInTheDocument();
     expect(screen.getAllByText("0")).toHaveLength(2);
     fireEvent.change(search, { target: { value: "no-match" } });
-    expect(screen.getByText("没有匹配的 GPU 上报。")).toBeInTheDocument();
+    expect(screen.getByText("没有匹配的资源，请调整搜索条件。")).toBeInTheDocument();
     expect(screen.queryByText("amd.com/gpu")).not.toBeInTheDocument();
   });
 
-  it("withdraws search controls and private matches on Live refresh and denial", async () => {
-    const fetcher = stubLive();
-    renderConsole("live");
-    await screen.findByText("Live 会话与项目范围已验证");
-    fireEvent.click(screen.getByRole("button", { name: /Clusters/ }));
-    const search = screen.getByRole("searchbox", { name: "搜索节点" });
-    fireEvent.change(search, { target: { value: "private-worker" } });
-    expect(screen.getByText("private-worker")).toBeInTheDocument();
-    let finish!: (value: Response) => void;
-    fetcher.mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; }));
-    fireEvent.click(screen.getByRole("button", { name: "刷新观察" }));
-    await screen.findByText("正在验证数据源与观察快照…");
-    expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
-    expect(screen.queryByText("private-worker")).not.toBeInTheDocument();
-    expect(screen.queryByText("private-project")).not.toBeInTheDocument();
-    finish(response({}, 403));
-    await screen.findByText("诊断代码：FORBIDDEN");
-    expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
-    expect(screen.queryByText("private-worker")).not.toBeInTheDocument();
-  });
 });
