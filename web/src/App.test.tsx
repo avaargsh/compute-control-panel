@@ -330,3 +330,36 @@ it("shows impossible GPU observation timestamps as unverified instead of normali
   expect(screen.getByText(/观察新鲜度：UNKNOWN/)).toBeInTheDocument();
   expect(screen.getByText("观察时间：时间未验证")).toBeInTheDocument();
 });
+
+it("searches, filters and pages the authorized node snapshot", async () => {
+  const nodes = Array.from({ length: 21 }, (_, i) => ({
+    ...demoSnapshot.items[0],
+    resource: { ...demoSnapshot.items[0].resource, name: "worker-" + String(i).padStart(2, "0") },
+  }));
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ ...demoSnapshot, items: nodes })));
+  renderConsole("demo");
+  await screen.findByText("Demo 数据已加载");
+  fireEvent.click(screen.getByRole("button", { name: /Clusters/ }));
+  expect(screen.getByText("worker-00")).toBeInTheDocument();
+  expect(screen.queryByText("worker-20")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+  expect(screen.getByText("worker-20")).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("搜索资源"), { target: { value: "WORKER-00" } });
+  expect(screen.getByText("worker-00")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "下一页" })).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("观察状态"), { target: { value: "UNAVAILABLE" } });
+  expect(screen.getByText("没有匹配的资源，请调整搜索或筛选条件。")).toBeInTheDocument();
+  expect(screen.queryByText("worker-00")).not.toBeInTheDocument();
+});
+
+it("searches GPU resource names without hiding evidence boundaries", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response(demoSnapshot)));
+  renderConsole("demo");
+  await screen.findByText("Demo 数据已加载");
+  fireEvent.click(screen.getByRole("button", { name: /GPUs/ }));
+  fireEvent.change(screen.getByLabelText("搜索资源"), { target: { value: "amd" } });
+  expect(screen.queryByText("nvidia.com/gpu")).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("搜索资源"), { target: { value: "NVIDIA" } });
+  expect(screen.getByText("nvidia.com/gpu")).toBeInTheDocument();
+  expect(screen.getByText("Node.status 资源上报，不是设备清单")).toBeInTheDocument();
+});
