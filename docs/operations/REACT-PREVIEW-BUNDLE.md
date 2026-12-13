@@ -77,7 +77,7 @@ Use the stable online reason code, not credential values:
 | SOURCE_INVALID | Response shape, bounds and observation contract; do not use partial results. |
 
 The two preflight flags are mutually exclusive. Do not combine
-`-ui-react` with `-ui-enable` or `-gpu-reference-enable`. No Live-to-Demo fallback.
+`-ui-react` with `-ui-enable`. The native Linux candidate supports explicit scoped GPU-reference configuration; the default native/container/Helm reader remains reference-disabled. See the Live Console quickstart for the independent credential and socket boundary. Enabled-source browser and deployment acceptance are not established by either preflight. No Live-to-Demo fallback.
 A successful Node-source check is not browser-session, GPU-reference,
 physical-device or production acceptance.
 

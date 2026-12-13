@@ -102,6 +102,7 @@ jobs:
             "$installed/bin/$binary" -version | grep -F "(commit $GITHUB_SHA,"
           done
           GOTOOLCHAIN=local go test -mod=readonly -tags ccp_react -race -count=1 ./internal/consoleui -run '^TestEmbeddedReactAssets$'
+          GOTOOLCHAIN=local go test -mod=readonly -tags ccp_react -race -count=1 -v ./cmd/ccp-console -run '^TestReactLiveConsoleGPUReferenceCredentialBoundary$'
       - name: Exercise React with the HTTPS fixture and actual Go Live process
         run: |
           set -euo pipefail
@@ -126,6 +127,9 @@ jobs:
           grep -Eq '^--- PASS: TestReactLiveConsoleChromium ' "$log"
           grep -Fq 'react_go_demo=PASS source=synthetic handler=actual physical_gpu=false' "$log"
           grep -Fq 'react_go_live=PASS handler=actual auth=actual inventory=https-fixture expiry=verified physical_gpu=false' "$log"
+          go test -mod=readonly -race -count=1 -timeout=120s -v ./cmd/ccp-console -run '^TestReactLiveGPUReferencesChromium$' | tee "$log"
+          grep -Eq '^--- PASS: TestReactLiveGPUReferencesChromium ' "$log"
+          grep -Fq 'react_gpu_reference_browser=PASS auth=actual reference=fixture positive=verified denial=verified expiry=verified logout=401 physical_gpu=false' "$log"
       - name: Exercise standalone embedded binaries without the generated frontend on disk
         working-directory: .
         run: |

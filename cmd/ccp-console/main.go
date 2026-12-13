@@ -36,15 +36,15 @@ type liveConfig struct {
 	ReactUIEnabled bool
 }
 
-func validateReactSelection(legacy, react, references bool) error {
-	if react && (legacy || references) {
-		return errors.New("console -ui-react is mutually exclusive with -ui-enable and -gpu-reference-enable")
+func validateReactSelection(legacy, react bool) error {
+	if react && legacy {
+		return errors.New("console -ui-react is mutually exclusive with -ui-enable")
 	}
 	return nil
 }
 
 func newLiveHandler(cfg liveConfig) (http.Handler, error) {
-	if err := validateReactSelection(cfg.UIEnabled, cfg.ReactUIEnabled, cfg.Reference.Enabled); err != nil {
+	if err := validateReactSelection(cfg.UIEnabled, cfg.ReactUIEnabled); err != nil {
 		return nil, err
 	}
 	if cfg.Auth.TenantID != cfg.Inventory.TenantID || cfg.Auth.ProjectID != cfg.Inventory.ProjectID {
@@ -76,6 +76,9 @@ func newLiveHandler(cfg liveConfig) (http.Handler, error) {
 		assets, err := consoleui.ReactAssets()
 		if err != nil {
 			return nil, err
+		}
+		if cfg.Reference.Enabled {
+			return consoleui.ReactHandlerWithGPUReferences(host, "live", assets, api)
 		}
 		return consoleui.ReactHandler(host, "live", assets, api)
 	}
@@ -306,7 +309,7 @@ func main() {
 		os.Exit(2)
 	}
 
-	if err := validateReactSelection(*uiEnabled, *reactUI, reference.Enabled); err != nil {
+	if err := validateReactSelection(*uiEnabled, *reactUI); err != nil {
 		slog.Error(err.Error())
 		os.Exit(2)
 	}
