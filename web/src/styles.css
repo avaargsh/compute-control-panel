@@ -145,3 +145,8 @@ td strong { display: block; color: #30445e; font-size: 10px; }
 @media (max-width: 400px) {
   .navigation { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+.resource-search { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 10px 16px; padding: 12px 19px; border-bottom: 1px solid #edf0f5; }
+.resource-search label { display: grid; flex: 1 1 220px; max-width: 360px; min-width: 0; gap: 6px; color: #53677f; font-size: 11px; font-weight: 700; }
+.resource-search input { box-sizing: border-box; width: 100%; min-width: 0; min-height: 38px; padding: 0 10px; border: 1px solid #dbe3ed; border-radius: 7px; color: #263b55; background: #fff; font-size: 12px; }
+.resource-search .record-count { padding-bottom: 8px; }
