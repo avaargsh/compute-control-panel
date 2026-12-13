@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { filterObservationItems } from "./observation-search";
+import { emptyObservationFilters, filterObservationItems, filterObservationRows, type ObservationFilters } from "./observation-search";
 
 const a = Object.freeze({ resource: Object.freeze({ kind: "Node" as const, name: "worker-A", cluster_id: "east" }), status: "STALE" });
 const b = Object.freeze({ resource: Object.freeze({ kind: "NodeGPUResource" as const, name: "worker-B", cluster_id: "west" }), reported_quantity: Object.freeze({ resource_name: "nvidia.com/gpu", capacity: "0", allocatable: "0" }), status: "UNKNOWN" });
@@ -24,5 +24,31 @@ describe("verified snapshot text search", () => {
   it("returns a row only once when multiple fields match", () => {
     const row = { resource: { kind: "NodeGPUResource" as const, name: "gpu", cluster_id: "gpu" }, reported_quantity: { resource_name: "gpu", capacity: "0", allocatable: "0" } };
     expect(filterObservationItems([row], "GPU")).toEqual([row]);
+  });
+});
+
+describe("verified snapshot facets", () => {
+  const select = (filters: Partial<ObservationFilters>) =>
+    filterObservationRows(rows, { ...emptyObservationFilters, ...filters }, item => item === a ? "STALE" : "UNKNOWN");
+
+  it("keeps original rows and order when no facets or query are set", () => {
+    expect(select({})).toBe(rows);
+  });
+  it("matches exact cluster and GPU resource identifiers", () => {
+    expect(select({ cluster: "west", resourceName: "nvidia.com/gpu" })).toEqual([b]);
+    expect(select({ cluster: "WEST" })).toEqual([]);
+  });
+  it("uses the supplied display status instead of assuming raw status is current", () => {
+    expect(filterObservationRows(rows, { ...emptyObservationFilters, status: "AVAILABLE" }, () => "STALE")).toEqual([]);
+    expect(select({ status: "STALE" })).toEqual([a]);
+  });
+  it("combines text search and all facets without widening scope", () => {
+    expect(select({ query: " WORKER-B ", cluster: "west", status: "UNKNOWN", resourceName: "nvidia.com/gpu" })).toEqual([b]);
+    expect(select({ query: "worker-b", cluster: "east" })).toEqual([]);
+  });
+  it("preserves row identity, order, and explicit zero", () => {
+    expect(select({ status: "UNKNOWN" })[0]).toBe(b);
+    expect(b.reported_quantity.capacity).toBe("0");
+    expect(rows).toEqual([a, b]);
   });
 });

@@ -19,7 +19,7 @@ import {
   type ObservationStatus,
 } from "./observation";
 
-import { filterObservationItems } from "./observation-search";
+import { emptyObservationFilters, filterObservationRows, type ObservationFilters } from "./observation-search";
 import { workloadAccess } from "./workload-access";
 import { resolveConsoleMode, type ConsoleMode } from "./console-mode";
 import { parseRFC3339Nano } from "./timestamp";
@@ -200,29 +200,55 @@ function Dashboard({ snapshot }: { snapshot: ObservationSnapshot }) {
   );
 }
 
-function ResourceSearch({ query, onChange, matched, total }: {
-  query: string;
-  onChange: (value: string) => void;
+function ResourceSearch({ filters, onChange, items, matched, showResourceType = false }: {
+  filters: ObservationFilters;
+  onChange: (value: ObservationFilters) => void;
+  items: ObservationItem[];
   matched: number;
-  total: number;
+  showResourceType?: boolean;
 }) {
+  const clusters = [...new Set(items.map(item => item.resource.cluster_id))].sort();
+  const resourceNames = [...new Set(items.map(item => item.reported_quantity?.resource_name ?? "").filter(Boolean))].sort();
   return (
     <div className="resource-search">
       <label>
         <span>搜索资源</span>
-        <input type="search" value={query} onChange={(event) => onChange(event.target.value)}
+        <input type="search" value={filters.query} onChange={(event) => onChange({ ...filters, query: event.target.value })}
           placeholder="节点 / 集群 / 资源类型" />
       </label>
-      <button className="secondary-button" type="button" disabled={!query} onClick={() => onChange("")}>清除搜索</button>
-      <span className="record-count" aria-live="polite">匹配 {matched} / 共 {total} 条记录</span>
+      <label>
+        <span>集群筛选</span>
+        <select name="cluster" value={filters.cluster} onChange={(event) => onChange({ ...filters, cluster: event.target.value })}>
+          <option value="">全部集群</option>
+          {clusters.map(cluster => <option key={cluster} value={cluster}>{cluster}</option>)}
+        </select>
+      </label>
+      <label>
+        <span>状态筛选</span>
+        <select name="status" value={filters.status} onChange={(event) => onChange({ ...filters, status: event.target.value as ObservationFilters["status"] })}>
+          <option value="">全部状态</option>
+          {Object.entries(statusLabels).map(([status, label]) => <option key={status} value={status}>{label}</option>)}
+        </select>
+      </label>
+      {showResourceType && <label>
+        <span>资源类型筛选</span>
+        <select name="resourceName" value={filters.resourceName} onChange={(event) => onChange({ ...filters, resourceName: event.target.value })}>
+          <option value="">全部资源类型</option>
+          {resourceNames.map(name => <option key={name} value={name}>{name}</option>)}
+        </select>
+      </label>}
+      <button className="secondary-button" type="button" disabled={!filters.query} onClick={() => onChange({ ...filters, query: "" })}>清除搜索</button>
+      <button className="secondary-button" type="button" disabled={!Object.values(filters).some(Boolean)} onClick={() => onChange(emptyObservationFilters)}>重置筛选</button>
+      <span className="record-count" aria-live="polite">匹配 {matched} / 共 {items.length} 条记录</span>
     </div>
   );
 }
 
 function Clusters({ items }: { items: ObservationItem[] }) {
-  const [query, setQuery] = useState("");
+  const [filters, setFilters] = useState(emptyObservationFilters);
   const nodes = items.filter((item) => item.resource.kind === "Node");
-  const visibleNodes = filterObservationItems(nodes, query);
+  const now = new Date();
+  const visibleNodes = filterObservationRows(nodes, filters, item => deriveDisplayStatus(item, now));
   if (nodes.length === 0) return <EmptyState>当前授权快照没有 Node 观察记录。</EmptyState>;
 
   return (
@@ -234,7 +260,7 @@ function Clusters({ items }: { items: ObservationItem[] }) {
         </div>
         <span className="record-count">{nodes.length} 条记录</span>
       </div>
-      <ResourceSearch query={query} onChange={setQuery} matched={visibleNodes.length} total={nodes.length} />
+      <ResourceSearch filters={filters} onChange={setFilters} matched={visibleNodes.length} items={nodes} />
       {visibleNodes.length === 0 && <EmptyState>没有匹配的资源，请调整搜索条件。</EmptyState>}
       <div className="table-scroll">
         <table>
@@ -270,9 +296,10 @@ function Clusters({ items }: { items: ObservationItem[] }) {
 }
 
 function GPUs({ items }: { items: ObservationItem[] }) {
-  const [query, setQuery] = useState("");
+  const [filters, setFilters] = useState(emptyObservationFilters);
   const reports = items.filter((item) => item.resource.kind === "NodeGPUResource");
-  const visibleReports = filterObservationItems(reports, query);
+  const now = new Date();
+  const visibleReports = filterObservationRows(reports, filters, item => deriveDisplayStatus(item, now));
   if (reports.length === 0) return <EmptyState>当前授权快照没有 GPU 扩展资源上报。</EmptyState>;
 
   return (
@@ -289,7 +316,7 @@ function GPUs({ items }: { items: ObservationItem[] }) {
           </div>
           <span className="record-count">{reports.length} 条记录</span>
         </div>
-        <ResourceSearch query={query} onChange={setQuery} matched={visibleReports.length} total={reports.length} />
+        <ResourceSearch filters={filters} onChange={setFilters} matched={visibleReports.length} items={reports} showResourceType />
         {visibleReports.length === 0 && <EmptyState>没有匹配的资源，请调整搜索条件。</EmptyState>}
         <div className="table-scroll">
           <table>

@@ -404,3 +404,69 @@ describe("resource text search", () => {
     expect(screen.getByLabelText("搜索资源")).toHaveValue("");
   });
 });
+
+
+describe("resource facets", () => {
+  it("combines search, cluster and freshness-aware status and resets all filters", async () => {
+    const otherNode = {
+      ...demoSnapshot.items[0],
+      resource: { ...demoSnapshot.items[0].resource, cluster_id: "west-cluster", name: "west-worker", uid: "west-uid" },
+      observed_at: new Date(Date.now() - 60_000).toISOString(),
+      expires_at: new Date(Date.now() - 1000).toISOString(),
+    };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ ...demoSnapshot, items: [...demoSnapshot.items, otherNode] })));
+    renderConsole("demo");
+    await screen.findByText("Demo 数据已加载");
+    fireEvent.click(screen.getByRole("button", { name: /Clusters/ }));
+    fireEvent.change(screen.getByLabelText("集群筛选"), { target: { value: "west-cluster" } });
+    fireEvent.change(screen.getByLabelText("状态筛选"), { target: { value: "STALE" } });
+    expect(screen.getByText("west-worker")).toBeInTheDocument();
+    expect(screen.queryByText("demo-worker-01")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("状态筛选"), { target: { value: "AVAILABLE" } });
+    expect(screen.queryByText("west-worker")).not.toBeInTheDocument();
+    expect(screen.getByText("匹配 0 / 共 2 条记录")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("搜索资源"), { target: { value: "missing" } });
+    fireEvent.click(screen.getByRole("button", { name: "重置筛选" }));
+    expect(screen.getByLabelText("搜索资源")).toHaveValue("");
+    expect(screen.getByLabelText("状态筛选")).toHaveValue("");
+    expect(screen.getByLabelText("集群筛选")).toHaveValue("");
+    expect(screen.getByText("west-worker")).toBeInTheDocument();
+    expect(screen.getByText("demo-worker-01")).toBeInTheDocument();
+  });
+
+  it("filters exact GPU resource types and preserves zero evidence", async () => {
+    const otherGPU = {
+      ...demoSnapshot.items[1],
+      resource: { ...demoSnapshot.items[1].resource, name: "other-worker", node_uid: "other-uid" },
+      reported_quantity: { resource_name: "huawei.com/Ascend910", capacity: "8", allocatable: "6" },
+    };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ ...demoSnapshot, items: [...demoSnapshot.items, otherGPU] })));
+    renderConsole("demo");
+    await screen.findByText("Demo 数据已加载");
+    fireEvent.click(screen.getByRole("button", { name: /GPUs/ }));
+    fireEvent.change(screen.getByLabelText("资源类型筛选"), { target: { value: "nvidia.com/gpu" } });
+    expect(screen.getByText("demo-worker-01")).toBeInTheDocument();
+    expect(screen.queryByText("other-worker")).not.toBeInTheDocument();
+    expect(screen.getAllByText("0")).toHaveLength(2);
+    expect(screen.getByText("查看上报证据")).toBeInTheDocument();
+  });
+
+  it("withdraws private facet values during denial and resets after recovery", async () => {
+    const fetcher = stubLive();
+    renderConsole("live");
+    await screen.findByText("Live 会话与项目范围已验证");
+    fireEvent.click(screen.getByRole("button", { name: /Clusters/ }));
+    const cluster = screen.getByLabelText("集群筛选") as HTMLSelectElement;
+    fireEvent.change(cluster, { target: { value: cluster.options[1].value } });
+    expect(cluster.value).not.toBe("");
+    fetcher.mockResolvedValueOnce(response({}, 403));
+    fireEvent.click(screen.getByRole("button", { name: "刷新观察" }));
+    await screen.findByText("诊断代码：FORBIDDEN");
+    expect(screen.queryByLabelText("集群筛选")).not.toBeInTheDocument();
+    expect(screen.queryByText("private-worker")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "重新验证" }));
+    await screen.findByText("private-worker");
+    expect(screen.getByLabelText("集群筛选")).toHaveValue("");
+    expect(screen.getByLabelText("状态筛选")).toHaveValue("");
+  });
+});
