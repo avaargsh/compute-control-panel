@@ -108,7 +108,11 @@ func TestHostInventoryConsoleAuthorization(t *testing.T) {
 				}
 				return g, nil
 			}
-			read := func(ctx context.Context) (json.RawMessage, error) {
+			read := func(ctx context.Context, expectedBinding string) (json.RawMessage, error) {
+				want, err := pd.HostInventoryBindingDigest(binding, "cluster-a")
+				if err != nil || expectedBinding != want {
+					t.Fatal("incorrect trusted source binding")
+				}
 				reads++
 				switch tc.name {
 				case "logout":

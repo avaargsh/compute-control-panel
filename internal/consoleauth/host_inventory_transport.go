@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -14,6 +15,7 @@ import (
 )
 
 const hostInventoryMaxBody = 4 << 20
+const hostInventoryBindingHeader = "X-CCP-Host-Inventory-Binding"
 
 var errHostInventoryTransport = errors.New("host inventory source unavailable")
 
@@ -37,9 +39,14 @@ func newHostInventoryTransport(origin string, roots *x509.CertPool, identity tls
 }
 
 // read deliberately accepts no browser request, headers, cookies, query or URL.
-// A successful read returns bounded JSON bytes, NOT verified evidence.
-func (t *hostInventoryTransport) read(ctx context.Context) (json.RawMessage, error) {
+// expectedBinding is derived from trusted server-side authorization scope.
+// A successful read returns scope-matched bounded JSON, NOT verified evidence.
+func (t *hostInventoryTransport) read(ctx context.Context, expectedBinding string) (json.RawMessage, error) {
 	if t == nil || t.client == nil || ctx == nil || ctx.Err() != nil {
+		return nil, errHostInventoryTransport
+	}
+	decoded, err := hex.DecodeString(expectedBinding)
+	if err != nil || len(decoded) != 32 || hex.EncodeToString(decoded) != expectedBinding {
 		return nil, errHostInventoryTransport
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, t.endpoint, nil)
@@ -54,6 +61,10 @@ func (t *hostInventoryTransport) read(ctx context.Context) (json.RawMessage, err
 	defer res.Body.Close()
 	media, _, err := mime.ParseMediaType(res.Header.Get("Content-Type"))
 	if err != nil || media != "application/json" || res.StatusCode != http.StatusOK || res.ContentLength > hostInventoryMaxBody {
+		return nil, errHostInventoryTransport
+	}
+	bindings := res.Header.Values(hostInventoryBindingHeader)
+	if len(bindings) != 1 || bindings[0] != expectedBinding {
 		return nil, errHostInventoryTransport
 	}
 	body, err := io.ReadAll(io.LimitReader(res.Body, hostInventoryMaxBody+1))

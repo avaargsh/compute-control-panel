@@ -22,12 +22,16 @@ const consoleHostInventoryPath = "/api/v1/console/host-inventory"
 // Publication is an advisory snapshot, not an atomic revocation transaction.
 func newHostInventoryConsoleReadHandler(m *Manager, binding pd.InventoryPoolBinding, clusterScope string,
 	authorize func(context.Context, httpapi.WorkloadPrincipal, pd.InventoryPoolBinding) (pd.PoolGrantSnapshot, error),
-	read func(context.Context) (json.RawMessage, error),
+	read func(context.Context, string) (json.RawMessage, error),
 ) (http.Handler, error) {
 	if m == nil || m.cfg.Now == nil || m.originHost == "" || !binding.Valid() ||
 		binding.Scope.Tenant != m.cfg.TenantID || binding.Scope.Project != m.cfg.ProjectID ||
 		!hostEvidenceIdentity(clusterScope, 256) || authorize == nil || read == nil {
 		return nil, errors.New("host inventory console requires independent authorization and fixed source")
+	}
+	expectedBinding, err := pd.HostInventoryBindingDigest(binding, clusterScope)
+	if err != nil {
+		return nil, errors.New("host inventory console requires valid source binding")
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -94,7 +98,7 @@ func newHostInventoryConsoleReadHandler(m *Manager, binding pd.InventoryPoolBind
 		}
 		// Do not pass the browser request, its headers or principal to the
 		// service transport. Its own independent identity is provisioned.
-		raw, readErr := read(ctx)
+		raw, readErr := read(ctx, expectedBinding)
 		after, status := authorizeCurrent()
 		if status != 0 {
 			deny(status)

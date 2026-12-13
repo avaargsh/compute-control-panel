@@ -104,7 +104,7 @@ func TestHostInventoryTransport(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer c.client.CloseIdleConnections()
-			body, err := c.read(context.Background())
+			body, err := c.read(context.Background(), wantBinding)
 			if tc.wantOK {
 				if err != nil || string(body) != tc.body {
 					t.Fatalf("read=%q err=%v", body, err)
@@ -149,12 +149,17 @@ func TestHostInventoryTransportRejectsUntrustedPeerAndCancellation(t *testing.T)
 		t.Fatal(err)
 	}
 	defer c.client.CloseIdleConnections()
-	if b, err := c.read(context.Background()); err == nil || b != nil {
+	if b, err := c.read(context.Background(), strings.Repeat("a", 64)); err == nil || b != nil {
 		t.Fatal("untrusted peer accepted")
+	}
+	for _, digest := range []string{"", strings.Repeat("a", 63), strings.Repeat("A", 64), strings.Repeat("z", 64)} {
+		if b, err := c.read(context.Background(), digest); err == nil || b != nil {
+			t.Fatal("invalid expected binding accepted")
+		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if b, err := c.read(ctx); err == nil || b != nil {
+	if b, err := c.read(ctx, strings.Repeat("a", 64)); err == nil || b != nil {
 		t.Fatal("cancelled read accepted")
 	}
 }
