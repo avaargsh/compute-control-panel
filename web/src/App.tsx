@@ -199,8 +199,40 @@ function Dashboard({ snapshot }: { snapshot: ObservationSnapshot }) {
   );
 }
 
+function matchesResource(item: ObservationItem, search: string): boolean {
+  const query = search.trim().toLowerCase();
+  if (!query) return true;
+  return [
+    item.resource.name,
+    item.resource.cluster_id,
+    item.resource.uid,
+    item.resource.node_uid,
+    item.reported_quantity?.resource_name,
+  ].some((value) => value?.toLowerCase().includes(query));
+}
+
+function ResourceSearch({ label, value, onChange, visible, total }: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  visible: number;
+  total: number;
+}) {
+  return (
+    <div className="resource-search">
+      <label>
+        {label}
+        <input type="search" value={value} onChange={(event) => onChange(event.target.value)} autoComplete="off" />
+      </label>
+      <span className="record-count" aria-live="polite">显示 {visible} / {total} 条记录</span>
+    </div>
+  );
+}
+
 function Clusters({ items }: { items: ObservationItem[] }) {
+  const [search, setSearch] = useState("");
   const nodes = items.filter((item) => item.resource.kind === "Node");
+  const visibleNodes = nodes.filter((item) => matchesResource(item, search));
   if (nodes.length === 0) return <EmptyState>当前授权快照没有 Node 观察记录。</EmptyState>;
 
   return (
@@ -212,6 +244,8 @@ function Clusters({ items }: { items: ObservationItem[] }) {
         </div>
         <span className="record-count">{nodes.length} 条记录</span>
       </div>
+      <ResourceSearch label="搜索节点" value={search} onChange={setSearch} visible={visibleNodes.length} total={nodes.length} />
+      {visibleNodes.length === 0 && <EmptyState>没有匹配的节点。</EmptyState>}
       <div className="table-scroll">
         <table>
           <thead>
@@ -225,7 +259,7 @@ function Clusters({ items }: { items: ObservationItem[] }) {
             </tr>
           </thead>
           <tbody>
-            {nodes.map((item) => (
+            {visibleNodes.map((item) => (
               <tr key={observationIdentity(item)}>
                 <td>
                   <strong>{item.resource.name}</strong>
@@ -246,7 +280,9 @@ function Clusters({ items }: { items: ObservationItem[] }) {
 }
 
 function GPUs({ items }: { items: ObservationItem[] }) {
+  const [search, setSearch] = useState("");
   const reports = items.filter((item) => item.resource.kind === "NodeGPUResource");
+  const visibleReports = reports.filter((item) => matchesResource(item, search));
   if (reports.length === 0) return <EmptyState>当前授权快照没有 GPU 扩展资源上报。</EmptyState>;
 
   return (
@@ -263,6 +299,8 @@ function GPUs({ items }: { items: ObservationItem[] }) {
           </div>
           <span className="record-count">{reports.length} 条记录</span>
         </div>
+        <ResourceSearch label="搜索 GPU 上报" value={search} onChange={setSearch} visible={visibleReports.length} total={reports.length} />
+        {visibleReports.length === 0 && <EmptyState>没有匹配的 GPU 上报。</EmptyState>}
         <div className="table-scroll">
           <table>
             <thead>
@@ -277,7 +315,7 @@ function GPUs({ items }: { items: ObservationItem[] }) {
               </tr>
             </thead>
             <tbody>
-              {reports.map((item) => {
+              {visibleReports.map((item) => {
                 const evidence = deriveGPUReportEvidence(item);
                 const { quantity, capacity, allocatable } = evidence;
                 const freshness = deriveFreshness(item, new Date());
