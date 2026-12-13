@@ -13,6 +13,14 @@ export interface ResourceListOptions {
   pageSize: number;
 }
 
+// Include only identifiers already visible in verified resource rows.
+export function observationSearchFields(item: {
+  resource: { uid?: string; node_uid?: string };
+  reported_quantity?: { resource_name: string };
+}): string[] {
+  return [item.resource.uid ?? "", item.resource.node_uid ?? "", item.reported_quantity?.resource_name ?? ""];
+}
+
 export function matchesResourceText(fields: readonly string[], query: string): boolean {
   const needle = query.trim().toLowerCase();
   return fields.some((value) => value.toLowerCase().includes(needle));

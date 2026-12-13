@@ -1,5 +1,5 @@
 import type { ObservationItem } from "./observation";
-import { matchesResourceText } from "./resource-list";
+import { matchesResourceText, observationSearchFields } from "./resource-list";
 
 // Search the verified snapshot without changing its values, order or provenance.
 export function filterObservationItems<T extends Pick<ObservationItem, "resource" | "reported_quantity">>(
@@ -10,6 +10,6 @@ export function filterObservationItems<T extends Pick<ObservationItem, "resource
   return items.filter((item) => matchesResourceText([
     item.resource.name,
     item.resource.cluster_id,
-    item.reported_quantity?.resource_name ?? "",
+    ...observationSearchFields(item),
   ], needle));
 }
