@@ -20,11 +20,11 @@ func TestHostInventoryUserGrantFile(t *testing.T) {
 	principal := httpapi.WorkloadPrincipal{TenantID: "tenant-a", Subject: "ccp-console-admin:admin", Service: "console", ProjectIDs: []string{"project-a"}}
 	now := time.Date(2026, 12, 14, 0, 0, 2, 0, time.UTC)
 	grant := pd.PoolGrantSnapshot{GrantID: "user-grant-a", ClusterScope: "cluster-a", Subject: principal.Subject, Service: principal.Service, ProjectVersion: 1, PoolVersion: 1, ProviderVersion: 1, Fence: pd.InventoryRevisionFence{Scope: binding.Scope, ProviderID: binding.ProviderID, ClusterUID: binding.ClusterUID, PoolRevision: 1, TopologyRevision: 1}, ObservedAt: now, ExpiresAt: now.Add(10*time.Second)}
-	for _, name := range []string{"positive", "revoked", "replaced", "expired", "future", "long-window", "stale", "wrong-project", "wrong-pool", "wrong-cluster-uid", "wrong-cluster-scope", "wrong-subject", "service-subject", "multiple-projects", "wrong-owner", "public-mode", "symlink", "malformed", "duplicate", "unknown-field", "oversize", "cancelled"} {
+	for _, name := range []string{"positive", "revoked", "replaced", "expired", "future", "long-window", "stale", "wrong-project", "wrong-pool", "wrong-cluster-uid", "wrong-cluster-scope", "wrong-subject", "service-subject", "multiple-projects", "wrong-owner", "wrong-group", "group-write", "owner-only", "public-mode", "symlink", "malformed", "duplicate", "unknown-field", "oversize", "cancelled"} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, "grant.json")
-			uid := uint32(os.Geteuid())
+			uid, gid := uint32(os.Geteuid()), uint32(os.Getegid())
 			g, p, b := grant, principal, binding
 			switch name {
 			case "expired":
@@ -52,6 +52,8 @@ func TestHostInventoryUserGrantFile(t *testing.T) {
 				p.ProjectIDs = []string{"project-a", "project-b"}
 			case "wrong-owner":
 				uid ^= 1
+			case "wrong-group":
+				gid ^= 1
 			}
 			write := func(snapshot pd.PoolGrantSnapshot) {
 				t.Helper()
@@ -70,7 +72,10 @@ func TestHostInventoryUserGrantFile(t *testing.T) {
 					raw = make([]byte, (64<<10)+1)
 				}
 				tmp := path + ".new"
-				if err := os.WriteFile(tmp, raw, 0600); err != nil {
+				if err := os.WriteFile(tmp, raw, 0640); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(tmp, 0640); err != nil {
 					t.Fatal(err)
 				}
 				if err := os.Rename(tmp, path); err != nil {
@@ -78,6 +83,16 @@ func TestHostInventoryUserGrantFile(t *testing.T) {
 				}
 			}
 			write(g)
+			if name == "group-write" {
+				if err := os.Chmod(path, 0660); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if name == "owner-only" {
+				if err := os.Chmod(path, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if name == "public-mode" {
 				if err := os.Chmod(path, 0644); err != nil {
 					t.Fatal(err)
@@ -91,7 +106,7 @@ func TestHostInventoryUserGrantFile(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			source, err := newHostInventoryUserGrantFile(path, uid, binding, "cluster-a", func() time.Time { return now })
+			source, err := newHostInventoryUserGrantFile(path, uid, gid, binding, "cluster-a", func() time.Time { return now })
 			if err != nil {
 				t.Fatal(err)
 			}
