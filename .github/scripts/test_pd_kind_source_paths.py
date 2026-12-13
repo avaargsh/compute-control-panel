@@ -201,6 +201,22 @@ class PDKueueKindSourceCoverageTests(unittest.TestCase):
         self.assertLess(source.index('go build -o "$dir/ccp-console"'),
                         source.index('tar -C "$dir" -cf -'))
 
+    def test_installed_react_reference_probe_is_required(self):
+        runner = WORKFLOW.parents[2] / "scripts" / "podresources_identity_kind_smoke.sh"
+        source = runner.read_text(encoding="utf-8")
+        for required in (
+            'go build -tags ccp_react -o "$dir/ccp-console-react" ./cmd/ccp-console',
+            'artifacts+=(ccp-console-react)',
+            'CCP_IDENTITY_CONSOLE="$stage/ccp-console-react" CCP_IDENTITY_REACT=1',
+            'installed_react_console_gpu_references=PASS podresources=real-kubelet dra=simulated no_capacity_authority=true',
+        ):
+            self.assertIn(required, source)
+        self.assertIn("CCP_IDENTITY_REQUIRE_REACT:", self.workflow)
+        self.assertIn("github.base_ref == 'test/portal-scoped-reference-entry-20261214'", self.workflow)
+        self.assertIn("npm ci --no-audit --no-fund", self.workflow)
+        self.assertIn("npm audit --audit-level=high", self.workflow)
+        self.assertIn("npm run build", self.workflow)
+
     def test_installed_node_observer_is_built_invoked_and_required(self):
         runner = WORKFLOW.parents[2] / "scripts" / "podresources_identity_kind_smoke.sh"
         source = runner.read_text(encoding="utf-8")
