@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deriveHostInventoryView } from '../src/host-inventory-view.ts';
 
-const current = { project_id: 'project-a', marker: 'session-a' };
+const current = { tenant_id: 'tenant-a', project_id: 'project-a', pool_id: 'pool-a', provider_id: 'provider-a', cluster_scope: 'cluster-a', marker: 'session-a' };
 const now = '2026-12-14T00:00:02Z';
 const host = {
   host_id: 'host-a', provider_id: 'provider-a', cluster_scope: 'cluster-a', node_uid: 'node-a',
@@ -29,4 +29,24 @@ test('empty scope is distinct from unavailable or stale evidence', () => {
 test('invalid clock or response never exposes evidence', () => {
   assert.deepEqual(deriveHostInventoryView({ ...input, now: 'invalid' }), { state: 'NOT_VERIFIED' });
   assert.deepEqual(deriveHostInventoryView({ ...input, evidence: { session: current, payload: { ...payload, physical_gpu_verified: true } } }), { state: 'NOT_VERIFIED' });
+});
+
+test('withdraws evidence on any request scope change, even for empty results', () => {
+  for (const field of ['tenant_id', 'pool_id', 'provider_id', 'cluster_scope']) {
+    for (const items of [[host], []]) {
+      assert.deepEqual(deriveHostInventoryView({ ...input, session: { ...current, [field]: 'other' }, evidence: { session: current, payload: { ...payload, items } } }), { state: 'NOT_VERIFIED' });
+    }
+  }
+});
+test('rejects internally consistent rows from a foreign provider or cluster', () => {
+  for (const field of ['provider_id', 'cluster_scope']) {
+    assert.deepEqual(deriveHostInventoryView({ ...input, evidence: { session: current, payload: { ...payload, items: [{ ...host, [field]: 'other' }] } } }), { state: 'NOT_VERIFIED' });
+  }
+});
+test('fails closed on missing scope metadata or evidence session', () => {
+  for (const field of Object.keys(current)) {
+    const incomplete = { ...current, [field]: undefined };
+    assert.deepEqual(deriveHostInventoryView({ ...input, session: incomplete, evidence: { session: incomplete, payload } }), { state: 'NOT_VERIFIED' });
+  }
+  assert.deepEqual(deriveHostInventoryView({ ...input, evidence: { payload } }), { state: 'NOT_VERIFIED' });
 });

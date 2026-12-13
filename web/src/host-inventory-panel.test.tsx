@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { HostInventoryPanel } from "./HostInventoryPanel";
 
-const session = { project_id: "project-a", marker: "fixture-marker" };
+const session = { tenant_id: "tenant-a", project_id: "project-a", pool_id: "pool-a", provider_id: "provider-fixture", cluster_scope: "cluster-fixture", marker: "fixture-marker" };
 const now = "2026-12-14T00:00:02Z";
 const host = {
   host_id: "host-fixture", provider_id: "provider-fixture", cluster_scope: "cluster-fixture", node_uid: "node-fixture",
@@ -51,4 +51,14 @@ it("withdraws positive and empty results at exact expiry", () => {
   expect(screen.getByText(/不代表不存在主机/)).toBeInTheDocument();
   rerender(<HostInventoryPanel {...empty} now={payload.expires_at} />);
   expect(screen.queryByText(/不代表不存在主机/)).not.toBeInTheDocument();
+});
+
+it("withdraws all host details when the current provider or pool changes", () => {
+  const { rerender } = render(<HostInventoryPanel {...props} />);
+  for (const field of ["provider_id", "pool_id"] as const) {
+    rerender(<HostInventoryPanel {...props} />);
+    rerender(<HostInventoryPanel {...props} session={{ ...session, [field]: "other" }} />);
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+    expect(screen.queryByText("host-fixture")).not.toBeInTheDocument();
+  }
 });
