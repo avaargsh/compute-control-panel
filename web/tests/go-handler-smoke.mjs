@@ -50,10 +50,15 @@ try {
     await searchResources(" DEMO-CPU-01 ");
     await until(async () => (await rows()).length === 1, "filtered node row");
     await searchResources("no-such-node");
-    await contains("没有匹配的资源，请调整搜索条件。");
+    await contains("没有匹配的资源，请调整搜索或筛选条件。");
     assert.equal((await rows()).length, 0);
     await click("清除搜索");
     await until(async () => (await rows()).length === 3, "reset node rows");
+    const ascending = await rows();
+    await evaluate("(() => { const select = document.querySelectorAll('.resource-list-controls select')[1]; select.value = 'desc'; select.dispatchEvent(new Event('change', { bubbles: true })); })()");
+    await until(async () => JSON.stringify(await rows()) === JSON.stringify([...ascending].reverse()), "descending node rows");
+    await click("重置筛选");
+    await until(async () => JSON.stringify(await rows()) === JSON.stringify(ascending), "reset node sort");
     await click("GPUs");
     await contains("huawei.com/Ascend910");
     const reports = await rows();
