@@ -738,6 +738,96 @@ describe("Dashboard resource navigation", () => {
   });
 });
 
+
+describe("canonical list convergence", () => {
+  it("preserves the default 20-row view and supports configurable paging and source order", async () => {
+    const nodes = Array.from({ length: 27 }, (_, i) => {
+      const name = "converge-node-" + String(i + 1).padStart(2, "0");
+      return { ...demoSnapshot.items[0], resource: { ...demoSnapshot.items[0].resource, name, uid: "uid-" + name } };
+    }).reverse();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ ...demoSnapshot, items: nodes })));
+    renderConsole("demo");
+    await screen.findByText("Demo 数据已加载");
+    fireEvent.click(screen.getByRole("button", { name: /Clusters/ }));
+    expect(screen.getByLabelText("每页条数")).toHaveValue("20");
+    fireEvent.change(screen.getByLabelText("每页条数"), { target: { value: "10" } });
+    expect(screen.getByText("第 1 / 3 页")).toBeInTheDocument();
+    expect(screen.getByText("converge-node-01")).toBeInTheDocument();
+    expect(screen.queryByText("converge-node-11")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    expect(screen.getByText("converge-node-11")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("名称排序"), { target: { value: "source" } });
+    expect(screen.getByText("第 1 / 3 页")).toBeInTheDocument();
+    expect(screen.getByText("converge-node-27")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "重置筛选" }));
+    expect(screen.getByLabelText("每页条数")).toHaveValue("20");
+    expect(screen.getByLabelText("名称排序")).toHaveValue("asc");
+  });
+
+  it("keeps a missing selected cluster explicit after a Demo refresh", async () => {
+    const other = { ...demoSnapshot.items[0], resource: { ...demoSnapshot.items[0].resource, name: "other-node", cluster_id: "other-cluster", uid: "other-uid" } };
+    const fetcher = vi.fn().mockResolvedValue(response({ ...demoSnapshot, items: [demoSnapshot.items[0], other] }));
+    vi.stubGlobal("fetch", fetcher);
+    renderConsole("demo");
+    await screen.findByText("Demo 数据已加载");
+    fireEvent.click(screen.getByRole("button", { name: /Clusters/ }));
+    fireEvent.change(screen.getByLabelText("所属集群"), { target: { value: "other-cluster" } });
+    expect(screen.getByText("other-node")).toBeInTheDocument();
+    fetcher.mockResolvedValue(response(demoSnapshot));
+    fireEvent.click(screen.getByRole("button", { name: "刷新观察" }));
+    await screen.findByRole("option", { name: "集群：other-cluster（当前快照未上报）" });
+    expect(screen.getByLabelText("所属集群")).toHaveValue("other-cluster");
+    expect(screen.queryByText("demo-worker-01")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "重置筛选" }));
+    expect(screen.getByText("demo-worker-01")).toBeInTheDocument();
+  });
+});
+
+describe("read-only Node evidence", () => {
+  it("shows current Node evidence and only UID-bound reports, including explicit zero", async () => {
+    const unrelated = { ...demoSnapshot.items[1], resource: { ...demoSnapshot.items[1].resource, name: "other-report", node_uid: "recreated-uid" } };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ ...demoSnapshot, items: [...demoSnapshot.items, unrelated] })));
+    renderConsole("demo");
+    await screen.findByText("Demo 数据已加载");
+    fireEvent.click(screen.getByRole("button", { name: /Clusters/ }));
+    const details = screen.getByText("查看节点证据").closest("details")!;
+    details.open = true;
+    const evidence = within(details);
+    expect(evidence.getByText("来源：synthetic/demo")).toBeInTheDocument();
+    expect(evidence.getByText("同项目、集群、来源及 Node UID 的 GPU 上报：1 条")).toBeInTheDocument();
+    expect(evidence.getByText("Capacity：0 · Allocatable：0")).toBeInTheDocument();
+    expect(evidence.getByText("GPU 扩展资源上报不证明物理设备身份、健康或空闲容量。")).toBeInTheDocument();
+  });
+  it("does not infer zero devices when Node UID is absent", async () => {
+    const node = { ...demoSnapshot.items[0], resource: { ...demoSnapshot.items[0].resource, uid: undefined } };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ ...demoSnapshot, items: [node, demoSnapshot.items[1]] })));
+    renderConsole("demo");
+    await screen.findByText("Demo 数据已加载");
+    fireEvent.click(screen.getByRole("button", { name: /Clusters/ }));
+    expect(screen.getByText("未取得可关联的 GPU 上报，不代表没有 GPU。")).toBeInTheDocument();
+  });
+  it("withdraws expanded Node evidence on Live denial and does not restore expanded details", async () => {
+    const fetcher = stubLive();
+    renderConsole("live");
+    await screen.findByText("Live 会话与项目范围已验证");
+    fireEvent.click(screen.getByRole("button", { name: /Clusters/ }));
+    const details = screen.getByText("查看节点证据").closest("details")!;
+    details.open = true;
+    expect(within(details).getByText("来源：kubernetes/core/v1/node.status")).toBeInTheDocument();
+    let finish!: (value: Response) => void;
+    fetcher.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }));
+    fireEvent.click(screen.getByRole("button", { name: "刷新观察" }));
+    await screen.findByText("正在验证数据源与观察快照…");
+    expect(screen.queryByText("查看节点证据")).not.toBeInTheDocument();
+    expect(screen.queryByText("来源：kubernetes/core/v1/node.status")).not.toBeInTheDocument();
+    finish(response({}, 403));
+    await screen.findByText("诊断代码：FORBIDDEN");
+    fireEvent.click(screen.getByRole("button", { name: "重新验证" }));
+    await screen.findByText("private-worker");
+    expect(screen.getByText("查看节点证据").closest("details")!.open).toBe(false);
+  });
+});
+
 describe("converged resource table", () => {
   it("resets to page one for a new page size without discarding the current sort", async () => {
     const nodes = Array.from({ length: 27 }, (_, i) => ({

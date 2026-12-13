@@ -11,6 +11,7 @@ on:
       - 'internal/store/postgres/host_*.go'
       - 'internal/store/postgres/pool_*.go'
       - 'internal/httpapi/compute_pool*.go'
+      - 'internal/httpapi/host_inventory*.go'
       - 'internal/httpapi/spiffe_auth.go'
       - 'internal/store/postgres/identity.go'
       - 'internal/capacity/pd/**'
