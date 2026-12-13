@@ -213,6 +213,11 @@ class PDKueueKindSourceCoverageTests(unittest.TestCase):
             self.assertIn(required, source)
         self.assertIn("CCP_IDENTITY_REQUIRE_REACT:", self.workflow)
         self.assertIn("github.base_ref == 'test/portal-scoped-reference-entry-20261214'", self.workflow)
+        # All reviewed intake targets must run the tagged probe, not only its source PR.
+        for target in ("test/portal-scoped-reference-entry-20261214", "integration/portal-setup-gpu-facet-convergence-20261214", "integration/portal-p0-gpu-reference-20261214", "test/portal-reference-kind-positive-20261214", "main"):
+            condition = f"github.base_ref == '{target}'"
+            with self.subTest(target=target):
+                self.assertEqual(self.workflow.count(condition), 3)
         self.assertIn("npm ci --no-audit --no-fund", self.workflow)
         self.assertIn("npm audit --audit-level=high", self.workflow)
         self.assertIn("npm run build", self.workflow)
