@@ -42,7 +42,7 @@ The development proxy forwards only /api/v1 to the configured loopback API and t
 
 ## Standalone opt-in binaries
 
-With Go 1.27.4 and Node 22, install the exact lock once and build from the repository root:
+With Go 1.27.5 and Node 22, install the exact lock once and build from the repository root:
 
     (cd web && npm ci && npm audit --audit-level=high)
     make build-react
