@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { relatedGPUReports } from '../src/node-detail.ts';
 import { selectResourceRows, observationFacetOptions, resourcePageSizes } from '../src/resource-list.ts';
 
 const rows = [
@@ -61,3 +62,12 @@ test('all supported page sizes preserve all identities at 1000 rows', () => {
     assert.equal(all[0].name,'0000');
   }
 });
+
+const node = Object.freeze({project_id:'p', source:'kubernetes/core/v1/node.status', resource:Object.freeze({kind:'Node',name:'worker',cluster_id:'c',uid:'u',resource_version:'10'})});
+const gpu = Object.freeze({...node,resource:Object.freeze({kind:'NodeGPUResource',name:'worker/nvidia.com/gpu',cluster_id:'c',node_uid:'u',resource_version:'11'}),reported_quantity:Object.freeze({resource_name:'nvidia.com/gpu',capacity:'0',allocatable:'0'})});
+const withResource = (item, fields) => ({...item,resource:{...item.resource,...fields}});
+test('UID rather than display name; explicit zero and differing revision preserved',()=>{assert.deepEqual(relatedGPUReports(node,[node,gpu,withResource(gpu,{node_uid:'old'})]),[gpu]);assert.equal(relatedGPUReports(node,[gpu])[0],gpu);assert.equal(gpu.reported_quantity.capacity,'0');});
+test('project, cluster, namespace, source, kind and absent UID fail closed',()=>{const invalid=[{...gpu,project_id:'other'},withResource(gpu,{cluster_id:'other'}),withResource(gpu,{namespace:'other'}),{...gpu,source:'synthetic/demo'},withResource(gpu,{kind:'Node'}),withResource(gpu,{node_uid:undefined})];assert.deepEqual(relatedGPUReports(node,invalid),[]);assert.deepEqual(relatedGPUReports(withResource(node,{uid:undefined}),[gpu]),[]);assert.deepEqual(relatedGPUReports({...node,source:''},[{...gpu,source:''}]),[]);});
+test('node identity replacement removes former GPU association even under same name',()=>{assert.deepEqual(relatedGPUReports(withResource(node,{uid:'new'}),[gpu]),[]);});
+test('pagination or exact filter selects nodes only; related report comes from entire verified snapshot',()=>{const nodes=Object.freeze(Array.from({length:103},(_,i)=>Object.freeze({...node,resource:Object.freeze({...node.resource,name:'worker-'+String(i).padStart(3,'0'),uid:'u-'+i})})));const reports=Object.freeze(nodes.map((n,i)=>Object.freeze({...gpu,resource:Object.freeze({...gpu.resource,name:n.resource.name+'/nvidia.com/gpu',node_uid:n.resource.uid,resource_version:String(i+100)})})));const snapshot=Object.freeze([...nodes,...reports]);const rows=nodes.map(n=>({item:n,name:n.resource.name,cluster:n.resource.cluster_id,status:'AVAILABLE',search:[n.resource.uid]}));let all=[];for(let p=1;p<=11;p++){const page=selectResourceRows(rows,{query:'',status:'all',descending:false,page:p,pageSize:10});for(const row of page.rows){const matches=relatedGPUReports(row.item,snapshot);assert.equal(matches.length,1);assert.equal(matches[0].resource.node_uid,row.item.resource.uid);all.push(row.item.resource.uid);}}assert.equal(new Set(all).size,103);assert.equal(all.length,103);});
+test('same UID in unrelated scope never appears in paginated detail',()=>{const snapshot=[node,gpu,{...gpu,project_id:'foreign'},withResource(gpu,{cluster_id:'foreign'}),{...gpu,source:'foreign'}];const selected=selectResourceRows([{item:node,name:'worker',cluster:'c',status:'AVAILABLE',search:['u']}],{query:'u',cluster:'c',status:'AVAILABLE',descending:false,page:1,pageSize:20});assert.deepEqual(relatedGPUReports(selected.rows[0].item,snapshot),[gpu]);});
