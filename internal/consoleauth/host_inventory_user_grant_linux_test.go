@@ -139,10 +139,12 @@ func TestHostInventoryUserGrantFile(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			source, err := newHostInventoryUserGrantFile(path, uid, gid, binding, "cluster-a", func() time.Time { return now })
-			if err != nil {
-				t.Fatal(err)
+			// Same-process fixtures exercise file and data checks, not the
+			// independently deployed process. The real constructor rejects this.
+			if _, err := newHostInventoryUserGrantFile(path, uint32(os.Geteuid()), uint32(os.Getegid()), binding, "cluster-a", func() time.Time { return now }); err == nil {
+				t.Fatal("same-process grant publisher accepted")
 			}
+			source := &hostInventoryUserGrantFile{path: path, publisherUID: uid, readerGID: gid, binding: binding, clusterScope: "cluster-a", now: func() time.Time { return now }}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			if name == "cancelled" {

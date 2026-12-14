@@ -75,10 +75,9 @@ func TestHostInventoryUserGrantMTLSPublication(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			source, err := newHostInventoryUserGrantFile(path, uint32(os.Geteuid()), uint32(os.Getegid()), binding, "cluster-a", func() time.Time { return now })
-			if err != nil {
-				t.Fatal(err)
-			}
+			// In-process publisher fixture; deployment process admission is
+			// separately checked and must not allow this shared identity.
+			source := &hostInventoryUserGrantFile{path: path, publisherUID: uint32(os.Geteuid()), readerGID: uint32(os.Getegid()), binding: binding, clusterScope: "cluster-a", now: func() time.Time { return now }}
 			cfg := sessionConfig(t, func() time.Time { return now })
 			m := &Manager{cfg: cfg, originHost: "ccp.example.test", sessions: make(map[[32]byte]storedSession)}
 			login := response(http.HandlerFunc(m.login), tlsRequest("POST", "/api/v1/console/login", cfg.Origin, `{"username":"admin","password":"this-is-a-long-test-password"}`))

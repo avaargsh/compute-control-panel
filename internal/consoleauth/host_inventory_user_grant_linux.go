@@ -45,7 +45,8 @@ type hostInventoryUserGrantFile struct {
 }
 
 func newHostInventoryUserGrantFile(path string, publisherUID, readerGID uint32, binding pd.InventoryPoolBinding, clusterScope string, now func() time.Time) (*hostInventoryUserGrantFile, error) {
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path || now == nil {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || now == nil ||
+		!hostInventoryGrantReaderProcessAllowed(publisherUID, readerGID) {
 		return nil, errHostInventoryUserGrant
 	}
 	if _, err := pd.HostInventoryBindingDigest(binding, clusterScope); err != nil {
