@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { App } from "./App";
 
@@ -863,5 +863,118 @@ describe("converged resource table", () => {
     expect(screen.queryByText("demo-worker-01")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "重置筛选" }));
     expect(screen.getByText("demo-worker-01")).toBeInTheDocument();
+  });
+});
+
+describe("Host Inventory live page", () => {
+  const endpoint = "/api/v1/console/host-inventory";
+  const scope = {
+    tenant_id: "tenant-fixture", project_id: liveSession.project_id, pool_id: "pool-fixture",
+    provider_id: "provider-fixture", cluster_scope: "cluster-fixture", cluster_uid: "cluster-uid-fixture",
+    model_id: "model-fixture", gpu_id: "gpu-fixture", shape_id: "shape-fixture", fabric_id: "fabric-fixture",
+  };
+  function evidence(expired = false) {
+    const now = Date.now();
+    const stamp = (delta: number) => new Date(now + delta).toISOString();
+    const expiry = stamp(expired ? -1000 : 60000);
+    return {
+      kind: "AUTHORIZED_HOST_LIVENESS_EVIDENCE", physical_gpu_verified: false,
+      expires_at: expiry,
+      items: [{
+        host_id: "host-private-fixture", provider_id: scope.provider_id, cluster_scope: scope.cluster_scope,
+        node_uid: "node-private-fixture", node_resource_version: "42", lease_uid: "lease-private-fixture",
+        lease_resource_version: "43", last_recorded_at: stamp(-3000), observed_at: stamp(-2000), expires_at: expiry,
+      }],
+    };
+  }
+  function hostFetcher(options: { enabled?: boolean; expired?: boolean } = {}) {
+    vi.stubGlobal("crypto", { subtle: { digest: async () => new Uint8Array(32).buffer } });
+    const session = options.enabled === false ? liveSession : { ...liveSession, host_inventory_scope: scope };
+    const fetcher = vi.fn(async (path: string, _init?: RequestInit) => {
+      if (path === "/api/v1/console/session") return response(session);
+      if (path === "/api/v1/observations") return response(liveSnapshot);
+      if (path === endpoint) return response(evidence(options.expired));
+      throw new Error("Unexpected endpoint: " + path);
+    });
+    vi.stubGlobal("fetch", fetcher);
+    return fetcher;
+  }
+  async function openHosts() {
+    renderConsole("live");
+    await screen.findByText("Live 会话与项目范围已验证");
+    fireEvent.click(screen.getByRole("button", { name: /Clusters/ }));
+    return screen.getByRole("button", { name: "读取主机资产" });
+  }
+
+  it("never offers a Host Inventory read from Demo", async () => {
+    const fetcher = vi.fn().mockResolvedValue(response(demoSnapshot));
+    vi.stubGlobal("fetch", fetcher);
+    renderConsole("demo");
+    await screen.findByText("Demo 数据已加载");
+    fireEvent.click(screen.getByRole("button", { name: /Clusters/ }));
+    expect(screen.queryByRole("button", { name: "读取主机资产" })).not.toBeInTheDocument();
+    expect(fetcher.mock.calls.some(([path]) => path === endpoint)).toBe(false);
+  });
+
+  it("reads scoped evidence only after an explicit live action, then withdraws on navigation", async () => {
+    const fetcher = hostFetcher();
+    const read = await openHosts();
+    expect(fetcher.mock.calls.some(([path]) => path === endpoint)).toBe(false);
+    fireEvent.click(read);
+    expect(await screen.findByText("host-private-fixture")).toBeInTheDocument();
+    expect(screen.getByText("node-private-fixture")).toBeInTheDocument();
+    expect(screen.getByText("lease-private-fixture")).toBeInTheDocument();
+    expect(fetcher.mock.calls.filter(([path]) => path === endpoint)).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: /Dashboard/ }));
+    expect(screen.queryByText("host-private-fixture")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Clusters/ }));
+    expect(screen.queryByText("host-private-fixture")).not.toBeInTheDocument();
+    expect(fetcher.mock.calls.filter(([path]) => path === endpoint)).toHaveLength(1);
+  });
+
+  it("does not request the evidence endpoint when trusted session scope is absent", async () => {
+    const fetcher = hostFetcher({ enabled: false });
+    fireEvent.click(await openHosts());
+    await screen.findByText("主机资产未启用");
+    expect(fetcher.mock.calls.some(([path]) => path === endpoint)).toBe(false);
+    expect(screen.queryByText("host-private-fixture")).not.toBeInTheDocument();
+  });
+
+  it("never displays expired evidence returned by the authorized endpoint", async () => {
+    hostFetcher({ expired: true });
+    fireEvent.click(await openHosts());
+    await screen.findByText("诊断代码：HOST_INVENTORY_INVALID");
+    expect(screen.queryByText("host-private-fixture")).not.toBeInTheDocument();
+    expect(screen.queryByText("lease-private-fixture")).not.toBeInTheDocument();
+  });
+
+  it("withdraws existing host identities on observation refresh", async () => {
+    hostFetcher();
+    fireEvent.click(await openHosts());
+    await screen.findByText("host-private-fixture");
+    fireEvent.click(screen.getByRole("button", { name: "刷新观察" }));
+    await screen.findByText("Live 会话与项目范围已验证");
+    expect(screen.queryByText("host-private-fixture")).not.toBeInTheDocument();
+    expect(screen.queryByText("lease-private-fixture")).not.toBeInTheDocument();
+  });
+
+  it("aborts a pending host read on pagehide and never publishes a late result", async () => {
+    const fetcher = hostFetcher();
+    const read = await openHosts();
+    let finish!: (value: Response) => void;
+    let signal: AbortSignal | null | undefined;
+    const normal = fetcher.getMockImplementation()!;
+    fetcher.mockImplementation((path: string, init?: RequestInit) => {
+      if (path !== endpoint) return normal(path, init);
+      signal = init?.signal;
+      return new Promise<Response>((resolve) => { finish = resolve; });
+    });
+    fireEvent.click(read);
+    await waitFor(() => expect(finish).toBeTypeOf("function"));
+    fireEvent(window, new Event("pagehide"));
+    expect(signal?.aborted).toBe(true);
+    await act(async () => { finish(response(evidence())); });
+    expect(screen.queryByText("host-private-fixture")).not.toBeInTheDocument();
+    expect(screen.queryByText("lease-private-fixture")).not.toBeInTheDocument();
   });
 });

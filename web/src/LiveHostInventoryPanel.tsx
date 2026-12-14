@@ -57,13 +57,13 @@ export function LiveHostInventoryPanel({ session, onAuthorityFailure }: {
       if (!gate.finish(active)) return;
       setPending(false);
       if (next.state === "NOT_ENABLED") {
-        setStatus("主机资产来源未启用");
+        setStatus("主机资产未启用");
         return;
       }
       const input = { session: next.session, evidence: next, now: new Date().toISOString() };
       const delay = hostInventoryDisplayDelay(input);
       if (delay === undefined || delay <= 0 || document.visibilityState !== "visible") {
-        setStatus("主机证据未验证或已失效");
+        setStatus("诊断代码：HOST_INVENTORY_INVALID");
         return;
       }
       setView(input);
@@ -83,7 +83,7 @@ export function LiveHostInventoryPanel({ session, onAuthorityFailure }: {
 
   return <>
     <div className="panel">
-      <button className="secondary-button" type="button" disabled={pending} onClick={() => void read()}>读取主机证据</button>
+      <button className="secondary-button" type="button" disabled={pending} onClick={() => void read()}>读取主机资产</button>
       <p role="status">{status}</p>
     </div>
     <HostInventoryPanel {...view} now={new Date().toISOString()} />
