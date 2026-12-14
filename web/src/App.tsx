@@ -23,7 +23,7 @@ import { workloadAccess } from "./workload-access";
 import { SetupDiagnostics } from "./SetupDiagnostics";
 import { GPUReferencePanel } from "./GPUReferencePanel";
 import { HostInventoryReader } from "./HostInventoryReader";
-import { relatedGPUReports, relatedNodeForGPUReport } from "./node-detail";
+import { hasAmbiguousNodeIdentity, relatedGPUReports, relatedNodeForGPUReport } from "./node-detail";
 import { selectResourceRows, observationSearchFields, observationFacetOptions, resourcePageSizes, defaultResourcePageSize } from "./resource-list";
 import { resolveConsoleMode, type ConsoleMode } from "./console-mode";
 import { parseRFC3339Nano } from "./timestamp";
@@ -305,6 +305,7 @@ function ResourceListControls({ list, showResourceType = false }: { list: Return
 
 function NodeEvidence({ item, items }: { item: ObservationItem; items: ObservationItem[] }) {
   const freshness = deriveFreshness(item, new Date());
+  const ambiguous = hasAmbiguousNodeIdentity(item, items);
   const reports = relatedGPUReports(item, items);
   return (
     <details className="node-evidence">
@@ -316,8 +317,8 @@ function NodeEvidence({ item, items }: { item: ObservationItem; items: Observati
       <div className="cell-subtitle">观察新鲜度：{freshness}</div>
       <div className="cell-subtitle">节点观察时间：{formatTime(item.observed_at)}</div>
       <div className="cell-subtitle">节点有效截止：{formatTime(item.expires_at)}</div>
-      <div className="cell-subtitle">同项目、集群、来源及 Node UID 的 GPU 上报：{reports.length} 条</div>
-      {reports.length === 0 ? <div className="cell-subtitle">未取得可关联的 GPU 上报，不代表没有 GPU。</div> :
+      {!ambiguous && <div className="cell-subtitle">同项目、集群、来源及 Node UID 的 GPU 上报：{reports.length} 条</div>}
+      {ambiguous ? <div className="cell-subtitle">Node UID 身份冲突，拒绝关联 GPU 上报。</div> : reports.length === 0 ? <div className="cell-subtitle">未取得可关联的 GPU 上报，不代表没有 GPU。</div> :
         <ul className="node-related-reports">
           {reports.map(report => {
             const evidence = deriveGPUReportEvidence(report);

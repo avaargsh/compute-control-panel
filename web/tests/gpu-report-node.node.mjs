@@ -35,3 +35,19 @@ test('rejects ambiguous matching Node identity rather than picking the first', (
   assert.deepEqual(detail.relatedNodeForGPUReport(gpu, [node, other]), { kind: 'AMBIGUOUS' });
   assert.deepEqual(detail.relatedNodeForGPUReport(gpu, [other, node]), { kind: 'AMBIGUOUS' });
 });
+
+test('suppresses forward GPU evidence for every conflicting scoped Node', () => {
+  const other = patch(node, { name: 'another-worker', resource_version: '12' });
+  for (const items of [[node, other, gpu], [other, gpu, node]]) {
+    for (const candidate of [node, other]) {
+      assert.deepEqual(detail.relatedGPUReports(candidate, items), []);
+      assert.equal(detail.hasAmbiguousNodeIdentity(candidate, items), true);
+    }
+  }
+});
+test('does not treat foreign scope or recreated UID as a Node identity conflict', () => {
+  const items = [node, gpu, { ...node, project_id: 'other' }, patch(node, { cluster_id: 'other' }),
+    patch(node, { namespace: 'other' }), { ...node, source: 'other' }, patch(node, { uid: 'uid-b' })];
+  assert.equal(detail.hasAmbiguousNodeIdentity(node, items), false);
+  assert.deepEqual(detail.relatedGPUReports(node, items), [gpu]);
+});

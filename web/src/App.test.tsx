@@ -1061,3 +1061,15 @@ it("refuses ambiguous Node UID matches in GPU report evidence", async () => {
   expect(screen.queryByText(/关联 Node RV：/)).not.toBeInTheDocument();
   expect(screen.queryByText("关联 Node 观察：conflicting-worker")).not.toBeInTheDocument();
 });
+
+it("suppresses forward GPU evidence for both conflicting Nodes", async () => {
+  const node = demoSnapshot.items[0];
+  const other = { ...node, resource: { ...node.resource, name: "conflicting-worker" } };
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ ...demoSnapshot, items: [node, other, demoSnapshot.items[1]] })));
+  renderConsole("demo");
+  await screen.findByText("Demo 数据已加载");
+  fireEvent.click(screen.getByRole("button", { name: /Clusters/ }));
+  expect(screen.getAllByText("Node UID 身份冲突，拒绝关联 GPU 上报。")).toHaveLength(2);
+  expect(screen.queryByText(/同项目、集群、来源及 Node UID 的 GPU 上报/)).not.toBeInTheDocument();
+  expect(screen.queryByText("Capacity：0 · Allocatable：0")).not.toBeInTheDocument();
+});
