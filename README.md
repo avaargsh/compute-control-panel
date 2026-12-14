@@ -4,7 +4,7 @@ Go-based Compute Control Plane for self-hosted, Kubernetes-first heterogeneous c
 
 ## Try the local Demo
 
-The synthetic-only Dashboard, Clusters and GPUs preview is available on `main`. It needs a Go toolchain matching `go.mod` (Go 1.27.0 or newer), but no Kubernetes cluster, GPU, PostgreSQL or cloud credentials. GitHub Go validation pins Go 1.27.4 with `GOTOOLCHAIN=local`.
+The synthetic-only Dashboard, Clusters and GPUs preview is available on `main`. It needs a Go toolchain matching `go.mod` (Go 1.27.0 or newer), but no Kubernetes cluster, GPU, PostgreSQL or cloud credentials. GitHub Go validation pins Go 1.27.5 with `GOTOOLCHAIN=local`.
 
 ```bash
 make demo
@@ -58,7 +58,7 @@ checks are in the [Candidate bundle guide](docs/operations/CANDIDATE-BUNDLE.md).
 - A clean Git checkout. Any tracked change or untracked file stops it with `candidate packaging requires a clean source checkout`.
 - No `bin/` directory. `make clean` deletes `bin/` only.
 - No existing `dist/ccp-candidate-<full SHA>-linux-<arch>.tar.gz` or adjacent `.sha256` file. `make clean` does not delete `dist/`. An existing pair stops the build with `candidate bundle already exists; refusing to overwrite`. Remove that pair before rebuilding the same revision.
-- A native Linux Go toolchain on `PATH` that satisfies `go.mod` (Go 1.27.0 or newer). The Makefile sets `GOTOOLCHAIN=local` and does not download another toolchain. GitHub Go validation pins Go 1.27.4. Go 1.22.2 stops before any binary is linked (example Makefile line updated to the current recipe):
+- A native Linux Go toolchain on `PATH` that satisfies `go.mod` (Go 1.27.0 or newer). The Makefile sets `GOTOOLCHAIN=local` and does not download another toolchain. GitHub Go validation pins Go 1.27.5. Go 1.22.2 stops before any binary is linked (example Makefile line updated to the current recipe):
 
 ```text
 go: go.mod requires go >= 1.27.0 (running go 1.22.2; GOTOOLCHAIN=local)

@@ -11,6 +11,17 @@ on:
       - 'internal/store/postgres/host_*.go'
       - 'internal/store/postgres/pool_*.go'
       - 'internal/httpapi/compute_pool*.go'
+      - 'internal/httpapi/host_inventory*.go'
+      - 'internal/consoleauth/host_inventory*.go'
+      - 'cmd/ccp-console/host_inventory*.go'
+      - 'cmd/ccp-console/main.go'
+      - 'internal/consoleauth/handler.go'
+      - 'web/src/HostInventoryReader.tsx'
+      - 'web/src/host-inventory-reader.test.tsx'
+      - 'web/src/host-inventory*.ts'
+      - 'web/src/HostInventoryPanel.tsx'
+      - 'web/src/host-inventory-panel.test.tsx'
+      - 'web/tests/host-inventory*.node.mjs'
       - 'internal/httpapi/spiffe_auth.go'
       - 'internal/store/postgres/identity.go'
       - 'internal/capacity/pd/**'
@@ -50,11 +61,11 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6 immutable commit
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
       - name: Assert patched Go toolchain
         run: |
-          test "$(go env GOVERSION)" = "go1.27.4"
+          test "$(go env GOVERSION)" = "go1.27.5"
           go version
       - name: Provision dedicated database roles in disposable CI database
         env:

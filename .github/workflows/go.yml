@@ -58,11 +58,11 @@ jobs:
           printf 'verified_integration_sha=%s\n' "$actual"
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6, immutable commit
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
       - name: Assert patched Go toolchain
         run: |
-          test "$(go env GOVERSION)" = "go1.27.4"
+          test "$(go env GOVERSION)" = "go1.27.5"
           go version
       - name: Check Go formatting
         shell: bash
@@ -327,6 +327,32 @@ jobs:
           grep -F 'pool_identity_preflight=PASS postgres=real paired_logins=verified admin=denied swapped=denied reused=denied column_write=denied delegate=denied audit_read=denied pool_execute=denied membership=denied missing_read=denied restored=accepted' "$log"
           grep -Eq '^--- PASS: TestComputePoolRestrictedLoginPostgres ' "$log"
           if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
+      - name: Require independent Host Inventory grant DAC fixture (no skip)
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          bash -n scripts/host-inventory-grant-dac-smoke.sh
+          sudo -n bash scripts/host-inventory-grant-dac-smoke.sh | tee "$log"
+          grep -Fx 'grant_dac_smoke=PASS cases=10 production=false' "$log"
+          test "$(grep -c '^PASS ' "$log")" -eq 10
+      - name: Require Host Inventory file grant and mTLS publication regressions (no skip)
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          go test -race -count=1 -v -run '^(TestHostInventoryUserGrantFile|TestHostInventoryUserGrantMTLSPublication|TestHostInventoryGrantProcessPolicy|TestHostInventoryRouteDisabledByDefault|TestHostInventoryMountRejectsIncompleteConfig)$' ./internal/consoleauth | tee "$log"
+          grep -Eq '^--- PASS: TestHostInventoryUserGrantFile ' "$log"
+          grep -Eq '^--- PASS: TestHostInventoryUserGrantMTLSPublication ' "$log"
+          for name in TestHostInventoryGrantProcessPolicy TestHostInventoryRouteDisabledByDefault TestHostInventoryMountRejectsIncompleteConfig; do
+            grep -Eq "^--- PASS: ${name} " "$log"
+          done
+          for mode in setuid setgid sticky; do
+            grep -Eq "^[[:space:]]*--- PASS: TestHostInventoryUserGrantFile/${mode} " "$log"
+          done
+          if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
       - name: Static analysis
         run: go vet ./...
       - name: Race-enabled tests
@@ -456,11 +482,11 @@ jobs:
           printf 'checked_out_release_fence_source_sha=%s\n' "$actual"
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6, immutable commit
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
       - name: Assert patched Go toolchain
         run: |
-          test "$(go env GOVERSION)" = "go1.27.4"
+          test "$(go env GOVERSION)" = "go1.27.5"
           go version
       - name: Verify module checksums
         run: go mod verify
@@ -1060,14 +1086,14 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6 immutable commit
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
       - name: Build exact-source standalone authority
         shell: bash
         run: |
           set -euo pipefail
           test "$(git rev-parse --verify HEAD)" = "$EXPECTED_SOURCE_SHA"
-          test "$(go env GOVERSION)" = go1.27.4
+          test "$(go env GOVERSION)" = go1.27.5
           go mod download
           go mod verify
           git diff --exit-code -- go.mod go.sum

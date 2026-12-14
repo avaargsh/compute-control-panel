@@ -56,7 +56,7 @@ jobs:
           node-version: '22'
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6 immutable commit
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
       - name: Verify exact integration commit
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -111,6 +111,7 @@ jobs:
             "$installed/bin/$binary" -version | grep -F "(commit $GITHUB_SHA,"
           done
           GOTOOLCHAIN=local go test -mod=readonly -tags ccp_react -race -count=1 ./internal/consoleui -run '^TestEmbeddedReactAssets$'
+          GOTOOLCHAIN=local go test -mod=readonly -tags ccp_react -race -count=1 -v ./cmd/ccp-console -run '^TestReactLiveConsoleGPUReferenceCredentialBoundary$'
       - name: Exercise React with the HTTPS fixture and actual Go Live process
         run: |
           set -euo pipefail
@@ -125,7 +126,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(go env GOVERSION)" = go1.27.4
+          test "$(go env GOVERSION)" = go1.27.5
           export CCP_TEST_CHROME="$(command -v google-chrome || command -v chromium)"
           log="$(mktemp)"
           trap 'rm -f "$log"' EXIT
@@ -135,6 +136,12 @@ jobs:
           grep -Eq '^--- PASS: TestReactLiveConsoleChromium ' "$log"
           grep -Fq 'react_go_demo=PASS source=synthetic handler=actual physical_gpu=false' "$log"
           grep -Fq 'react_go_live=PASS handler=actual auth=actual inventory=https-fixture expiry=verified physical_gpu=false' "$log"
+          go test -mod=readonly -race -count=1 -timeout=120s -v ./cmd/ccp-console -run '^TestReactLiveGPUReferencesChromium$' | tee "$log"
+          grep -Eq '^--- PASS: TestReactLiveGPUReferencesChromium ' "$log"
+          grep -Fq 'react_gpu_reference_browser=PASS auth=actual reference=fixture positive=verified denial=verified expiry=verified logout=401 physical_gpu=false' "$log"
+          go test -mod=readonly -race -count=1 -timeout=120s -v ./internal/consoleauth -run '^TestReactLiveHostInventoryChromium$' | tee "$log"
+          grep -Eq '^--- PASS: TestReactLiveHostInventoryChromium ' "$log"
+          grep -Fq 'react_host_inventory_browser=PASS auth=actual grant_file=fixture mtls=actual service=fixture positive=verified empty=verified expiry=verified revocation=verified logout=401 physical_gpu=false' "$log"
       - name: Exercise standalone embedded binaries without the generated frontend on disk
         working-directory: .
         run: |

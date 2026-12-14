@@ -3,7 +3,7 @@ name: Kueue real-controller kind smoke (no GPU readiness claim)
 on:
   pull_request:
     # Keep reviewed stacked targets; v0.2 must exercise Kueue against v0.1 delivery.
-    branches: [main, "feat/native-gpu-observation-20261201", "integration/product-stack-20261201", "integration/gpu-reference-session-20261201", "staging/pool-kind-acceptance-20261202", "integration/v0.1-delivery-20261203", "integration/v0.2-host-runtime-consolidated-20261203", "feat/react-console-vite-20261204"]
+    branches: [main, "feat/native-gpu-observation-20261201", "integration/product-stack-20261201", "integration/gpu-reference-session-20261201", "staging/pool-kind-acceptance-20261202", "integration/v0.1-delivery-20261203", "test/portal-scoped-reference-entry-20261214", "test/portal-reference-kind-positive-20261214", "integration/portal-p0-gpu-reference-20261214", "integration/portal-setup-gpu-facet-convergence-20261214", "integration/portal-unified-delivery-20261214", "integration/portal-node-evidence-list-20261214", "fix/p02-host-inventory-full-scope-20261214", "test/portal-host-inventory-source-binding-20261214", "feat/portal-resource-search-20261214", "feat/react-console-vite-20261204", "integration/v0.2-host-runtime-consolidated-20261203", "integration/p02-host-inventory-portal-20261214", "fix/p02-host-inventory-scope-fence-20261214", "feat/p02-host-inventory-mtls-transport-20261214", "feat/p02-host-inventory-console-authorization-20261214", "test/portal-host-inventory-mtls-publication-20261214", "fix/portal-host-inventory-bound-transport-20261214", "feat/portal-host-inventory-session-ui-20261214", "feat/portal-host-inventory-user-grant-file-20261214", "fix/portal-host-inventory-credential-path-20261214"]
     types: [opened, synchronize, reopened, ready_for_review, edited]
   push:
     branches: [main]
@@ -43,6 +43,8 @@ on:
       - 'cmd/ccp-console/**'
       - 'internal/httpapi/gpu_reference_read*.go'
       - 'scripts/podresources_identity_kind_smoke.sh'
+      - 'internal/consoleui/react*.go'
+      - 'web/**'
       - 'internal/store/postgres/pd_*.go'
       - 'cmd/pd-jobset-provider-smoke/**'
       - 'cmd/ccp-pd-cleanup/**'
@@ -127,12 +129,22 @@ jobs:
           printf 'verified_disposable_smoke_source_sha=%s\n' "$actual"
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6 immutable commit
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
       - name: Assert patched Go toolchain
         run: |
-          test "$(go env GOVERSION)" = "go1.27.4"
+          test "$(go env GOVERSION)" = "go1.27.5"
           go version
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # immutable
+        with:
+          node-version: '22'
+      - name: Build locked React assets for installed scoped reference probe
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm audit --audit-level=high
+          npm run build
+          git diff --exit-code -- package-lock.json
       - name: Install kind v0.30.0 (module-verified)
         run: |
           go install sigs.k8s.io/kind@v0.30.0
@@ -166,6 +178,8 @@ jobs:
         env:
           CCP_DISPOSABLE_KIND_SMOKE: '1'
           CCP_PD_CANDIDATE_OUTPUT: ${{ runner.temp }}/ccp-pd-cleanup-candidate
+          # Every required run of this workflow version must prove the tagged entry.
+          CCP_IDENTITY_REQUIRE_REACT: '1'
         run: bash scripts/kueue_kind_smoke.sh
       - name: Verify exact image archive reload, linked Go SBOM and vulnerability gate
         env:
