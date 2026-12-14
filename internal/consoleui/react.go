@@ -19,16 +19,26 @@ var reactAssetName = regexp.MustCompile(`^[A-Za-z0-9_-]+\.(js|css)$`)
 // The caller explicitly selects the mode and supplies trusted build assets.
 // The legacy packaged UI is selected independently.
 func ReactHandler(originHost, mode string, assets fs.FS, api http.Handler) (http.Handler, error) {
-	return reactHandler(originHost, mode, assets, api, false)
+	return reactHandler(originHost, mode, assets, api, false, false)
 }
 
 // ReactHandlerWithGPUReferences delegates the optional reference route only for
 // an explicitly selected Live console. The caller still owns source and auth.
 func ReactHandlerWithGPUReferences(originHost, mode string, assets fs.FS, api http.Handler) (http.Handler, error) {
-	return reactHandler(originHost, mode, assets, api, true)
+	return reactHandler(originHost, mode, assets, api, true, false)
 }
 
-func reactHandler(originHost, mode string, assets fs.FS, api http.Handler, references bool) (http.Handler, error) {
+// ReactHandlerWithHostInventory delegates the optional browser endpoint only
+// in Live mode. GPU references remain independently selected. The underlying
+// API retains all authentication, authorization and evidence validation.
+func ReactHandlerWithHostInventory(originHost, mode string, assets fs.FS, api http.Handler, references bool) (http.Handler, error) {
+	return reactHandler(originHost, mode, assets, api, references, true)
+}
+
+func reactHandler(originHost, mode string, assets fs.FS, api http.Handler, references, hosts bool) (http.Handler, error) {
+	if hosts && mode != "live" {
+		return nil, errors.New("Host Inventory requires explicit Live React console")
+	}
 	if references && mode != "live" {
 		return nil, errors.New("GPU references require explicit Live React console")
 	}
@@ -96,6 +106,11 @@ func reactHandler(originHost, mode string, assets fs.FS, api http.Handler, refer
 		case "/api/v1/observations":
 			api.ServeHTTP(w, r)
 			return
+		case "/api/v1/console/host-inventory":
+			if hosts {
+				api.ServeHTTP(w, r)
+				return
+			}
 		case "/api/v1/gpu-references":
 			if references {
 				api.ServeHTTP(w, r)

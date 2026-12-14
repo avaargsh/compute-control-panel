@@ -84,6 +84,12 @@ func NewHandlerWithGPUReferences(cfg Config, reader httpapi.ObservationReader, r
 }
 
 func newHandler(cfg Config, reader httpapi.ObservationReader, references *gpuReferenceBinding) (http.Handler, error) {
+	return newHandlerWithHostInventory(cfg, reader, references, nil)
+}
+
+// Only trusted internal composition may supply a Host Inventory mount factory.
+// Public constructors retain the same HTTPS/session boundary.
+func newHandlerWithHostInventory(cfg Config, reader httpapi.ObservationReader, references *gpuReferenceBinding, hostInventory func(*Manager) (http.Handler, error)) (http.Handler, error) {
 	// Interfaces may contain a typed-nil Reader. Such an implementation can
 	// pass a plain nil check and panic only when an authenticated read occurs.
 	readerMissing := reader == nil
@@ -137,6 +143,16 @@ func newHandler(cfg Config, reader httpapi.ObservationReader, references *gpuRef
 			return nil, err
 		}
 		mux.Handle("/api/v1/gpu-references", handler)
+	}
+	if hostInventory != nil {
+		handler, err := hostInventory(m)
+		if err != nil {
+			return nil, err
+		}
+		if handler == nil {
+			return nil, errors.New("console host inventory handler unavailable")
+		}
+		mux.Handle(consoleHostInventoryPath, handler)
 	}
 	mux.HandleFunc("POST /api/v1/console/login", m.login)
 	mux.HandleFunc("POST /api/v1/console/logout", m.logout)
