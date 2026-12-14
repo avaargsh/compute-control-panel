@@ -105,6 +105,7 @@ class WorkflowTriggerTest(unittest.TestCase):
                 self.assertIn(target, branches)
         self.assertIn("    branches: [main]\n", push)
 
+
     def test_host_inventory_publication_triggers_real_kind_acceptance(self):
         inventory = (WORKFLOW.parent / "inventory-kind-smoke.yml").read_text(encoding="utf-8")
         pr = inventory.split("  pull_request:\n", 1)[1].split("  workflow_dispatch:\n", 1)[0]
