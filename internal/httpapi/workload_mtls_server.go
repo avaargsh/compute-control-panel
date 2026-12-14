@@ -21,13 +21,15 @@ type WorkloadMTLSOptions struct {
 }
 
 // WorkloadMTLSDependencies reuses the existing Workload API contracts.
-// Authenticators in the three route dependencies must be unset: the server
+// Authenticators in all route dependencies must be unset: the server
 // constructs a single SPIFFE authenticator backed by IdentityResolver.
 type WorkloadMTLSDependencies struct {
 	IdentityResolver WorkloadIdentityResolver
 	Create           WorkloadCreateDependencies
 	Read             WorkloadReadDependencies
 	Delete           WorkloadDeleteDependencies
+	// List is opt-in; nil retains the existing collection POST-only API.
+	List *WorkloadListDependencies
 }
 
 // NewWorkloadMTLSServer prepares an explicitly configured HTTPS server, not
@@ -63,6 +65,18 @@ func NewWorkloadMTLSServer(ready *atomic.Bool, deps WorkloadMTLSDependencies, op
 	api, err := NewWorkloadAPIHandler(deps.Create, deps.Read, deps.Delete)
 	if err != nil {
 		return nil, err
+	}
+	if deps.List != nil {
+		list := *deps.List
+		if list.Authenticator != nil {
+			return nil, errors.New("workload HTTPS constructs its own SPIFFE authenticator")
+		}
+		list.Authenticator = auth
+		listHandler, err := NewWorkloadListHandler(list)
+		if err != nil {
+			return nil, err
+		}
+		api = withWorkloadListRoute(api, listHandler)
 	}
 	admit := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !ready.Load() {
