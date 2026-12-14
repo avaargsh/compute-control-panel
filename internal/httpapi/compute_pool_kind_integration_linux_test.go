@@ -293,6 +293,10 @@ func TestKindComputePoolHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	expectedHostBinding, err := pd.HostInventoryBindingDigest(pool, clusterScope)
+	if err != nil {
+		t.Fatal(err)
+	}
 	hostServer, hostClient := newProviderManagementTLSTestClient(t, hostHandler, subject)
 	unknownHost, unknownHostClient := newProviderManagementTLSTestClient(t, hostHandler, "spiffe://fixture/unregistered-"+suffix)
 	getHosts := func(s string, c *http.Client) (int, hostInventoryResponse) {
@@ -301,6 +305,8 @@ func TestKindComputePoolHTTP(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// Caller-controlled metadata cannot select a different service binding.
+		req.Header.Set(pd.HostInventoryBindingHeader, strings.Repeat("0", 64))
 		resp, err := c.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -314,6 +320,14 @@ func TestKindComputePoolHTTP(t *testing.T) {
 			if strings.Contains(string(body), private) {
 				t.Fatal("Host Inventory leaked private authorization or session identity")
 			}
+		}
+		bindings := resp.Header.Values(pd.HostInventoryBindingHeader)
+		if resp.StatusCode == http.StatusOK {
+			if len(bindings) != 1 || bindings[0] != expectedHostBinding {
+				t.Fatal("successful Host Inventory response lacks the exact trusted binding")
+			}
+		} else if len(bindings) != 0 {
+			t.Fatal("denied Host Inventory response published a binding")
 		}
 		var view hostInventoryResponse
 		if resp.StatusCode == http.StatusOK {
