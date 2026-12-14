@@ -21,7 +21,7 @@ func TestHostInventoryUserGrantFile(t *testing.T) {
 	principal := httpapi.WorkloadPrincipal{TenantID: "tenant-a", Subject: "ccp-console-admin:admin", Service: "console", ProjectIDs: []string{"project-a"}}
 	now := time.Date(2026, 12, 14, 0, 0, 2, 0, time.UTC)
 	grant := pd.PoolGrantSnapshot{GrantID: "user-grant-a", ClusterScope: "cluster-a", Subject: principal.Subject, Service: principal.Service, ProjectVersion: 1, PoolVersion: 1, ProviderVersion: 1, Fence: pd.InventoryRevisionFence{Scope: binding.Scope, ProviderID: binding.ProviderID, ClusterUID: binding.ClusterUID, PoolRevision: 1, TopologyRevision: 1}, ObservedAt: now, ExpiresAt: now.Add(10 * time.Second)}
-	for _, name := range []string{"positive", "revoked", "replaced", "expired", "future", "long-window", "stale", "wrong-project", "wrong-pool", "wrong-cluster-uid", "wrong-cluster-scope", "wrong-subject", "service-subject", "multiple-projects", "wrong-owner", "wrong-group", "group-write", "owner-only", "public-mode", "symlink", "parent-symlink", "hardlink", "fifo", "malformed", "duplicate", "unknown-field", "oversize", "cancelled"} {
+	for _, name := range []string{"positive", "revoked", "replaced", "expired", "future", "long-window", "stale", "wrong-project", "wrong-pool", "wrong-cluster-uid", "wrong-cluster-scope", "wrong-subject", "service-subject", "multiple-projects", "wrong-owner", "wrong-group", "group-write", "owner-only", "public-mode", "setuid", "setgid", "sticky", "symlink", "parent-symlink", "hardlink", "fifo", "malformed", "duplicate", "unknown-field", "oversize", "cancelled"} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, "grant.json")
@@ -97,6 +97,18 @@ func TestHostInventoryUserGrantFile(t *testing.T) {
 			if name == "public-mode" {
 				if err := os.Chmod(path, 0644); err != nil {
 					t.Fatal(err)
+				}
+			}
+			if mode, special := map[string]os.FileMode{"setuid": os.ModeSetuid, "setgid": os.ModeSetgid, "sticky": os.ModeSticky}[name]; special {
+				if err := os.Chmod(path, 0640|mode); err != nil {
+					t.Fatal(err)
+				}
+				info, err := os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if info.Mode()&mode != mode {
+					t.Fatal("fixture special permission bit not preserved")
 				}
 			}
 			if name == "symlink" {
