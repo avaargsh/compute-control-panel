@@ -11,7 +11,7 @@ ENV CGO_ENABLED=0 \
     GOTOOLCHAIN=local
 
 COPY go.mod go.sum ./
-RUN go mod download
+RUN test "$(go env GOVERSION)" = go1.27.5 && go mod download && go mod verify
 
 COPY . .
 ARG CCP_SOURCE_REVISION=unknown
