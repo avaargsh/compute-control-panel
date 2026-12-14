@@ -53,8 +53,8 @@ type storedSession struct {
 }
 
 type Manager struct {
-	cfg        Config
-	originHost string
+	cfg                Config
+	originHost         string
 	hostInventoryScope *hostInventorySessionScope
 
 	mu       sync.Mutex
@@ -348,9 +348,9 @@ func (m *Manager) sessionStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(struct {
-		Authenticated bool   `json:"authenticated"`
-		ProjectID     string `json:"project_id"`
-		CSRFToken     string `json:"csrf_token"`
+		Authenticated bool                       `json:"authenticated"`
+		ProjectID     string                     `json:"project_id"`
+		CSRFToken     string                     `json:"csrf_token"`
 		HostInventory *hostInventorySessionScope `json:"host_inventory,omitempty"`
 	}{
 		Authenticated: true, ProjectID: m.cfg.ProjectID, CSRFToken: session.csrf, HostInventory: m.hostInventorySessionMetadata(session),
