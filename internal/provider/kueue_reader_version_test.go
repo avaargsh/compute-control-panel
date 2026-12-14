@@ -126,6 +126,9 @@ func TestKueueV1Beta2CandidateCannotReadReleaseOrQueueAuthority(t *testing.T) {
 	if _, err = reader.ObservePairedPDAdmission(ctx, query); !errors.Is(err, ErrInvalidKueueObservation) {
 		t.Fatalf("unexpected paired admission result: %v", err)
 	}
+	if _, stage, err := reader.observeJob(ctx, observedJobQuery(), &Request{}); !errors.Is(err, ErrInvalidKueueObservation) || stage != KueueUnproven {
+		t.Fatalf("unexpected facility signing path result: stage=%v err=%v", stage, err)
+	}
 	if requests.Load() != 0 {
 		t.Fatalf("candidate performed %d authority reads", requests.Load())
 	}
