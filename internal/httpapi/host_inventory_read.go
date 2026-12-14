@@ -41,7 +41,7 @@ func NewHostInventoryReadHandler(d HostInventoryReadDependencies) (http.Handler,
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		if r.URL.Path != hostInventoryReadPath {
+		if r.URL.Path != hostInventoryReadPath || r.URL.RawPath != "" {
 			writeWorkloadAPIError(w, 404, "NOT_FOUND", "The endpoint was not found")
 			return
 		}
@@ -103,6 +103,12 @@ func NewHostInventoryReadHandler(d HostInventoryReadDependencies) (http.Handler,
 			writeWorkloadAPIError(w, 502, "HOST_INVENTORY_SOURCE_FAILED", "The host inventory source cannot be verified")
 			return
 		}
+		bindingDigest, err := pd.HostInventoryBindingDigest(d.Binding, final.ClusterScope)
+		if err != nil {
+			writeWorkloadAPIError(w, 502, "HOST_INVENTORY_SOURCE_FAILED", "The host inventory source cannot be verified")
+			return
+		}
+		w.Header().Set(pd.HostInventoryBindingHeader, bindingDigest)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(hostInventoryResponse{Kind: "AUTHORIZED_HOST_LIVENESS_EVIDENCE", Items: items, ExpiresAt: deadline.UTC()})
 	}), nil

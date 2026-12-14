@@ -44,7 +44,10 @@ try {
   await absent(matched);
   await click("退出登录");
   await contains("管理员登录");
-  await until(async () => (await status(path)) === 401, "server-side reference revocation");
+  // Poll the session, not the stateful reference fixture: a request racing
+  // logout could otherwise consume the fourth (expiry-triggering) source read.
+  await until(async () => (await status("/api/v1/console/session")) === 401, "server-side session revocation");
+  assert.equal(await status(path), 401);
   await login();
   // The fourth source read crosses the actual server-side session deadline.
   await read();

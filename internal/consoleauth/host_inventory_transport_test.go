@@ -51,6 +51,8 @@ func hostTransportTLS(t *testing.T) (*x509.CertPool, tls.Certificate, tls.Certif
 	return pool, issue(2, x509.ExtKeyUsageServerAuth), issue(3, x509.ExtKeyUsageClientAuth)
 }
 
+const fixtureHostBinding = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
 func TestHostInventoryTransport(t *testing.T) {
 	roots, server, client := hostTransportTLS(t)
 	for _, tc := range []struct {
@@ -64,15 +66,35 @@ func TestHostInventoryTransport(t *testing.T) {
 		{"denied", 403, "secret backend detail", false},
 		{"invalid-json", 200, "not json", false},
 		{"oversize", 200, strings.Repeat("x", hostInventoryMaxBody+1), false},
+		{"missing-binding", 200, `{}`, false},
+		{"foreign-binding", 200, `{}`, false},
+		{"duplicate-binding", 200, `{}`, false},
+		{"combined-binding", 200, `{}`, false},
+		{"uppercase-binding", 200, `{}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
 			s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
-				if r.Method != http.MethodGet || r.URL.Path != "/api/v1/host-inventory" || r.URL.RawQuery != "" || r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" || r.Header.Get("X-CCP-CSRF") != "" || r.TLS.Version != tls.VersionTLS13 || len(r.TLS.VerifiedChains) == 0 {
+				if r.Method != http.MethodGet || r.URL.Path != "/api/v1/host-inventory" || r.URL.RawQuery != "" || r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" || r.Header.Get("X-CCP-CSRF") != "" || r.Header.Get("X-CCP-Host-Inventory-Binding") != "" || r.TLS.Version != tls.VersionTLS13 || len(r.TLS.VerifiedChains) == 0 {
 					t.Errorf("unexpected request: %s %s", r.Method, r.URL)
 				}
 				w.Header().Set("Content-Type", "application/json")
+				const header = "X-CCP-Host-Inventory-Binding"
+				switch tc.name {
+				case "missing-binding":
+				case "foreign-binding":
+					w.Header().Set(header, strings.Repeat("b", 64))
+				case "duplicate-binding":
+					w.Header().Add(header, fixtureHostBinding)
+					w.Header().Add(header, fixtureHostBinding)
+				case "combined-binding":
+					w.Header().Set(header, fixtureHostBinding+","+fixtureHostBinding)
+				case "uppercase-binding":
+					w.Header().Set(header, strings.ToUpper(fixtureHostBinding))
+				default:
+					w.Header().Set(header, fixtureHostBinding)
+				}
 				if tc.status == 302 {
 					w.Header().Set("Location", "/redirected")
 				}
@@ -82,7 +104,7 @@ func TestHostInventoryTransport(t *testing.T) {
 			s.TLS = &tls.Config{Certificates: []tls.Certificate{server}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots, MinVersion: tls.VersionTLS13}
 			s.StartTLS()
 			defer s.Close()
-			c, err := newHostInventoryTransport(s.URL, roots, client, time.Second*5)
+			c, err := newHostInventoryTransport(s.URL, roots, client, time.Second*5, fixtureHostBinding)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -104,18 +126,23 @@ func TestHostInventoryTransport(t *testing.T) {
 
 func TestHostInventoryTransportRejectsInvalidConfig(t *testing.T) {
 	roots, _, client := hostTransportTLS(t)
+	for _, digest := range []string{"", strings.Repeat("a", 63), strings.Repeat("g", 64), strings.ToUpper(fixtureHostBinding), fixtureHostBinding + " "} {
+		if _, err := newHostInventoryTransport("https://127.0.0.1", roots, client, time.Second, digest); err == nil {
+			t.Fatal("invalid expected binding accepted")
+		}
+	}
 	for _, origin := range []string{"http://127.0.0.1", "https://user:pass@127.0.0.1", "https://127.0.0.1/path", "https://127.0.0.1?x=1", "https://127.0.0.1#x", "https://127.0.0.1?"} {
-		if _, err := newHostInventoryTransport(origin, roots, client, time.Second); err == nil {
+		if _, err := newHostInventoryTransport(origin, roots, client, time.Second, fixtureHostBinding); err == nil {
 			t.Errorf("accepted %s", origin)
 		}
 	}
-	if _, err := newHostInventoryTransport("https://127.0.0.1", nil, client, time.Second); err == nil {
+	if _, err := newHostInventoryTransport("https://127.0.0.1", nil, client, time.Second, fixtureHostBinding); err == nil {
 		t.Error("missing roots accepted")
 	}
-	if _, err := newHostInventoryTransport("https://127.0.0.1", roots, tls.Certificate{}, time.Second); err == nil {
+	if _, err := newHostInventoryTransport("https://127.0.0.1", roots, tls.Certificate{}, time.Second, fixtureHostBinding); err == nil {
 		t.Error("missing client identity accepted")
 	}
-	if _, err := newHostInventoryTransport("https://127.0.0.1", roots, client, 31*time.Second); err == nil {
+	if _, err := newHostInventoryTransport("https://127.0.0.1", roots, client, 31*time.Second, fixtureHostBinding); err == nil {
 		t.Error("unbounded timeout accepted")
 	}
 }
@@ -127,7 +154,7 @@ func TestHostInventoryTransportRejectsUntrustedPeerAndCancellation(t *testing.T)
 	s.TLS = &tls.Config{Certificates: []tls.Certificate{server}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots, MinVersion: tls.VersionTLS13}
 	s.StartTLS()
 	defer s.Close()
-	c, err := newHostInventoryTransport(s.URL, wrongRoots, client, time.Second)
+	c, err := newHostInventoryTransport(s.URL, wrongRoots, client, time.Second, fixtureHostBinding)
 	if err != nil {
 		t.Fatal(err)
 	}
