@@ -75,7 +75,8 @@ func (s *hostInventoryUserGrantFile) read(ctx context.Context, principal httpapi
 	validFile := func(info os.FileInfo) bool {
 		st, ok := info.Sys().(*syscall.Stat_t)
 		return ok && st.Uid == s.publisherUID && st.Gid == s.readerGID && st.Nlink == 1 && info.Mode().IsRegular() &&
-			info.Mode().Perm() == 0640 && info.Size() > 0 && info.Size() <= maxHostInventoryUserGrantBytes
+			info.Mode().Perm() == 0640 && info.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) == 0 &&
+			info.Size() > 0 && info.Size() <= maxHostInventoryUserGrantBytes
 	}
 	before, err := f.Stat()
 	if err != nil || !validFile(before) {
