@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
-    "test": "vitest run && node --experimental-strip-types --test tests/resource-list.node.mjs tests/resource-uid.node.mjs tests/cluster-filter.node.mjs tests/gpu-facet.node.mjs tests/setup-diagnostics.node.mjs tests/gpu-reference.node.mjs tests/reference-read-gate.node.mjs tests/host-inventory.node.mjs tests/host-inventory-view.node.mjs tests/host-inventory-session.node.mjs tests/host-inventory-request.node.mjs",
+    "test": "vitest run && node --experimental-strip-types --test tests/resource-list.node.mjs tests/resource-uid.node.mjs tests/cluster-filter.node.mjs tests/gpu-facet.node.mjs tests/setup-diagnostics.node.mjs tests/gpu-reference.node.mjs tests/reference-read-gate.node.mjs tests/host-inventory.node.mjs tests/host-inventory-view.node.mjs tests/host-inventory-session.node.mjs tests/host-inventory-request.node.mjs tests/host-inventory-expiry.node.mjs",
     "typecheck": "tsc --noEmit",
     "build": "npm run typecheck && vite build"
   },

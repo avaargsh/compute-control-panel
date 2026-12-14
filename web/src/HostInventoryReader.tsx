@@ -5,8 +5,10 @@ import { deriveHostInventoryView } from "./host-inventory-view";
 import type { HostInventorySession } from "./host-inventory-session";
 import type { HostInventory } from "./host-inventory";
 import { createReferenceReadGate } from "./reference-read-gate";
+import { createHostInventoryExpiry, type HostInventoryClock } from "./host-inventory-expiry";
 
-type Evidence = { session: HostInventorySession; payload: HostInventory };
+type Evidence = { session: HostInventorySession; payload: HostInventory; lease: ReturnType<typeof createHostInventoryExpiry> };
+const clock = (): HostInventoryClock => ({ wallMs: Date.now(), monotonicMs: performance.now() });
 
 // Mounted only under a currently verified Live snapshot. The parent keys the
 // reader to the observation epoch, and unmounts it on navigation, revalidation,
@@ -21,27 +23,49 @@ export function HostInventoryReader({ session, onAuthorityFailure }: {
   const [status, setStatus] = useState<"IDLE" | "NOT_ENABLED" | "EXPIRED">("IDLE");
   const [error, setError] = useState<string>();
 
-  useLayoutEffect(() => () => gate.cancel(), [gate]);
+  useLayoutEffect(() => {
+    function withdraw() {
+      gate.cancel();
+      setEvidence(undefined);
+      setPending(false);
+      setStatus("EXPIRED");
+    }
+    function visibility() {
+      if (document.visibilityState === "hidden") withdraw();
+    }
+    window.addEventListener("pagehide", withdraw);
+    document.addEventListener("visibilitychange", visibility);
+    return () => {
+      gate.cancel();
+      window.removeEventListener("pagehide", withdraw);
+      document.removeEventListener("visibilitychange", visibility);
+    };
+  }, [gate, session.project_id, session.marker]);
 
   useLayoutEffect(() => {
     if (!evidence) return;
-    // Date.parse floors fractional milliseconds, so withdrawal can be slightly
-    // early, never late due to rounding. Also bound retention to a single
-    // 30-second observation revalidation interval.
-    const remaining = Date.parse(evidence.payload.expires_at) - Date.now();
-    const withdraw = () => {
-      setEvidence(undefined);
-      setStatus("EXPIRED");
+    let timer: number | undefined;
+    const tick = () => {
+      const remaining = evidence.lease.remaining(clock());
+      if (remaining <= 0 || document.visibilityState === "hidden" ||
+          evidence.session.project_id !== session.project_id || evidence.session.marker !== session.marker) {
+        evidence.lease.withdraw();
+        setEvidence(undefined);
+        setStatus("EXPIRED");
+        return;
+      }
+      timer = window.setTimeout(tick, Math.min(remaining, 250));
     };
-    if (!Number.isFinite(remaining) || remaining <= 0) {
-      withdraw();
-      return;
-    }
-    const timer = window.setTimeout(withdraw, Math.min(remaining, 30_000));
-    return () => window.clearTimeout(timer);
-  }, [evidence]);
+    tick();
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      evidence.lease.withdraw();
+    };
+  }, [evidence, session.project_id, session.marker]);
 
   async function read() {
+    if (document.visibilityState === "hidden") return;
+    const started = clock();
     const active = gate.begin();
     if (!active) return;
     setPending(true);
@@ -61,11 +85,18 @@ export function HostInventoryReader({ session, onAuthorityFailure }: {
         evidence: { session: result.session, payload: result.payload },
         now: new Date().toISOString(),
       });
-      if (view.state !== "VERIFIED") {
+      if (view.state !== "VERIFIED" || result.session.marker !== session.marker ||
+          result.session.project_id !== session.project_id) {
         setError("HOST_INVENTORY_INVALID");
         return;
       }
-      setEvidence({ session: result.session, payload: view.evidence });
+      const lease = createHostInventoryExpiry(view.evidence.expires_at, started);
+      if (lease.remaining(clock()) <= 0 || document.visibilityState === "hidden") {
+        lease.withdraw();
+        setStatus("EXPIRED");
+        return;
+      }
+      setEvidence({ session: result.session, payload: view.evidence, lease });
     } catch (cause) {
       if (!gate.finish(active)) return;
       setPending(false);
@@ -80,6 +111,8 @@ export function HostInventoryReader({ session, onAuthorityFailure }: {
     }
   }
 
+  const current = evidence && evidence.session.project_id === session.project_id &&
+    evidence.session.marker === session.marker ? evidence : undefined;
   return (
     <>
       <section className="panel" aria-label="主机资产读取">
@@ -100,7 +133,7 @@ export function HostInventoryReader({ session, onAuthorityFailure }: {
           <p className="muted">刷新、离开页面、会话失效或证据到期后清除，不自动恢复旧证据。</p>
         </div>
       </section>
-      <HostInventoryPanel session={evidence?.session} evidence={evidence} now={new Date().toISOString()} />
+      <HostInventoryPanel session={current?.session} evidence={current} now={new Date().toISOString()} />
     </>
   );
 }
