@@ -36,3 +36,28 @@ export function bindHostInventorySession(before: VerifiedSession, after: Verifie
   if (!scopeKeys.every(key => first[key] === last[key])) invalid();
   return { ...first, marker: expected.marker };
 }
+
+export type ScopedHostInventory = { state: 'NOT_ENABLED' } |
+  { state: 'SCOPED'; session: HostInventorySession; payload: unknown };
+
+// Only bracket an authorized evidence request; SCOPED does not mean the
+// payload is verified or fresh. The caller must still validate it and manage
+// the lifetime of displayed evidence. Never cache a pending or failed read.
+export async function readScopedHostInventory(
+  expected: Pick<VerifiedSession, 'project_id' | 'marker'>,
+  readSession: () => Promise<VerifiedSession>,
+  readEvidence: () => Promise<unknown>,
+  signal?: AbortSignal,
+): Promise<ScopedHostInventory> {
+  signal?.throwIfAborted();
+  const before = await readSession();
+  signal?.throwIfAborted();
+  const initial = bindHostInventorySession(before, before, expected);
+  const payload = initial ? await readEvidence() : undefined;
+  signal?.throwIfAborted();
+  const after = await readSession();
+  signal?.throwIfAborted();
+  const session = bindHostInventorySession(before, after, expected);
+  if (!session) return { state: 'NOT_ENABLED' };
+  return { state: 'SCOPED', session, payload };
+}
