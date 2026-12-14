@@ -49,6 +49,18 @@ func NewHandlerWithHostInventory(cfg Config, reader httpapi.ObservationReader, r
 		if err != nil {
 			return nil, err
 		}
-		return newBoundHostInventoryConsoleReadHandler(m, source.Binding, source.ClusterScope, grant.read, transport)
+		handler, err := newBoundHostInventoryConsoleReadHandler(m, source.Binding, source.ClusterScope, grant.read, transport)
+		if err != nil {
+			return nil, err
+		}
+		m.hostInventoryScope = fixedHostInventorySessionScope(source.Binding, source.ClusterScope)
+		return handler
 	})
+}
+
+func fixedHostInventorySessionScope(binding pd.InventoryPoolBinding, clusterScope string) *hostInventorySessionScope {
+	return &hostInventorySessionScope{
+		TenantID: binding.Scope.Tenant, ProjectID: binding.Scope.Project, PoolID: binding.Scope.Pool, ProviderID: binding.ProviderID,
+		ClusterScope: clusterScope, ClusterUID: binding.ClusterUID, ModelID: binding.Scope.Model, GPUID: binding.Scope.GPU, ShapeID: binding.Scope.Shape, FabricID: binding.Scope.Fabric,
+	}
 }
