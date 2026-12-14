@@ -79,11 +79,6 @@ func TestHostInventoryUserGrantMTLSPublication(t *testing.T) {
 			// separately checked and must not allow this shared identity.
 			source := &hostInventoryUserGrantFile{path: path, publisherUID: uint32(os.Geteuid()), readerGID: uint32(os.Getegid()), binding: binding, clusterScope: "cluster-a", now: func() time.Time { return now }}
 			cfg := sessionConfig(t, func() time.Time { return now })
-			m := &Manager{cfg: cfg, originHost: "ccp.example.test", sessions: make(map[[32]byte]storedSession)}
-			login := response(http.HandlerFunc(m.login), tlsRequest("POST", "/api/v1/console/login", cfg.Origin, `{"username":"admin","password":"this-is-a-long-test-password"}`))
-			if login.Code != 200 || len(login.Result().Cookies()) != 1 {
-				t.Fatal("fixture login failed")
-			}
 			roots, serverCert, clientCert := hostTransportTLS(t)
 			var calls atomic.Int32
 			var recovery atomic.Bool
@@ -141,9 +136,19 @@ func TestHostInventoryUserGrantMTLSPublication(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer transport.client.CloseIdleConnections()
-			handler, err := newBoundHostInventoryConsoleReadHandler(m, binding, "cluster-a", source.read, transport)
+			handler, err := newHandlerWithHostInventory(cfg, &testReader{}, nil, func(m *Manager) (http.Handler, error) {
+				return newBoundHostInventoryConsoleReadHandler(m, binding, "cluster-a", source.read, transport)
+			})
 			if err != nil {
 				t.Fatal(err)
+			}
+			anonymous := response(handler, tlsRequest("GET", consoleHostInventoryPath, "", ""))
+			if anonymous.Code != http.StatusUnauthorized || calls.Load() != 0 {
+				t.Fatal("mounted route accepted anonymous read")
+			}
+			login := response(handler, tlsRequest("POST", "/api/v1/console/login", cfg.Origin, `{"username":"admin","password":"this-is-a-long-test-password"}`))
+			if login.Code != 200 || len(login.Result().Cookies()) != 1 {
+				t.Fatal("fixture login failed")
 			}
 			request := func(want int, wantCalls int32) {
 				t.Helper()
@@ -183,6 +188,24 @@ func TestHostInventoryUserGrantMTLSPublication(t *testing.T) {
 				}
 				request(200, tc.calls+1)
 			}
+			// The same session manager must revoke access to the mounted route.
+			me := tlsRequest("GET", "/api/v1/console/session", "", "")
+			me.AddCookie(login.Result().Cookies()[0])
+			var session struct {
+				CSRF string `json:"csrf_token"`
+			}
+			status := response(handler, me)
+			if status.Code != 200 || json.Unmarshal(status.Body.Bytes(), &session) != nil || session.CSRF == "" {
+				t.Fatal("mounted route session missing")
+			}
+			logout := tlsRequest("POST", "/api/v1/console/logout", cfg.Origin, "")
+			logout.AddCookie(login.Result().Cookies()[0])
+			logout.Header.Set("X-CCP-CSRF", session.CSRF)
+			if response(handler, logout).Code != 204 {
+				t.Fatal("logout failed")
+			}
+			before := calls.Load()
+			request(401, before)
 		})
 	}
 }
