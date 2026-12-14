@@ -35,7 +35,7 @@ func (hostBrowserObservationFixture) ListObservations(_ context.Context, tenant 
 		Items: []observation.Record{{
 			TenantID: tenant, ProjectID: projects[0],
 			Resource: observation.ResourceRef{ClusterID: "cluster-a", Kind: "Node", Name: "browser-host-node", UID: "node-uid", ResourceVersion: "11"},
-			Source: "kubernetes/core/v1/node.status", Condition: observation.ConditionAvailable,
+			Source:   "kubernetes/core/v1/node.status", Condition: observation.ConditionAvailable,
 			ObservedAt: now, ExpiresAt: now.Add(time.Minute),
 		}},
 	}, nil
@@ -60,7 +60,7 @@ func TestReactLiveHostInventoryChromium(t *testing.T) {
 		grant := pd.PoolGrantSnapshot{
 			GrantID: "private-browser-grant", ClusterScope: "cluster-a", Subject: "ccp-console-admin:admin", Service: "console",
 			ProjectVersion: 1, PoolVersion: 1, ProviderVersion: 1,
-			Fence: pd.InventoryRevisionFence{Scope: binding.Scope, ProviderID: binding.ProviderID, ClusterUID: binding.ClusterUID, PoolRevision: 1, TopologyRevision: 1},
+			Fence:      pd.InventoryRevisionFence{Scope: binding.Scope, ProviderID: binding.ProviderID, ClusterUID: binding.ClusterUID, PoolRevision: 1, TopologyRevision: 1},
 			ObservedAt: now, ExpiresAt: now.Add(30 * time.Second),
 		}
 		raw, err := json.Marshal(hostInventoryUserGrantDocument{Kind: "CCP_HOST_INVENTORY_USER_GRANT_V1", Grant: grant})
@@ -100,7 +100,7 @@ func TestReactLiveHostInventoryChromium(t *testing.T) {
 			items = append(items, map[string]string{
 				"host_id": "browser-private-host", "provider_id": "provider-a", "cluster_scope": "cluster-a",
 				"node_uid": "browser-private-node-uid", "node_resource_version": "42", "lease_uid": "browser-private-lease",
-				"lease_resource_version": "43", "last_recorded_at": now.Add(-2*time.Second).Format(time.RFC3339Nano),
+				"lease_resource_version": "43", "last_recorded_at": now.Add(-2 * time.Second).Format(time.RFC3339Nano),
 				"observed_at": now.Add(-time.Second).Format(time.RFC3339Nano), "expires_at": expiry,
 			})
 		}
