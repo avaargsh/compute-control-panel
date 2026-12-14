@@ -1,3 +1,4 @@
+import { readHostInventory } from "./host-inventory-read";
 import { parseGPUReference, type GPUReferenceSummary } from "./gpu-reference";
 import {
   ObservationConflictError,
@@ -193,4 +194,31 @@ export async function fetchGPUReferences(
   } catch {
     throw new ConsoleAPIError("GPU_REFERENCE_INVALID");
   }
+}
+
+ // Bind the host read to the already verified Live snapshot, not just to
+ // whichever session happens to be active when the button is pressed.
+export async function fetchHostInventory(
+  expected: LiveSnapshotResult["session"],
+  signal: AbortSignal,
+  fetcher: FetchLike = fetch,
+) {
+  return readHostInventory(async (path, active) => {
+    const timeout = AbortSignal.timeout(35_000);
+    const combined = AbortSignal.any([active, timeout]);
+    const response = await fetcher(path, {
+      ...requestOptions({ method: "GET" }),
+      signal: combined,
+    });
+    const value = await responseJSON<unknown>(response);
+    if (path === "/api/v1/console/session") {
+      if (!isResponseObject(value) || value.authenticated !== true ||
+          typeof value.project_id !== "string" || typeof value.csrf_token !== "string" ||
+          !value.csrf_token || value.project_id !== expected.project_id ||
+          await sessionMarker({ authenticated: true, project_id: value.project_id, csrf_token: value.csrf_token }) !== expected.marker) {
+        throw new ConsoleAPIError("SESSION_CHANGED");
+      }
+    }
+    return value;
+  }, signal);
 }
