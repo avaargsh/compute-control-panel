@@ -9,6 +9,8 @@ import { createHostInventoryExpiry, type HostInventoryClock } from "./host-inven
 
 type Evidence = { session: HostInventorySession; payload: HostInventory; lease: ReturnType<typeof createHostInventoryExpiry> };
 const clock = (): HostInventoryClock => ({ wallMs: Date.now(), monotonicMs: performance.now() });
+// Re-read visibility after an await; do not narrow the mutable DOM property across it.
+const pageHidden = (): boolean => document.visibilityState === "hidden";
 
 // Mounted only under a currently verified Live snapshot. The parent keys the
 // reader to the observation epoch, and unmounts it on navigation, revalidation,
@@ -31,7 +33,7 @@ export function HostInventoryReader({ session, onAuthorityFailure }: {
       setStatus("EXPIRED");
     }
     function visibility() {
-      if (document.visibilityState === "hidden") withdraw();
+      if (pageHidden()) withdraw();
     }
     window.addEventListener("pagehide", withdraw);
     document.addEventListener("visibilitychange", visibility);
@@ -47,7 +49,7 @@ export function HostInventoryReader({ session, onAuthorityFailure }: {
     let timer: number | undefined;
     const tick = () => {
       const remaining = evidence.lease.remaining(clock());
-      if (remaining <= 0 || document.visibilityState === "hidden" ||
+      if (remaining <= 0 || pageHidden() ||
           evidence.session.project_id !== session.project_id || evidence.session.marker !== session.marker) {
         evidence.lease.withdraw();
         setEvidence(undefined);
@@ -64,7 +66,7 @@ export function HostInventoryReader({ session, onAuthorityFailure }: {
   }, [evidence, session.project_id, session.marker]);
 
   async function read() {
-    if (document.visibilityState === "hidden") return;
+    if (pageHidden()) return;
     const started = clock();
     const active = gate.begin();
     if (!active) return;
@@ -91,7 +93,7 @@ export function HostInventoryReader({ session, onAuthorityFailure }: {
         return;
       }
       const lease = createHostInventoryExpiry(view.evidence.expires_at, started);
-      if (lease.remaining(clock()) <= 0 || document.visibilityState === "hidden") {
+      if (lease.remaining(clock()) <= 0 || pageHidden()) {
         lease.withdraw();
         setStatus("EXPIRED");
         return;
