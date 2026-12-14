@@ -1,4 +1,5 @@
 import { parseGPUReference, type GPUReferenceSummary } from "./gpu-reference";
+import { readScopedHostInventory, type ScopedHostInventory } from "./host-inventory-session";
 import {
   ObservationConflictError,
   validateSnapshot,
@@ -9,6 +10,7 @@ export interface ConsoleSession {
   authenticated: true;
   project_id: string;
   csrf_token: string;
+  host_inventory_scope?: unknown;
 }
 
 export interface LiveSnapshotResult {
@@ -90,7 +92,8 @@ async function readSession(fetcher: FetchLike): Promise<ConsoleSession> {
       value.csrf_token.trim() !== value.csrf_token) {
     throw new ConsoleAPIError("SESSION_UNVERIFIED");
   }
-  return { authenticated: true, project_id: value.project_id, csrf_token: value.csrf_token };
+  return { authenticated: true, project_id: value.project_id, csrf_token: value.csrf_token,
+    host_inventory_scope: Object.hasOwn(value, "host_inventory_scope") ? value.host_inventory_scope : undefined };
 }
 
 async function readSnapshot(
@@ -192,5 +195,36 @@ export async function fetchGPUReferences(
     return parseGPUReference(value);
   } catch {
     throw new ConsoleAPIError("GPU_REFERENCE_INVALID");
+  }
+}
+
+// Read only the fixed same-origin endpoint, bracketed by independently
+// checked session metadata. A scoped result still requires payload validation
+// and expiry handling before display.
+export async function fetchHostInventory(
+  expected: LiveSnapshotResult["session"],
+  fetcher: FetchLike = fetch,
+  signal?: AbortSignal,
+): Promise<ScopedHostInventory> {
+  const scopedFetcher: FetchLike = (input, options) => {
+    signal?.throwIfAborted();
+    return fetcher(input, {
+      ...options,
+      signal: signal && options?.signal ? AbortSignal.any([signal, options.signal]) : signal ?? options?.signal,
+    });
+  };
+  try {
+    return await readScopedHostInventory(expected, async () => {
+      const session = await readSession(scopedFetcher);
+      return { project_id: session.project_id, marker: await sessionMarker(session),
+        host_inventory_scope: session.host_inventory_scope };
+    }, async () => {
+      const response = await request("/api/v1/console/host-inventory", { method: "GET" }, scopedFetcher);
+      return responseJSON<unknown>(response);
+    }, signal);
+  } catch (cause) {
+    if (cause instanceof ConsoleAPIError) throw cause;
+    if (signal?.aborted) throw cause;
+    throw new ConsoleAPIError("HOST_INVENTORY_SCOPE_UNVERIFIED");
   }
 }

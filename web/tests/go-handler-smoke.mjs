@@ -67,6 +67,11 @@ try {
     await assertUnmountedWorkloadReads(status);
     await click("Clusters");
     await contains("demo-cpu-01");
+    await absent("读取主机资产");
+    await absent("主机资产证据");
+    assert.equal(await evaluate("performance.getEntriesByType('resource').some(e => new URL(e.name).pathname === '/api/v1/console/host-inventory')"), false);
+    assert.equal(await status("/api/v1/console/host-inventory"), 404);
+    console.log("react_host_inventory_demo_boundary=PASS route=404 ui=absent implicit_reads=0 physical_gpu=false");
     assert.equal((await rows()).length, 3);
     await searchResources(" DEMO-CPU-01 ");
     await until(async () => (await rows()).length === 1, "filtered node row");
@@ -104,6 +109,8 @@ try {
     await absent("browser-react-node");
     assert.equal(await status("/api/v1/observations"), 401);
     assert.equal(await status("/index.html"), 404);
+    await absent("读取主机资产");
+    await absent("主机资产证据");
     await fillLogin("admin", "incorrect-fixture-password");
     await contains("登录失败");
     await absent("browser-react-node");
@@ -118,7 +125,21 @@ try {
     assert.equal(await evaluate("localStorage.length + sessionStorage.length"), 0);
     await click("查看节点");
     await contains("browser-react-node");
+    // Default Go Live deployment does not opt into the Host Inventory route.
+    // The real session must not publish scope, and even an explicit click must
+    // not access the disabled evidence endpoint. Check network before the
+    // deliberate test-only direct route probe.
+    await contains("尚未读取本次观察的主机资产");
+    assert.equal(await evaluate("fetch('/api/v1/console/session', {cache:'no-store'}).then(r => r.json()).then(s => Object.hasOwn(s, 'host_inventory_scope'))"), false);
+    assert.equal(await evaluate("performance.getEntriesByType('resource').some(e => new URL(e.name).pathname === '/api/v1/console/host-inventory')"), false);
+    await click("读取主机资产");
+    await contains("主机资产未启用");
+    await absent("当前授权证据记录：");
+    assert.equal(await evaluate("performance.getEntriesByType('resource').some(e => new URL(e.name).pathname === '/api/v1/console/host-inventory')"), false);
+    assert.equal(await status("/api/v1/console/host-inventory"), 404);
     await click("Dashboard");
+    await absent("主机资产未启用");
+    console.log("react_host_inventory_default_live_boundary=PASS auth=actual route=404 scope=absent explicit_read=blocked physical_gpu=false");
     await click("查看 GPU 资源上报");
     await contains("nvidia.com/gpu");
     assert.ok((await rows()).some(row => row[1] === "nvidia.com/gpu" && row[2] === "0" && row[3] === "0"));

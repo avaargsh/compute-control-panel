@@ -22,6 +22,7 @@ import {
 import { workloadAccess } from "./workload-access";
 import { SetupDiagnostics } from "./SetupDiagnostics";
 import { GPUReferencePanel } from "./GPUReferencePanel";
+import { HostInventoryReader } from "./HostInventoryReader";
 import { relatedGPUReports } from "./node-detail";
 import { selectResourceRows, observationSearchFields, observationFacetOptions, resourcePageSizes, defaultResourcePageSize } from "./resource-list";
 import { resolveConsoleMode, type ConsoleMode } from "./console-mode";
@@ -763,7 +764,10 @@ function Console({ mode }: { mode: ConsoleMode }) {
               {page === "dashboard"
                 ? <Dashboard snapshot={snapshot} onNavigate={setPage} />
                 : page === "clusters"
-                  ? <Clusters items={snapshot.items} />
+                  ? <>
+                      <Clusters items={snapshot.items} />
+                      {mode === "live" && session && <HostInventoryReader key={JSON.stringify([liveEpoch, referenceEpoch, snapshotQuery.dataUpdatedAt, session.marker])} session={session} onAuthorityFailure={withdrawReferenceAuthority} />}
+                    </>
                   : page === "gpus"
                     ? <>
                         <GPUs items={snapshot.items} />

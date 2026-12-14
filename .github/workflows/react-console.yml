@@ -130,6 +130,9 @@ jobs:
           go test -mod=readonly -race -count=1 -timeout=120s -v ./cmd/ccp-console -run '^TestReactLiveGPUReferencesChromium$' | tee "$log"
           grep -Eq '^--- PASS: TestReactLiveGPUReferencesChromium ' "$log"
           grep -Fq 'react_gpu_reference_browser=PASS auth=actual reference=fixture positive=verified denial=verified expiry=verified logout=401 physical_gpu=false' "$log"
+          go test -mod=readonly -race -count=1 -timeout=120s -v ./internal/consoleauth -run '^TestReactLiveHostInventoryChromium$' | tee "$log"
+          grep -Eq '^--- PASS: TestReactLiveHostInventoryChromium ' "$log"
+          grep -Fq 'react_host_inventory_browser=PASS auth=actual grant_file=fixture mtls=actual service=fixture positive=verified empty=verified expiry=verified revocation=verified logout=401 physical_gpu=false' "$log"
       - name: Exercise standalone embedded binaries without the generated frontend on disk
         working-directory: .
         run: |

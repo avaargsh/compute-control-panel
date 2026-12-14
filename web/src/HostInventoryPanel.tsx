@@ -1,7 +1,7 @@
 import { useId } from "react";
 import { deriveHostInventoryView, type HostInventoryViewInput } from "./host-inventory-view";
 
-// Unmounted presentation component. The caller must independently authorize
+// Presentation component. The caller must independently authorize
 // the source, maintain the current session and time, and withdraw on refresh,
 // revocation, navigation or pagehide. This component performs no reads.
 export function HostInventoryPanel(props: HostInventoryViewInput) {

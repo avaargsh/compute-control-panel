@@ -54,9 +54,9 @@ func (c hostInventoryConfig) validate(legacy, react bool) error {
 		}
 		return nil
 	}
-	// The API can be selected before the UI allowlist and view are integrated.
-	if legacy || react {
-		return errors.New("Host Inventory currently requires API-only console mode")
+	// Only the explicit React entry has the Host Inventory route allowlist.
+	if legacy {
+		return errors.New("Host Inventory is unavailable in legacy console mode")
 	}
 	for _, v := range []string{c.Pool, c.Provider, c.ClusterUID, c.ClusterScope, c.Model, c.GPU, c.Shape, c.Fabric} {
 		if v == "" || strings.TrimSpace(v) != v {
