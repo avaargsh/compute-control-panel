@@ -977,4 +977,64 @@ describe("Host Inventory live page", () => {
     expect(screen.queryByText("host-private-fixture")).not.toBeInTheDocument();
     expect(screen.queryByText("lease-private-fixture")).not.toBeInTheDocument();
   });
+
+  it("rejects duplicate clicks while an authorized host read is pending", async () => {
+    const fetcher = hostFetcher();
+    const read = await openHosts();
+    const normal = fetcher.getMockImplementation()!;
+    let finish!: (value: Response) => void;
+    fetcher.mockImplementation((path: string, init?: RequestInit) => {
+      if (path !== endpoint) return normal(path, init);
+      return new Promise<Response>(resolve => { finish = resolve; });
+    });
+    fireEvent.click(read);
+    await waitFor(() => expect(finish).toBeTypeOf("function"));
+    expect(read).toBeDisabled();
+    fireEvent.click(read);
+    expect(fetcher.mock.calls.filter(([path]) => path === endpoint)).toHaveLength(1);
+    await act(async () => { finish(response(evidence())); });
+    await screen.findByText("host-private-fixture");
+    expect(read).toBeEnabled();
+  });
+
+  it("withdraws a displayed host before logout completes", async () => {
+    const fetcher = hostFetcher();
+    fireEvent.click(await openHosts());
+    await screen.findByText("host-private-fixture");
+    const normal = fetcher.getMockImplementation()!;
+    let finish!: (value: Response) => void;
+    fetcher.mockImplementation((path: string, init?: RequestInit) => {
+      if (path !== "/api/v1/console/logout") return normal(path, init);
+      return new Promise<Response>(resolve => { finish = resolve; });
+    });
+    fireEvent.click(screen.getByRole("button", { name: "退出登录" }));
+    await screen.findByRole("heading", { name: "管理员登录" });
+    expect(screen.queryByText("host-private-fixture")).not.toBeInTheDocument();
+    expect(screen.queryByText("lease-private-fixture")).not.toBeInTheDocument();
+    await waitFor(() => expect(finish).toBeTypeOf("function"));
+    await act(async () => { finish(response({}, 204)); });
+    expect(screen.queryByRole("button", { name: "读取主机资产" })).not.toBeInTheDocument();
+  });
+
+  it("cancels an in-flight host read on logout and suppresses a late response", async () => {
+    const fetcher = hostFetcher();
+    const read = await openHosts();
+    const normal = fetcher.getMockImplementation()!;
+    let finish!: (value: Response) => void;
+    let signal: AbortSignal | null | undefined;
+    fetcher.mockImplementation((path: string, init?: RequestInit) => {
+      if (path === "/api/v1/console/logout") return Promise.resolve(response({}, 204));
+      if (path !== endpoint) return normal(path, init);
+      signal = init?.signal;
+      return new Promise<Response>(resolve => { finish = resolve; });
+    });
+    fireEvent.click(read);
+    await waitFor(() => expect(finish).toBeTypeOf("function"));
+    fireEvent.click(screen.getByRole("button", { name: "退出登录" }));
+    await screen.findByRole("heading", { name: "管理员登录" });
+    expect(signal?.aborted).toBe(true);
+    await act(async () => { finish(response(evidence())); });
+    expect(screen.queryByText("host-private-fixture")).not.toBeInTheDocument();
+    expect(screen.queryByText("lease-private-fixture")).not.toBeInTheDocument();
+  });
 });
