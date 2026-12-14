@@ -1,3 +1,4 @@
+import { hostInventoryDisplayDelay } from '../src/host-inventory-lifetime.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deriveHostInventoryView } from '../src/host-inventory-view.ts';
@@ -61,3 +62,17 @@ for (const field of ['cluster_uid', 'model_id', 'gpu_id', 'shape_id', 'fabric_id
     }
   });
 }
+
+test('display lifetime is bounded by evidence expiry', () => {
+  assert.equal(hostInventoryDisplayDelay(input), 2000);
+  assert.equal(hostInventoryDisplayDelay({ ...input, now: payload.expires_at }), undefined);
+  assert.equal(hostInventoryDisplayDelay({ ...input, now: '2026-12-14T00:00:03.999999999Z' }), 0);
+});
+test('display lifetime is capped even for a long-lived empty response', () => {
+  assert.equal(hostInventoryDisplayDelay({ ...input, evidence: { session: current, payload: { ...payload, items: [], expires_at: '2026-12-14T00:10:00Z' } } }), 30000);
+});
+test('invalid or withdrawn evidence cannot acquire a display lifetime', () => {
+  assert.equal(hostInventoryDisplayDelay({ ...input, session: undefined }), undefined);
+  assert.equal(hostInventoryDisplayDelay({ ...input, now: 'invalid' }), undefined);
+  assert.equal(hostInventoryDisplayDelay({ ...input, session: { ...current, marker: 'changed' } }), undefined);
+});
