@@ -24,27 +24,33 @@ import (
 	"github.com/avaargsh/compute-control-panel/internal/buildinfo"
 	"github.com/avaargsh/compute-control-panel/internal/consoleauth"
 	"github.com/avaargsh/compute-control-panel/internal/consoleui"
+	"github.com/avaargsh/compute-control-panel/internal/httpapi"
 	"github.com/avaargsh/compute-control-panel/internal/kubeinventory"
 	"github.com/avaargsh/compute-control-panel/internal/observation"
 )
 
 type liveConfig struct {
-	Auth           consoleauth.Config
-	Inventory      kubeinventory.Config
-	Reference      referenceConfig
-	UIEnabled      bool
-	ReactUIEnabled bool
+	Auth               consoleauth.Config
+	Inventory          kubeinventory.Config
+	Reference          referenceConfig
+	HostInventory      hostInventoryConfig
+	UIEnabled          bool
+	ReactUIEnabled     bool
+	browserCertificate tls.Certificate
 }
 
-func validateReactSelection(legacy, react, references bool) error {
-	if react && (legacy || references) {
-		return errors.New("console -ui-react is mutually exclusive with -ui-enable and -gpu-reference-enable")
+func validateReactSelection(legacy, react bool) error {
+	if react && legacy {
+		return errors.New("console -ui-react is mutually exclusive with -ui-enable")
 	}
 	return nil
 }
 
 func newLiveHandler(cfg liveConfig) (http.Handler, error) {
-	if err := validateReactSelection(cfg.UIEnabled, cfg.ReactUIEnabled, cfg.Reference.Enabled); err != nil {
+	if err := validateReactSelection(cfg.UIEnabled, cfg.ReactUIEnabled); err != nil {
+		return nil, err
+	}
+	if err := cfg.HostInventory.validate(cfg.UIEnabled, cfg.ReactUIEnabled); err != nil {
 		return nil, err
 	}
 	if cfg.Auth.TenantID != cfg.Inventory.TenantID || cfg.Auth.ProjectID != cfg.Inventory.ProjectID {
@@ -58,15 +64,20 @@ func newLiveHandler(cfg liveConfig) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	var api http.Handler
-	if !cfg.Reference.Enabled {
-		api, err = consoleauth.NewHandler(cfg.Auth, reader)
-	} else {
-		references, sourceErr := newReferenceReader(cfg.Inventory, cfg.Reference)
-		if sourceErr != nil {
-			return nil, sourceErr
+	var references httpapi.GPUReferenceReader
+	if cfg.Reference.Enabled {
+		references, err = newReferenceReader(cfg.Inventory, cfg.Reference)
+		if err != nil {
+			return nil, err
 		}
+	}
+	var api http.Handler
+	if cfg.HostInventory.Enabled {
+		api, err = newHostInventoryAPI(cfg, reader, references)
+	} else if cfg.Reference.Enabled {
 		api, err = consoleauth.NewHandlerWithGPUReferences(cfg.Auth, reader, references, cfg.Reference.Resource)
+	} else {
+		api, err = consoleauth.NewHandler(cfg.Auth, reader)
 	}
 	if err != nil {
 		return nil, err
@@ -76,6 +87,9 @@ func newLiveHandler(cfg liveConfig) (http.Handler, error) {
 		assets, err := consoleui.ReactAssets()
 		if err != nil {
 			return nil, err
+		}
+		if cfg.Reference.Enabled {
+			return consoleui.ReactHandlerWithGPUReferences(host, "live", assets, api)
 		}
 		return consoleui.ReactHandler(host, "live", assets, api)
 	}
@@ -150,6 +164,7 @@ func prepareConsole(addr, certFile, keyFile string, cfg liveConfig) (tls.Certifi
 	if err != nil {
 		return tls.Certificate{}, nil, err
 	}
+	cfg.browserCertificate = cert
 	h, err := newLiveHandler(cfg)
 	if err != nil {
 		return tls.Certificate{}, nil, err
@@ -280,6 +295,7 @@ func main() {
 	uiEnabled := flag.Bool("ui-enable", false, "explicitly enable local read-only Live browser UI")
 	reactUI := flag.Bool("ui-react", false, "explicitly enable the embedded React Live preview")
 	reference := registerReferenceFlags(flag.CommandLine)
+	hostInventory := registerHostInventoryFlags(flag.CommandLine)
 	flag.Parse()
 	if flag.NArg() != 0 {
 		slog.Error("console does not accept positional arguments")
@@ -306,7 +322,7 @@ func main() {
 		os.Exit(2)
 	}
 
-	if err := validateReactSelection(*uiEnabled, *reactUI, reference.Enabled); err != nil {
+	if err := validateReactSelection(*uiEnabled, *reactUI); err != nil {
 		slog.Error(err.Error())
 		os.Exit(2)
 	}
@@ -324,6 +340,7 @@ func main() {
 			SessionTTL: time.Hour, Now: time.Now,
 		},
 		Reference:      *reference,
+		HostInventory:  *hostInventory,
 		UIEnabled:      *uiEnabled,
 		ReactUIEnabled: *reactUI,
 		Inventory: kubeinventory.Config{

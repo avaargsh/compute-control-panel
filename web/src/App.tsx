@@ -19,13 +19,15 @@ import {
   type ObservationStatus,
 } from "./observation";
 
-import { emptyObservationFilters, filterObservationRows, observationFacetOptions, type ObservationFilters } from "./observation-search";
-import { defaultObservationPageSize, observationPageSizes, pageObservationRows, sortObservationRows, type ObservationSort } from "./observation-page";
 import { workloadAccess } from "./workload-access";
+import { SetupDiagnostics } from "./SetupDiagnostics";
+import { GPUReferencePanel } from "./GPUReferencePanel";
+import { relatedGPUReports } from "./node-detail";
+import { selectResourceRows, observationSearchFields, observationFacetOptions, resourcePageSizes, defaultResourcePageSize } from "./resource-list";
 import { resolveConsoleMode, type ConsoleMode } from "./console-mode";
 import { parseRFC3339Nano } from "./timestamp";
 
-type Page = "dashboard" | "clusters" | "gpus" | "workloads";
+type Page = "dashboard" | "clusters" | "gpus" | "workloads" | "setup";
 interface SnapshotEnvelope {
   snapshot: ObservationSnapshot;
   session?: { project_id: string; marker: string };
@@ -66,12 +68,22 @@ function StatusBadge({ item }: { item: ObservationItem }) {
   );
 }
 
-function MetricCard({ label, value, hint }: { label: string; value: string | number; hint: string }) {
+function MetricCard({ label, value, hint, action }: {
+  label: string;
+  value: string | number;
+  hint: string;
+  action?: { label: string; onClick: () => void };
+}) {
   return (
     <article className="metric-card">
       <span className="metric-label">{label}</span>
       <strong className="metric-value">{value}</strong>
       <span className="metric-hint">{hint}</span>
+      {action && (
+        <button type="button" className="secondary-button" onClick={action.onClick}>
+          {action.label}
+        </button>
+      )}
     </article>
   );
 }
@@ -162,7 +174,10 @@ function EmptyState({ children }: { children: string }) {
   return <div className="empty-state">{children}</div>;
 }
 
-function Dashboard({ snapshot }: { snapshot: ObservationSnapshot }) {
+function Dashboard({ snapshot, onNavigate }: {
+  snapshot: ObservationSnapshot;
+  onNavigate: (page: "clusters" | "gpus") => void;
+}) {
   const nodes = snapshot.items.filter((item) => item.resource.kind === "Node");
   const gpuReports = snapshot.items.filter((item) => item.resource.kind === "NodeGPUResource");
   const clusters = new Set(snapshot.items.map((item) => item.resource.cluster_id));
@@ -171,9 +186,12 @@ function Dashboard({ snapshot }: { snapshot: ObservationSnapshot }) {
   return (
     <>
       <section className="metric-grid" aria-label="资源摘要">
-        <MetricCard label="集群" value={clusters.size} hint="当前授权快照中的集群标识" />
-        <MetricCard label="节点" value={nodes.length} hint="Kubernetes Node 观察记录" />
-        <MetricCard label="GPU 资源上报" value={gpuReports.length} hint="Node.status 扩展资源记录" />
+        <MetricCard label="集群" value={clusters.size} hint="当前授权快照中的集群标识"
+          action={{ label: "查看集群", onClick: () => onNavigate("clusters") }} />
+        <MetricCard label="节点" value={nodes.length} hint="Kubernetes Node 观察记录"
+          action={{ label: "查看节点", onClick: () => onNavigate("clusters") }} />
+        <MetricCard label="GPU 资源上报" value={gpuReports.length} hint="Node.status 扩展资源记录"
+          action={{ label: "查看 GPU 资源上报", onClick: () => onNavigate("gpus") }} />
         <MetricCard label="需关注 / 未验证" value={attention} hint="不代表物理设备故障数量" />
       </section>
       <section className="panel">
@@ -201,99 +219,127 @@ function Dashboard({ snapshot }: { snapshot: ObservationSnapshot }) {
   );
 }
 
-function useResourceTable(items: ObservationItem[]) {
-  const [filters, setFilters] = useState(emptyObservationFilters);
-  const [order, setOrder] = useState<ObservationSort>("source");
-  const [size, setSize] = useState(defaultObservationPageSize);
+function useResourceList(items: ObservationItem[]) {
+  const [query, setQuery] = useState("");
+  const [status, setStatus] = useState("all");
+  const [cluster, setCluster] = useState("");
+  const [resourceName, setResourceName] = useState("");
+  const resourceNames = observationFacetOptions(items.map(item => item.reported_quantity?.resource_name ?? ""), resourceName);
+  const clusters = observationFacetOptions(items.map(item => item.resource.cluster_id), cluster);
+  const [order, setOrder] = useState<"asc" | "desc" | "source">("asc");
+  const [pageSize, setPageSize] = useState(defaultResourcePageSize);
   const [page, setPage] = useState(1);
   const now = new Date();
-  const matched = filterObservationRows(items, filters, item => deriveDisplayStatus(item, now));
-  const result = pageObservationRows(sortObservationRows(matched, order), page, size);
-
-  // A fresh or time-expired snapshot may shrink the result set.
+  const result = selectResourceRows(items.map((item) => ({
+    item,
+    name: item.resource.name,
+    cluster: item.resource.cluster_id,
+    status: deriveDisplayStatus(item, now),
+    search: observationSearchFields(item),
+    resourceName: item.reported_quantity?.resource_name,
+    identity: observationIdentity(item),
+  })), { query, status, cluster, resourceName, descending: order === "desc", sourceOrder: order === "source", page, pageSize });
   useEffect(() => {
     if (page !== result.page) setPage(result.page);
   }, [page, result.page]);
-
   return {
-    filters, order, size, matched: matched.length, ...result,
-    changeFilters: (value: ObservationFilters) => { setFilters(value); setPage(1); },
-    changeOrder: (value: ObservationSort) => { setOrder(value); setPage(1); },
-    changeSize: (value: number) => { setSize(value); setPage(1); },
+    ...result, query, status, cluster, clusters, resourceName, resourceNames, order, pageSize, sourceTotal: items.length,
+    changeQuery: (value: string) => { setQuery(value); setPage(1); },
+    changeStatus: (value: string) => { setStatus(value); setPage(1); },
+    changeCluster: (value: string) => { setCluster(value); setPage(1); },
+    changeResourceName: (value: string) => { setResourceName(value); setPage(1); },
+    changeSort: (value: "asc" | "desc" | "source") => { setOrder(value); setPage(1); },
+    changePageSize: (value: number) => { setPageSize(value); setPage(1); },
+    reset: () => { setQuery(""); setStatus("all"); setCluster(""); setResourceName(""); setOrder("asc"); setPageSize(defaultResourcePageSize); setPage(1); },
     setPage,
   };
 }
 
-function ResourceSearch({ table, items, showResourceType = false }: {
-  table: ReturnType<typeof useResourceTable>;
-  items: ObservationItem[];
-  showResourceType?: boolean;
-}) {
-  const { filters, changeFilters: onChange, matched } = table;
-  const clusters = observationFacetOptions(items.map(item => item.resource.cluster_id), filters.cluster);
-  const resourceNames = observationFacetOptions(items.map(item => item.reported_quantity?.resource_name ?? ""), filters.resourceName);
+function ResourceListControls({ list, showResourceType = false }: { list: ReturnType<typeof useResourceList>; showResourceType?: boolean }) {
   return (
-    <div className="resource-search">
-      <label>
-        <span>搜索资源</span>
-        <input type="search" value={filters.query} onChange={(event) => onChange({ ...filters, query: event.target.value })}
-          placeholder="节点 / 集群 / 资源类型" />
+    <div className="resource-list-controls resource-search">
+      <label>搜索资源
+        <input type="search" autoComplete="off" value={list.query} onChange={(event) => list.changeQuery(event.target.value)}
+          placeholder="节点、集群或资源类型" />
       </label>
-      <label>
-        <span>集群筛选</span>
-        <select name="cluster" value={filters.cluster} onChange={(event) => onChange({ ...filters, cluster: event.target.value })}>
+      <label>观察状态
+        <select value={list.status} onChange={(event) => list.changeStatus(event.target.value)}>
+          <option value="all">全部状态</option>
+          {Object.entries(statusLabels).map(([value, label]) => <option key={value} value={value}>状态：{label}</option>)}
+        </select>
+      </label>
+      <label>名称排序
+        <select name="sort" value={list.order} onChange={(event) => list.changeSort(event.target.value as "asc" | "desc" | "source")}>
+          <option value="asc">升序</option><option value="desc">降序</option><option value="source">来源顺序</option>
+        </select>
+      </label>
+      <label>所属集群
+        <select value={list.cluster} onChange={(event) => list.changeCluster(event.target.value)}>
           <option value="">全部集群</option>
-          {clusters.map(({ value, missing }) => <option key={value} value={value}>{value}{missing ? "（当前快照未上报）" : ""}</option>)}
+          {list.clusters.map(({ value, missing }) => <option key={value} value={value}>集群：{value}{missing ? "（当前快照未上报）" : ""}</option>)}
         </select>
       </label>
-      <label>
-        <span>状态筛选</span>
-        <select name="status" value={filters.status} onChange={(event) => onChange({ ...filters, status: event.target.value as ObservationFilters["status"] })}>
-          <option value="">全部状态</option>
-          {Object.entries(statusLabels).map(([status, label]) => <option key={status} value={status}>{label}</option>)}
-        </select>
-      </label>
-      {showResourceType && <label>
-        <span>资源类型筛选</span>
-        <select name="resourceName" value={filters.resourceName} onChange={(event) => onChange({ ...filters, resourceName: event.target.value })}>
+      {showResourceType && <label>资源类型筛选
+        <select name="resourceName" value={list.resourceName} onChange={(event) => list.changeResourceName(event.target.value)}>
           <option value="">全部资源类型</option>
-          {resourceNames.map(({ value, missing }) => <option key={value} value={value}>{value}{missing ? "（当前快照未上报）" : ""}</option>)}
+          {list.resourceNames.map(({ value, missing }) => <option key={value} value={value}>资源类型：{value}{missing ? "（当前快照未上报）" : ""}</option>)}
         </select>
       </label>}
-      <label>
-        <span>排序方式</span>
-        <select name="sort" value={table.order} onChange={event => table.changeOrder(event.target.value as ObservationSort)}>
-          <option value="source">来源顺序</option>
-          <option value="node-asc">节点名称升序</option>
-          <option value="node-desc">节点名称降序</option>
+      <label>每页条数
+        <select name="pageSize" value={list.pageSize} onChange={(event) => list.changePageSize(Number(event.target.value))}>
+          {resourcePageSizes.map(size => <option key={size} value={size}>{size}</option>)}
         </select>
       </label>
-      <label>
-        <span>每页条数</span>
-        <select name="pageSize" value={table.size} onChange={event => table.changeSize(Number(event.target.value))}>
-          {observationPageSizes.map(size => <option key={size} value={size}>{size}</option>)}
-        </select>
-      </label>
-      <button className="secondary-button" type="button" disabled={!filters.query} onClick={() => onChange({ ...filters, query: "" })}>清除搜索</button>
-      <button className="secondary-button" type="button" disabled={!Object.values(filters).some(Boolean)} onClick={() => onChange(emptyObservationFilters)}>重置筛选</button>
-      <span className="record-count" aria-live="polite">匹配 {matched} / 共 {items.length} 条记录</span>
+      <button type="button" className="secondary-button" disabled={!list.query} onClick={() => list.changeQuery("")}>清除搜索</button>
+      <button type="button" className="secondary-button" onClick={list.reset}>重置筛选</button>
+      <span className="record-count" aria-live="polite">匹配 {list.total} / 共 {list.sourceTotal} 条记录</span>
+      <div className="resource-list-pagination">
+        <span role="status">第 {list.page} / {list.pageCount} 页</span>
+        <button type="button" className="secondary-button" disabled={list.page <= 1} onClick={() => list.setPage(list.page - 1)}>上一页</button>
+        <button type="button" className="secondary-button" disabled={list.page >= list.pageCount} onClick={() => list.setPage(list.page + 1)}>下一页</button>
+      </div>
     </div>
   );
 }
 
-function ResourcePagination({ table }: { table: ReturnType<typeof useResourceTable> }) {
+function NodeEvidence({ item, items }: { item: ObservationItem; items: ObservationItem[] }) {
+  const freshness = deriveFreshness(item, new Date());
+  const reports = relatedGPUReports(item, items);
   return (
-    <div className="resource-pagination" aria-label="资源分页">
-      <button className="secondary-button" type="button" disabled={table.page === 1} onClick={() => table.setPage(table.page - 1)}>上一页</button>
-      <span className="record-count" aria-live="polite">第 {table.page} / {table.pageCount} 页</span>
-      <button className="secondary-button" type="button" disabled={table.page >= table.pageCount} onClick={() => table.setPage(table.page + 1)}>下一页</button>
-    </div>
+    <details className="node-evidence">
+      <summary>查看节点证据</summary>
+      <div className="cell-subtitle">来源：{item.source || "未上报"}</div>
+      <div className="cell-subtitle">来源版本：{item.source_revision || "未上报"}</div>
+      <div className="cell-subtitle">诊断原因：{item.reason_code || "未上报"}</div>
+      <div className="cell-subtitle">诊断消息：{item.message || "未上报"}</div>
+      <div className="cell-subtitle">观察新鲜度：{freshness}</div>
+      <div className="cell-subtitle">节点观察时间：{formatTime(item.observed_at)}</div>
+      <div className="cell-subtitle">节点有效截止：{formatTime(item.expires_at)}</div>
+      <div className="cell-subtitle">同项目、集群、来源及 Node UID 的 GPU 上报：{reports.length} 条</div>
+      {reports.length === 0 ? <div className="cell-subtitle">未取得可关联的 GPU 上报，不代表没有 GPU。</div> :
+        <ul className="node-related-reports">
+          {reports.map(report => {
+            const evidence = deriveGPUReportEvidence(report);
+            return <li key={observationIdentity(report)}>
+              <div>资源类型：{report.reported_quantity?.resource_name || "未上报"}</div>
+              <div>Capacity：{evidence.capacity} · Allocatable：{evidence.allocatable}</div>
+              <div>数量证据：{evidence.quantity.kind} · 观察新鲜度：{deriveFreshness(report, new Date())}</div>
+              <div>上报 RV：{report.resource.resource_version || "未上报"}</div>
+              <div>上报来源版本：{evidence.sourceRevision}</div>
+              <div>上报观察时间：{formatTime(report.observed_at)}</div>
+              <div>上报有效截止：{formatTime(report.expires_at)}</div>
+            </li>;
+          })}
+        </ul>}
+      <div className="cell-subtitle">GPU 扩展资源上报不证明物理设备身份、健康或空闲容量。</div>
+      <div className="cell-subtitle">主机与物理设备身份：未取得独立证据</div>
+    </details>
   );
 }
 
 function Clusters({ items }: { items: ObservationItem[] }) {
   const nodes = items.filter((item) => item.resource.kind === "Node");
-  const table = useResourceTable(nodes);
+  const list = useResourceList(nodes);
   if (nodes.length === 0) return <EmptyState>当前授权快照没有 Node 观察记录。</EmptyState>;
 
   return (
@@ -305,8 +351,8 @@ function Clusters({ items }: { items: ObservationItem[] }) {
         </div>
         <span className="record-count">{nodes.length} 条记录</span>
       </div>
-      <ResourceSearch table={table} items={nodes} />
-      {table.matched === 0 && <EmptyState>没有匹配的资源，请调整搜索条件。</EmptyState>}
+      <ResourceListControls list={list} />
+      {list.total === 0 && <EmptyState>没有匹配的资源，请调整搜索或筛选条件。</EmptyState>}
       <div className="table-scroll">
         <table>
           <thead>
@@ -320,11 +366,12 @@ function Clusters({ items }: { items: ObservationItem[] }) {
             </tr>
           </thead>
           <tbody>
-            {table.rows.map((item) => (
+            {list.rows.map(({ item }) => (
               <tr key={observationIdentity(item)}>
                 <td>
                   <strong>{item.resource.name}</strong>
                   <span className="cell-subtitle">{item.resource.cluster_id}</span>
+                  <NodeEvidence key={JSON.stringify([item.resource.uid, item.source])} item={item} items={items} />
                 </td>
                 <td><StatusBadge item={item} /></td>
                 <td className="mono">{item.resource.uid || "未上报"}</td>
@@ -336,14 +383,13 @@ function Clusters({ items }: { items: ObservationItem[] }) {
           </tbody>
         </table>
       </div>
-      <ResourcePagination table={table} />
     </section>
   );
 }
 
 function GPUs({ items }: { items: ObservationItem[] }) {
   const reports = items.filter((item) => item.resource.kind === "NodeGPUResource");
-  const table = useResourceTable(reports);
+  const list = useResourceList(reports);
   if (reports.length === 0) return <EmptyState>当前授权快照没有 GPU 扩展资源上报。</EmptyState>;
 
   return (
@@ -360,8 +406,8 @@ function GPUs({ items }: { items: ObservationItem[] }) {
           </div>
           <span className="record-count">{reports.length} 条记录</span>
         </div>
-        <ResourceSearch table={table} items={reports} showResourceType />
-        {table.matched === 0 && <EmptyState>没有匹配的资源，请调整搜索条件。</EmptyState>}
+        <ResourceListControls list={list} showResourceType />
+        {list.total === 0 && <EmptyState>没有匹配的资源，请调整搜索或筛选条件。</EmptyState>}
         <div className="table-scroll">
           <table>
             <thead>
@@ -376,7 +422,7 @@ function GPUs({ items }: { items: ObservationItem[] }) {
               </tr>
             </thead>
             <tbody>
-              {table.rows.map((item) => {
+              {list.rows.map(({ item }) => {
                 const evidence = deriveGPUReportEvidence(item);
                 const { quantity, capacity, allocatable } = evidence;
                 const freshness = deriveFreshness(item, new Date());
@@ -420,7 +466,6 @@ function GPUs({ items }: { items: ObservationItem[] }) {
             </tbody>
           </table>
         </div>
-        <ResourcePagination table={table} />
       </section>
     </>
   );
@@ -485,6 +530,7 @@ function Console({ mode }: { mode: ConsoleMode }) {
   const lastSessionMarker = useRef<string | null>(null);
   const [liveSuspended, setLiveSuspended] = useState(document.visibilityState === "hidden");
   const [liveEpoch, setLiveEpoch] = useState(0);
+  const [referenceEpoch, setReferenceEpoch] = useState(0);
 
   useEffect(() => {
     if (mode !== "live") return;
@@ -603,6 +649,17 @@ function Console({ mode }: { mode: ConsoleMode }) {
   const verifiedData = mode === "live" && (signedOut || liveRevalidating || snapshotQuery.isError)
     ? undefined
     : snapshotQuery.data;
+  function withdrawReferenceAuthority(error: ConsoleAPIError) {
+    setReferenceEpoch((epoch) => epoch + 1);
+    if (error.status === 401 || error.code === "SESSION_CHANGED" || error.code === "SESSION_UNVERIFIED" || error.code === "SESSION_FINGERPRINT_UNAVAILABLE") {
+      lastSessionMarker.current = null;
+      setSignedOut(true);
+      void queryClient.cancelQueries({ queryKey: ["observations", "live"] });
+      setLiveEpoch((epoch) => epoch + 1);
+    } else {
+      void snapshotQuery.refetch();
+    }
+  }
   const session = verifiedData?.session;
   const snapshot = verifiedData?.snapshot;
   const [clockRevision, setClockRevision] = useState(0);
@@ -637,6 +694,9 @@ function Console({ mode }: { mode: ConsoleMode }) {
           </button>
           <button className={page === "workloads" ? "nav-button active" : "nav-button"} onClick={() => setPage("workloads")} type="button">
             <span className="nav-icon">▧</span>Workloads
+          </button>
+          <button className={page === "setup" ? "nav-button active" : "nav-button"} onClick={() => setPage("setup")} type="button">
+            <span className="nav-icon" aria-hidden="true">⚙</span>Setup
           </button>
         </nav>
         <div className="sidebar-bottom">
@@ -687,10 +747,10 @@ function Console({ mode }: { mode: ConsoleMode }) {
               <div className="page-heading">
                 <div>
                   <p className="eyebrow">COMPUTE / OBSERVABILITY</p>
-                  <h1>{page === "dashboard" ? "资源总览" : page === "clusters" ? "集群与节点" : page === "gpus" ? "GPU 资源上报" : "Workload 管理"}</h1>
-                  <p>{page === "dashboard" ? "从可信来源、项目范围和观察时间理解基础设施。" : page === "clusters" ? "查看 Kubernetes Node 状态、身份和观察有效期。" : page === "gpus" ? "查看节点上报的扩展资源数量，不推导设备可用性。" : "查看当前 Workload 接口和操作授权边界。"}</p>
+                  <h1>{page === "dashboard" ? "资源总览" : page === "clusters" ? "集群与节点" : page === "gpus" ? "GPU 资源上报" : page === "setup" ? "安装与接入诊断" : "Workload 管理"}</h1>
+                  <p>{page === "dashboard" ? "从可信来源、项目范围和观察时间理解基础设施。" : page === "clusters" ? "查看 Kubernetes Node 状态、身份和观察有效期。" : page === "gpus" ? "查看节点上报的扩展资源数量，不推导设备可用性。" : page === "setup" ? "查看已验证的观察读取证据及未完成的部署检查。" : "查看当前 Workload 接口和操作授权边界。"}</p>
                 </div>
-                <button className="secondary-button" disabled={snapshotQuery.isFetching} onClick={() => void snapshotQuery.refetch()} type="button">
+                <button className="secondary-button" disabled={snapshotQuery.isFetching} onClick={() => { setReferenceEpoch((epoch) => epoch + 1); void snapshotQuery.refetch(); }} type="button">
                   {snapshotQuery.isFetching ? "验证中…" : "刷新观察"}
                 </button>
               </div>
@@ -701,12 +761,17 @@ function Console({ mode }: { mode: ConsoleMode }) {
                 <span>生成时间：{formatTime(snapshot.generated_at)}</span>
               </div>
               {page === "dashboard"
-                ? <Dashboard snapshot={snapshot} />
+                ? <Dashboard snapshot={snapshot} onNavigate={setPage} />
                 : page === "clusters"
                   ? <Clusters items={snapshot.items} />
                   : page === "gpus"
-                    ? <GPUs items={snapshot.items} />
-                    : <Workloads mode={mode} sessionVerified={Boolean(session)} />}
+                    ? <>
+                        <GPUs items={snapshot.items} />
+                        {mode === "live" && session && <GPUReferencePanel key={JSON.stringify([liveEpoch, referenceEpoch, snapshotQuery.dataUpdatedAt, session.marker])} session={session} onAuthorityFailure={withdrawReferenceAuthority} />}
+                      </>
+                    : page === "setup"
+                      ? <SetupDiagnostics mode={mode} snapshot={snapshot} sessionVerified={Boolean(session)} />
+                      : <Workloads mode={mode} sessionVerified={Boolean(session)} />}
             </>
           ) : null}
           <footer className="footer">Compute Control Panel · Read-only infrastructure observations · Preview build</footer>

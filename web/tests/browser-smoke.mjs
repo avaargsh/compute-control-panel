@@ -50,7 +50,6 @@ function snapshot() {
     { ...common, status: "UNKNOWN", resource: { ...resource, kind: "NodeGPUResource", node_uid: "node-uid" },
       reported_quantity: { resource_name: "nvidia.com/gpu", capacity: "0", allocatable: "1" } },
   ];
-  // Explicitly synthetic paging fixture, never used in Live mode.
   if (mode === "demo") {
     for (let i = extraDemoNodes; i >= 1; i--) {
       const name = "paging-node-" + String(i).padStart(2, "0");
@@ -138,24 +137,69 @@ try {
   browser = await launchChromium(chrome, pin);
   const { send, evaluate, contains, absent, click, exceptions } = browser;
   const navigate = (path, base = origin) => browser.navigate(base + path);
-  const nodeNames = () => evaluate("[...document.querySelectorAll('tbody tr td:first-child strong')].map(node => node.innerText)");
-  async function selectListOption(name, value) {
-    await evaluate(`(() => {
-      const select = document.querySelector('.resource-search select[name="' + ${JSON.stringify(name)} + '"]');
-      select.value = ${JSON.stringify(value)};
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    })()`);
-  }
   await navigate("/");
   await contains("Demo 数据已加载");
+  // Dashboard shortcuts use the existing authorized lists, not new API calls.
+  for (const [label, heading] of [["查看集群", "集群与节点"], ["查看节点", "集群与节点"], ["查看 GPU 资源上报", "GPU 资源上报"]]) {
+    await click(label);
+    await until(() => evaluate(`document.querySelector("main h1")?.textContent === ${JSON.stringify(heading)}`), label);
+    await contains("fixture-worker");
+    if (label === "查看 GPU 资源上报") {
+      await contains("Node.status 资源上报，不是设备清单");
+      assert.equal(await evaluate("document.querySelector('tbody tr').cells[2].innerText"), "0");
+    }
+    await click("Dashboard");
+    await contains("查看节点");
+  }
+  await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 800, deviceScaleFactor: 1, mobile: false });
+  await until(() => evaluate("innerWidth === 320"), "Dashboard narrow viewport");
+  assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth"), true, "Dashboard 320px layout");
+  await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 800, deviceScaleFactor: 1, mobile: false });
   await click("Workloads");
   await contains("DEMO_UNSUPPORTED");
   await contains("未读取 Workload 列表，不代表零条记录");
   assert.equal(await evaluate("[...document.querySelectorAll('.workload-actions button')].length === 2 && [...document.querySelectorAll('.workload-actions button')].every(b => b.disabled)"), true);
   assert.equal(await evaluate("performance.getEntriesByType('resource').some(e => new URL(e.name).pathname.startsWith('/api/v1/workloads'))"), false);
   await click("Clusters");
-  await contains("观察过期");
+  await until(() => evaluate("document.querySelector('tbody .badge')?.innerText === '观察过期'"), "actual stale Node badge");
+  const filterStatus = value => evaluate(`(() => { const select = document.querySelector('.resource-list-controls select'); select.value = ${JSON.stringify(value)}; select.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await filterStatus("AVAILABLE");
+  await contains("没有匹配的资源，请调整搜索或筛选条件。");
+  await absent("fixture-worker");
+  await filterStatus("STALE");
+  await contains("fixture-worker");
+  const filterCluster = value => evaluate(`(() => { const select = document.querySelectorAll('.resource-list-controls select')[2]; select.value = ${JSON.stringify(value)}; select.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await filterCluster("fixture-cluster");
+  await contains("匹配 1 / 共 1 条记录");
+  const searchResources = value => evaluate(`(() => { const input = document.querySelector('.resource-list-controls input'); const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set; setter.call(input, ${JSON.stringify(value)}); input.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+  await searchResources("no-such-node");
+  await contains("没有匹配的资源，请调整搜索或筛选条件。");
+  await absent("fixture-worker");
+  await click("重置筛选");
+  await contains("fixture-worker");
+  await searchResources("  FIXTURE-WORKER  ");
+  await contains("匹配 1 / 共 1 条记录");
+  await searchResources("NODE-UID");
+  await contains("匹配 1 / 共 1 条记录");
+  await click("重置筛选");
+  await evaluate("document.querySelector('tbody .node-evidence summary').click()");
+  await contains("来源：synthetic/demo");
+  await contains("主机与物理设备身份：未取得独立证据");
+  await searchResources("no-such-node");
+  await until(() => evaluate("document.querySelector('tbody .node-evidence') === null"), "filtered Node evidence withdrawn");
+  await click("清除搜索");
+  await contains("fixture-worker");
+  assert.equal(await evaluate("document.querySelector('tbody .node-evidence').open"), false);
   await click("GPUs");
+  await filterStatus("AVAILABLE");
+  await contains("没有匹配的资源，请调整搜索或筛选条件。");
+  assert.equal(await evaluate("document.querySelectorAll('tbody tr').length"), 0, "filtered GPU rows absent while authorized facet options remain");
+  await filterStatus("all");
+  await searchResources("no-such-gpu");
+  await contains("没有匹配的资源，请调整搜索或筛选条件。");
+  assert.equal(await evaluate("document.querySelectorAll('tbody tr').length"), 0, "filtered GPU rows absent while authorized facet options remain");
+  await searchResources("NVIDIA.COM/GPU");
+  await contains("nvidia.com/gpu");
   await contains("CONFLICT");
   await contains("未验证");
   assert.equal(await evaluate("document.querySelector('tbody tr').cells[2].innerText"), "0");
@@ -171,33 +215,31 @@ try {
     assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth"), true, "layout " + width);
   }
 
-  // Multiple pages and shrinking results in the built React UI, not a
-  // substitute for the separate real Go handler and kind reader checks.
   extraDemoNodes = 26;
   await click("Clusters");
+  await click("重置筛选");
   await click("刷新观察");
   await contains("匹配 27 / 共 27 条记录");
-  await selectListOption("sort", "node-asc");
-  await selectListOption("pageSize", "10");
+  await evaluate(`(() => { const select = document.querySelector('.resource-list-controls select[name="pageSize"]'); select.value = "10"; select.dispatchEvent(new Event("change", { bubbles: true })); })()`);
   await contains("第 1 / 3 页");
-  const expected = ["fixture-worker", ...Array.from({ length: 26 }, (_, i) => "paging-node-" + String(i + 1).padStart(2, "0"))];
-  assert.deepEqual(await nodeNames(), expected.slice(0, 10));
+  const pageNames = () => evaluate("[...document.querySelectorAll('tbody tr td:first-child strong')].map(node => node.innerText)");
+  const expectedPageNames = ["fixture-worker", ...Array.from({ length: 26 }, (_, i) => "paging-node-" + String(i + 1).padStart(2, "0"))];
+  assert.deepEqual(await pageNames(), expectedPageNames.slice(0, 10));
   await click("下一页");
   await contains("第 2 / 3 页");
-  assert.deepEqual(await nodeNames(), expected.slice(10, 20));
+  assert.deepEqual(await pageNames(), expectedPageNames.slice(10, 20));
   await click("下一页");
   await contains("第 3 / 3 页");
-  assert.deepEqual(await nodeNames(), expected.slice(20));
-  assert.equal(await evaluate("[...document.querySelectorAll('.resource-pagination button')].at(-1).disabled"), true);
+  assert.deepEqual(await pageNames(), expectedPageNames.slice(20));
   extraDemoNodes = 1;
   await click("刷新观察");
   await contains("匹配 2 / 共 2 条记录");
   await contains("第 1 / 1 页");
-  assert.deepEqual(await nodeNames(), expected.slice(0, 2));
-  assert.equal(await evaluate("[...document.querySelectorAll('.resource-pagination button')].every(button => button.disabled)"), true);
+  assert.deepEqual(await pageNames(), expectedPageNames.slice(0, 2));
+  assert.equal(await evaluate("[...document.querySelectorAll('.resource-list-pagination button')].every(button => button.disabled)"), true);
   extraDemoNodes = 0;
   console.log("react_console_pagination=PASS source=synthetic pages=3 shrink=verified physical_gpu=false");
-  
+
   mode = "live";
   await navigate("/live.html");
   await contains("管理员登录");
@@ -206,6 +248,29 @@ try {
   await fillLogin();
   await contains("Live 会话与项目范围已验证");
   assert.equal(await evaluate("document.cookie.includes('ccp_fixture') || localStorage.length || sessionStorage.length"), 0);
+  await contains("查看节点");
+  let dashboardRelease;
+  hold = new Promise(resolve => { dashboardRelease = resolve; });
+  forbidden = true;
+  await click("刷新观察");
+  try {
+    await contains("正在验证数据源与观察快照");
+    for (const label of ["查看集群", "查看节点", "查看 GPU 资源上报"]) await absent(label);
+    await absent("fixture-project");
+  } finally {
+    dashboardRelease();
+    hold = undefined;
+  }
+  await contains("诊断代码：FORBIDDEN");
+  for (const label of ["查看集群", "查看节点", "查看 GPU 资源上报"]) await absent(label);
+  forbidden = false;
+  await click("重新验证");
+  await contains("查看节点");
+  await click("查看节点");
+  await contains("fixture-worker");
+  await click("Dashboard");
+  await contains("查看 GPU 资源上报");
+  console.log("react_dashboard_navigation=PASS demo=verified live_withdrawal=verified recovery=verified narrow_layout=verified");
   await click("Workloads");
   await contains("API_UNAVAILABLE");
   assert.equal(await evaluate("[...document.querySelectorAll('.workload-actions button')].length === 2 && [...document.querySelectorAll('.workload-actions button')].every(b => b.disabled)"), true);
@@ -216,17 +281,22 @@ try {
   await evaluate("document.querySelector('tbody details summary').click()");
   assert.equal(await evaluate("document.querySelector('tbody details').open"), true);
   await contains("来源：kubernetes/core/v1/node.status");
+  await searchResources("fixture-worker");
+  await filterCluster("fixture-cluster");
+  await contains("匹配 1 / 共 1 条记录");
   let release;
   hold = new Promise((resolve) => { release = resolve; });
   forbidden = true;
   await click("刷新观察");
   await contains("正在验证数据源与观察快照");
+  assert.equal(await evaluate("document.querySelector('.resource-list-controls')"), null);
   await absent("fixture-worker");
   await absent("fixture-project");
   assert.equal(await evaluate("document.querySelector('tbody details')"), null);
   release();
   hold = undefined;
   await contains("诊断代码：FORBIDDEN");
+  assert.equal(await evaluate("document.querySelector('input[type=search]')"), null);
   await absent("fixture-project");
   assert.equal(await evaluate("document.querySelector('tbody details')"), null);
   forbidden = false;
@@ -237,9 +307,38 @@ try {
   duplicate = false;
   await click("重新验证");
   await contains("fixture-worker");
-
+  assert.equal(await evaluate("document.querySelector('.resource-list-controls input').value"), "");
+  assert.equal(await evaluate("document.querySelectorAll('.resource-list-controls select')[2].value"), "");
+  console.log("react_cluster_filter=PASS demo=verified live_withdrawal=verified recovery=verified");
+  await click("Clusters");
+  await searchResources("NODE-UID");
+  await filterCluster("fixture-cluster");
+  await contains("fixture-worker");
+  await evaluate("document.querySelector('tbody .node-evidence summary').click()");
+  await contains("来源：kubernetes/core/v1/node.status");
+  await contains("主机与物理设备身份：未取得独立证据");
+  hold = new Promise((resolve) => { release = resolve; });
+  forbidden = true;
+  await click("刷新观察");
+  await contains("正在验证数据源与观察快照");
+  assert.equal(await evaluate("document.querySelector('tbody .node-evidence')"), null);
+  assert.equal(await evaluate("document.querySelector('.resource-list-controls')"), null);
+  await absent("fixture-worker");
+  release();
+  hold = undefined;
+  await contains("诊断代码：FORBIDDEN");
+  assert.equal(await evaluate("document.querySelector('tbody .node-evidence')"), null);
+  forbidden = false;
+  await click("重新验证");
+  await contains("fixture-worker");
+  assert.equal(await evaluate("document.querySelector('tbody .node-evidence').open"), false);
+  assert.equal(await evaluate("document.querySelector('.resource-list-controls input').value"), "");
+  assert.equal(await evaluate("document.querySelectorAll('.resource-list-controls select')[2].value"), "");
+  await evaluate("document.querySelector('tbody .node-evidence summary').click()");
   await evaluate("window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))");
   await absent("fixture-worker");
+  assert.equal(await evaluate("document.querySelector('tbody .node-evidence')"), null);
+  console.log("react_node_list_evidence=PASS search=verified withdrawal=verified recovery=verified pagehide=verified");
   authenticated = false;
   await evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))");
   await contains("管理员登录");
