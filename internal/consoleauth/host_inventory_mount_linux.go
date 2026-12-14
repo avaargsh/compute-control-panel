@@ -54,7 +54,7 @@ func NewHandlerWithHostInventory(cfg Config, reader httpapi.ObservationReader, r
 			return nil, err
 		}
 		m.hostInventoryScope = fixedHostInventorySessionScope(source.Binding, source.ClusterScope)
-		return handler
+		return handler, nil
 	})
 }
 
