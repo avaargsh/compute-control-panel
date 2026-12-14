@@ -260,6 +260,25 @@ jobs:
         env:
           DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
         run: go test -race -count=1 ./...
+      - name: Require Workload list PostgreSQL keyset test (no skip)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+          EXPECTED_INTEGRATION_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse --verify HEAD)"
+          if [[ ! "$EXPECTED_INTEGRATION_SHA" =~ ^[a-f0-9]{40}$ || "$actual" != "$EXPECTED_INTEGRATION_SHA" ]]; then
+            echo "Workload list integration-tree mismatch" >&2
+            exit 1
+          fi
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          go test -race -count=1 -v -run '^TestWorkloadListPostgresKeyset$' ./internal/store/postgres | tee "$log"
+          grep -Eq '^--- PASS: TestWorkloadListPostgresKeyset ' "$log"
+          grep -F 'workload_list_pg=PASS tenant_scope=verified project_scope=verified keyset_ties=verified between_page_writes=observed int64=lossless' "$log"
+          if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
+          printf 'verified_workload_list_integration_sha=%s\n' "$actual"
       - name: Require durable Allocation GPU lineage PostgreSQL test (no skip)
         shell: bash
         env:
