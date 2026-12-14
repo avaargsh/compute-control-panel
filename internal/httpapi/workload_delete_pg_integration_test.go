@@ -189,7 +189,7 @@ func TestWorkloadDeleteRestrictedPostgres(t *testing.T) {
 				ProviderSelector: selector, Repository: appRepo},
 			Read:   WorkloadReadDependencies{Authorizer: &testWorkloadReadAuthorizer{}, Repository: appRepo},
 			Delete: WorkloadDeleteDependencies{Authorizer: policy, Repository: appRepo},
-			List: &WorkloadListDependencies{Authorizer: listPolicy, Repository: repo(listReader), CursorKey: listKey},
+			List:   &WorkloadListDependencies{Authorizer: listPolicy, Repository: repo(listReader), CursorKey: listKey},
 		}
 		opts := WorkloadMTLSOptions{CertificatePEM: cert, PrivateKeyPEM: key, ClientRoots: roots, TrustDomain: "fixture"}
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
