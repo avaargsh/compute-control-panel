@@ -19,6 +19,9 @@ func TestHostInventoryFlags(t *testing.T) {
 	if !c.Enabled || c.Pool != "pool-a" || c.validate(false, false) != nil {
 		t.Fatal("valid explicit configuration rejected")
 	}
+	if err := c.validate(false, true); err != nil {
+		t.Fatalf("explicit React Host Inventory configuration rejected: %v", err)
+	}
 	for _, tc := range []struct {
 		name          string
 		change        func(*hostInventoryConfig)
@@ -39,7 +42,8 @@ func TestHostInventoryFlags(t *testing.T) {
 		{"missing-cert", func(c *hostInventoryConfig) { c.CertFile = "" }, false, false},
 		{"reused-path", func(c *hostInventoryConfig) { c.CertFile = c.KeyFile }, false, false},
 		{"legacy-ui", func(c *hostInventoryConfig) {}, true, false},
-		{"react-ui", func(c *hostInventoryConfig) {}, false, true},
+		{"both-ui-modes", func(c *hostInventoryConfig) {}, true, true},
+		{"react-missing-pool", func(c *hostInventoryConfig) { c.Pool = "" }, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			v := *c
