@@ -1,3 +1,4 @@
+import { LiveHostInventoryPanel } from "./LiveHostInventoryPanel";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { flushSync } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -763,7 +764,10 @@ function Console({ mode }: { mode: ConsoleMode }) {
               {page === "dashboard"
                 ? <Dashboard snapshot={snapshot} onNavigate={setPage} />
                 : page === "clusters"
-                  ? <Clusters items={snapshot.items} />
+                  ? <>
+                      <Clusters items={snapshot.items} />
+                      {mode === "live" && session && <LiveHostInventoryPanel key={JSON.stringify([liveEpoch, referenceEpoch, snapshotQuery.dataUpdatedAt, session.marker])} session={session} onAuthorityFailure={withdrawReferenceAuthority} />}
+                    </>
                   : page === "gpus"
                     ? <>
                         <GPUs items={snapshot.items} />
