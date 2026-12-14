@@ -31,7 +31,7 @@ Recorded checks:
 
 ```text
 $ go version
-go version go1.27.5 linux/amd64
+go version go1.27.4 linux/amd64
 
 $ psql --version
 psql (PostgreSQL) 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1)
