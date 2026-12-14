@@ -55,6 +55,7 @@ type storedSession struct {
 type Manager struct {
 	cfg        Config
 	originHost string
+	hostInventoryScope *hostInventorySessionScope
 
 	mu       sync.Mutex
 	sessions map[[32]byte]storedSession
@@ -350,8 +351,9 @@ func (m *Manager) sessionStatus(w http.ResponseWriter, r *http.Request) {
 		Authenticated bool   `json:"authenticated"`
 		ProjectID     string `json:"project_id"`
 		CSRFToken     string `json:"csrf_token"`
+		HostInventory *hostInventorySessionScope `json:"host_inventory,omitempty"`
 	}{
-		Authenticated: true, ProjectID: m.cfg.ProjectID, CSRFToken: session.csrf,
+		Authenticated: true, ProjectID: m.cfg.ProjectID, CSRFToken: session.csrf, HostInventory: m.hostInventorySessionMetadata(session),
 	})
 }
 

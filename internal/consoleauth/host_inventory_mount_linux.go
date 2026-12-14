@@ -49,6 +49,11 @@ func NewHandlerWithHostInventory(cfg Config, reader httpapi.ObservationReader, r
 		if err != nil {
 			return nil, err
 		}
-		return newBoundHostInventoryConsoleReadHandler(m, source.Binding, source.ClusterScope, grant.read, transport)
+		handler, err := newBoundHostInventoryConsoleReadHandler(m, source.Binding, source.ClusterScope, grant.read, transport)
+		if err != nil {
+			return nil, err
+		}
+		m.hostInventoryScope = newHostInventorySessionScope(source.Binding, source.ClusterScope)
+		return handler, nil
 	})
 }
