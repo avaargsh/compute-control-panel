@@ -285,16 +285,104 @@ func TestKindComputePoolHTTP(t *testing.T) {
 		}
 		t.Fatal("fresh signed inventory and host authority did not corroborate")
 	}
+	// Reuse the actual mTLS and independently restricted readers for the
+	// Host Inventory HTTP contract; no additional database grant is created.
+	hostHandler, err := NewHostInventoryReadHandler(HostInventoryReadDependencies{
+		Authenticator: auth, Authorizer: grants, Binding: pool, Resolve: resolve, Now: time.Now, MaxWindow: 10 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedHostBinding, err := pd.HostInventoryBindingDigest(pool, clusterScope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostServer, hostClient := newProviderManagementTLSTestClient(t, hostHandler, subject)
+	unknownHost, unknownHostClient := newProviderManagementTLSTestClient(t, hostHandler, "spiffe://fixture/unregistered-"+suffix)
+	getHosts := func(s string, c *http.Client) (int, hostInventoryResponse) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, s+hostInventoryReadPath, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Caller-controlled metadata cannot select a different service binding.
+		req.Header.Set(pd.HostInventoryBindingHeader, strings.Repeat("0", 64))
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 65537))
+		if err != nil || len(body) > 65536 || resp.TLS == nil || resp.TLS.Version != tls.VersionTLS13 || resp.Header.Get("Cache-Control") != "no-store" {
+			t.Fatal("expected bounded mTLS Host Inventory response")
+		}
+		for _, private := range []string{subject, host.Subject, grantID, session.SessionID, tenant} {
+			if strings.Contains(string(body), private) {
+				t.Fatal("Host Inventory leaked private authorization or session identity")
+			}
+		}
+		bindings := resp.Header.Values(pd.HostInventoryBindingHeader)
+		if resp.StatusCode == http.StatusOK {
+			if len(bindings) != 1 || bindings[0] != expectedHostBinding {
+				t.Fatal("successful Host Inventory response lacks the exact trusted binding")
+			}
+		} else if len(bindings) != 0 {
+			t.Fatal("denied Host Inventory response published a binding")
+		}
+		var view hostInventoryResponse
+		if resp.StatusCode == http.StatusOK {
+			if err := json.Unmarshal(body, &view); err != nil || view.Kind != "AUTHORIZED_HOST_LIVENESS_EVIDENCE" || view.Items == nil || view.PhysicalGPUVerified || !time.Now().Before(view.ExpiresAt) {
+				t.Fatalf("invalid Host Inventory projection: %+v err=%v", view, err)
+			}
+		} else if strings.Contains(string(body), host.HostID) || strings.Contains(string(body), nodeUID) || strings.Contains(string(body), `"items"`) {
+			t.Fatal("Host Inventory denial leaked host evidence")
+		}
+		return resp.StatusCode, view
+	}
+	checkHosts := func(want int) {
+		t.Helper()
+		for attempt := 0; attempt < 5; attempt++ {
+			status, view := getHosts(hostServer.URL, hostClient)
+			if status == http.StatusOK {
+				if len(view.Items) != want {
+					t.Fatalf("Host Inventory count=%d want=%d", len(view.Items), want)
+				}
+				if want == 1 {
+					item := view.Items[0]
+					if item.HostID != host.HostID || item.ProviderID != pool.ProviderID || item.ClusterScope != clusterScope || item.NodeUID != nodeUID ||
+						item.NodeResourceVersion == "" || item.LeaseUID == "" || item.LeaseResourceVersion == "" || item.LastRecordedAt.IsZero() ||
+						item.LastRecordedAt.After(item.ObservedAt) || !item.ObservedAt.Before(item.ExpiresAt) || view.ExpiresAt.After(item.ExpiresAt) {
+						t.Fatal("Host Inventory evidence differs from the authorized route or validity window")
+					}
+				}
+				return
+			}
+			if status != http.StatusBadGateway {
+				t.Fatalf("unexpected Host Inventory HTTP %d", status)
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		t.Fatal("Host Inventory did not produce fresh evidence")
+	}
+	if status, _ := getHosts(unknownHost.URL, unknownHostClient); status != http.StatusUnauthorized {
+		t.Fatal("unknown mTLS identity reached Host Inventory")
+	}
+	checkHosts(0)
 	checkView(0) // enrollment alone does not grant project-level host coverage
 	exec(`INSERT INTO public.compute_pool_grant_host_routes(grant_id,host_id,node_name) VALUES($1,$2,$3)`, grantID, host.HostID, nodeName)
 	checkView(1)
+	checkHosts(1)
 	before := reads.Load()
 	setToken(required("CCP_KIND_DENIED_TOKEN_FILE"))
 	if status, _ := get(server.URL, client); status != 502 || reads.Load() != before {
 		t.Fatal("missing Kubernetes permission reached signed evidence or returned cached coverage")
 	}
+	if status, _ := getHosts(hostServer.URL, hostClient); status != http.StatusBadGateway {
+		t.Fatal("Host Inventory accepted denied Kubernetes credentials")
+	}
 	setToken(required("CCP_KIND_LEASE_TOKEN_FILE"))
 	checkView(1)
+	checkHosts(1)
 	// Revoke the real durable host grant inside the evidence read, then
 	// require the second full authority resolution to fence the response.
 	revoke.Store(true)
@@ -313,7 +401,12 @@ func TestKindComputePoolHTTP(t *testing.T) {
 	if status, _ := get(server.URL, client); status != 502 || reads.Load() != before {
 		t.Fatal("revoked host reached evidence or returned cached counts")
 	}
+	if status, _ := getHosts(hostServer.URL, hostClient); status != http.StatusBadGateway {
+		t.Fatal("Host Inventory returned revoked host evidence")
+	}
 	exec(`INSERT INTO public.compute_pool_grant_host_revocations(grant_id,host_id,reason) VALUES($1,$2,'fixture-revoke')`, grantID, host.HostID)
 	checkView(0) // explicitly removed route cannot retain coverage
+	checkHosts(0)
+	t.Log("kind_host_inventory_http=PASS mtls=1.3 postgres=real kubelet=real unknown_identity=denied no_route=empty route=bound rbac=denied token_restore=bound host_revocation=denied route_revocation=empty physical_gpu=false")
 	t.Log("kind_pool_http=PASS mtls=1.3 postgres=real api=https cluster_uid=pinned signed_file=real unknown_identity=denied no_route=uncovered route=covered rbac=denied token_restore=covered host_revocation=denied route_revocation=uncovered gpu_inventory=fixture physical_capacity=false")
 }

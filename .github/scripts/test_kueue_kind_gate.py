@@ -71,11 +71,63 @@ class WorkflowTriggerTest(unittest.TestCase):
         source = WORKFLOW.read_text(encoding="utf-8")
         pr = source.split("  pull_request:\n", 1)[1].split("  push:\n", 1)[0]
         push = source.split("  push:\n", 1)[1].split("  workflow_dispatch:", 1)[0]
-        self.assertIn(
-            '    branches: [main, "feat/native-gpu-observation-20261201", "integration/product-stack-20261201", "integration/gpu-reference-session-20261201", "staging/pool-kind-acceptance-20261202", "integration/v0.1-delivery-20261203"]\n', pr
-        )
+        declaration = next(line for line in pr.splitlines() if line.startswith("    branches: "))
+        raw = declaration.removeprefix("    branches: ")
+        self.assertTrue(raw.startswith("[") and raw.endswith("]"))
+        branches = [part.strip().strip('\"\'') for part in raw[1:-1].split(",")]
+        self.assertEqual(len(branches), len(set(branches)), "duplicate PR target")
+        for target in (
+            "main",
+            "feat/native-gpu-observation-20261201",
+            "integration/product-stack-20261201",
+            "integration/gpu-reference-session-20261201",
+            "staging/pool-kind-acceptance-20261202",
+            "integration/v0.1-delivery-20261203",
+            "test/portal-scoped-reference-entry-20261214",
+            "test/portal-reference-kind-positive-20261214",
+            "integration/portal-p0-gpu-reference-20261214",
+            "integration/portal-setup-gpu-facet-convergence-20261214",
+            "integration/portal-unified-delivery-20261214",
+            "integration/portal-node-evidence-list-20261214",
+            "fix/p02-host-inventory-full-scope-20261214",
+            "test/portal-host-inventory-source-binding-20261214",
+            "feat/portal-resource-search-20261214",
+            "feat/react-console-vite-20261204",
+            "integration/v0.2-host-runtime-consolidated-20261203",
+            "integration/p02-host-inventory-portal-20261214",
+            "fix/p02-host-inventory-scope-fence-20261214",
+            "feat/p02-host-inventory-mtls-transport-20261214",
+            "feat/p02-host-inventory-console-authorization-20261214",
+            "test/portal-host-inventory-mtls-publication-20261214",
+            "fix/portal-host-inventory-bound-transport-20261214",
+            "feat/portal-host-inventory-session-ui-20261214",
+            "feat/portal-host-inventory-user-grant-file-20261214",
+            "fix/portal-host-inventory-credential-path-20261214",
+        ):
+            with self.subTest(target=target):
+                self.assertIn(target, branches)
         self.assertIn("    branches: [main]\n", push)
 
+
+    def test_host_inventory_publication_triggers_real_kind_acceptance(self):
+        inventory = (WORKFLOW.parent / "inventory-kind-smoke.yml").read_text(encoding="utf-8")
+        pr = inventory.split("  pull_request:\n", 1)[1].split("  workflow_dispatch:\n", 1)[0]
+        for pattern in (
+            "internal/consoleauth/host_inventory*.go",
+            "cmd/ccp-console/host_inventory*.go",
+            "cmd/ccp-console/main.go",
+            "internal/consoleauth/handler.go",
+            "web/src/HostInventoryReader.tsx",
+            "web/src/host-inventory-reader.test.tsx",
+            "web/src/host-inventory*.ts",
+            "web/src/HostInventoryPanel.tsx",
+            "web/src/host-inventory-panel.test.tsx",
+            "web/tests/host-inventory*.node.mjs",
+        ):
+            with self.subTest(pattern=pattern):
+                self.assertIn(f"      - '{pattern}'", pr)
+        self.assertIn("ref: ${{ github.event.pull_request.head.sha || github.sha }}", inventory)
+        self.assertIn("run: bash scripts/kubeinventory_kind_smoke.sh", inventory)
 
 class WorkflowVerdictTest(unittest.TestCase):
     def test_verdict_truth_table(self):

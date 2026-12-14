@@ -416,6 +416,9 @@ printf '%s\n' 'installed_gpu_report_save=PASS json=verified html=verified mode=0
 python3 -I scripts/installed-node-nvidia-smoke.py "$bundle/bin/compute-control-panel" \
   "$run_dir/nvml-fixture" "$run_dir/smi-fixture" "$revision"
 
+# Validate the installed list-only MetaX CLI without physical hardware or API credentials.
+python3 -I scripts/installed-metax-smoke.py "$bundle/bin/compute-control-panel" "$revision"
+
 # The installed scoped observation CLI must fail before reading credentials
 # or opening a listener if the operator's identity/socket inputs are invalid.
 scoped_binary="$bundle/bin/compute-control-panel"

@@ -220,6 +220,8 @@ if [[ "${CCP_KIND_HOST_LIVENESS_SMOKE:-}" == "1" ]]; then
   GOTOOLCHAIN=local \
     go test -count=1 -timeout=3m -run '^TestKindHostLivenessPostgres$' -v ./internal/store/postgres | tee "$dir/host-liveness.log"
   grep -F -- '--- PASS: TestKindHostLivenessPostgres' "$dir/host-liveness.log"
+  grep -F -- 'kind_host_inventory_authorized_read=PASS postgres=real kubelet=real project=restricted no_route=empty foreign=denied route=bound host_revocation=denied route_revocation=empty physical_gpu=false' "$dir/host-liveness.log"
+  grep -F -- 'kind_host_inventory_projection=PASS postgres=real kubelet=real fields=10 foreign_scope=denied foreign_project=denied expiry=denied revoked_read=denied physical_gpu=false' "$dir/host-liveness.log"
   grep -F -- 'kind_pool_host_receipt=PASS postgres=real kubelet=real gpu_inventory=fixture physical_capacity=false' "$dir/host-liveness.log"
   grep -F -- 'kind_pool_persisted_authority=PASS postgres=real kubelet=real grant=restricted signer=database gpu_inventory=fixture physical_capacity=false' "$dir/host-liveness.log"
   grep -F -- 'kind_pool_reader_preflight=PASS postgres=real host_routes=required' "$dir/host-liveness.log"
@@ -243,6 +245,7 @@ if [[ "${CCP_KIND_HOST_LIVENESS_SMOKE:-}" == "1" ]]; then
     go test -count=1 -timeout=3m -run '^TestKindComputePoolHTTP$' -v ./internal/httpapi | tee "$dir/pool-http.log"
   grep -F -- '--- PASS: TestKindComputePoolHTTP' "$dir/pool-http.log"
   grep -F -- 'kind_pool_http=PASS mtls=1.3 postgres=real api=https cluster_uid=pinned signed_file=real unknown_identity=denied no_route=uncovered route=covered rbac=denied token_restore=covered host_revocation=denied route_revocation=uncovered gpu_inventory=fixture physical_capacity=false' "$dir/pool-http.log"
+  grep -F -- 'kind_host_inventory_http=PASS mtls=1.3 postgres=real kubelet=real unknown_identity=denied no_route=empty route=bound rbac=denied token_restore=bound host_revocation=denied route_revocation=empty physical_gpu=false' "$dir/pool-http.log"
   if grep -F -- '--- SKIP:' "$dir/pool-http.log"; then
     echo "joint Pool HTTP acceptance was skipped" >&2
     exit 1
