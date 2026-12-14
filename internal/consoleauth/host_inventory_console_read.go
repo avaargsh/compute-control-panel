@@ -22,22 +22,18 @@ const consoleHostInventoryPath = "/api/v1/console/host-inventory"
 // Publication is an advisory snapshot, not an atomic revocation transaction.
 func newHostInventoryConsoleReadHandler(m *Manager, binding pd.InventoryPoolBinding, clusterScope string,
 	authorize func(context.Context, httpapi.WorkloadPrincipal, pd.InventoryPoolBinding) (pd.PoolGrantSnapshot, error),
-	read func(context.Context, string) (json.RawMessage, error),
+	read func(context.Context) (json.RawMessage, error),
 ) (http.Handler, error) {
 	if m == nil || m.cfg.Now == nil || m.originHost == "" || !binding.Valid() ||
 		binding.Scope.Tenant != m.cfg.TenantID || binding.Scope.Project != m.cfg.ProjectID ||
 		!hostEvidenceIdentity(clusterScope, 256) || authorize == nil || read == nil {
 		return nil, errors.New("host inventory console requires independent authorization and fixed source")
 	}
-	expectedBinding, err := pd.HostInventoryBindingDigest(binding, clusterScope)
-	if err != nil {
-		return nil, errors.New("host inventory console requires valid source binding")
-	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		deny := func(code int) { http.Error(w, "host inventory unavailable", code) }
-		if r.URL.Path != consoleHostInventoryPath {
+		if r.URL.Path != consoleHostInventoryPath || r.URL.RawPath != "" {
 			deny(http.StatusNotFound)
 			return
 		}
@@ -86,7 +82,8 @@ func newHostInventoryConsoleReadHandler(m *Manager, binding pd.InventoryPoolBind
 			now := m.cfg.Now()
 			if err != nil || !grant.ValidFor(binding) || grant.Subject != principal.Subject ||
 				grant.Service != principal.Service || grant.ClusterScope != clusterScope ||
-				now.Before(grant.ObservedAt) || !now.Before(grant.ExpiresAt) {
+				now.Before(grant.ObservedAt) || !now.Before(grant.ExpiresAt) ||
+				!now.Before(grant.ObservedAt.Add(30*time.Second)) {
 				return pd.PoolGrantSnapshot{}, http.StatusForbidden
 			}
 			return grant, 0
@@ -98,7 +95,7 @@ func newHostInventoryConsoleReadHandler(m *Manager, binding pd.InventoryPoolBind
 		}
 		// Do not pass the browser request, its headers or principal to the
 		// service transport. Its own independent identity is provisioned.
-		raw, readErr := read(ctx, expectedBinding)
+		raw, readErr := read(ctx)
 		after, status := authorizeCurrent()
 		if status != 0 {
 			deny(status)
@@ -119,8 +116,8 @@ func newHostInventoryConsoleReadHandler(m *Manager, binding pd.InventoryPoolBind
 			deny(http.StatusBadGateway)
 			return
 		}
-		// Clip the validated projection to the original user grant and
-		// session. An empty response is subject to the same authorization.
+		// Clip the validated projection to the original user grant, its
+		// observation window and session, including authorized empty results.
 		var envelope map[string]json.RawMessage
 		if json.Unmarshal(body, &envelope) != nil {
 			deny(http.StatusBadGateway)
@@ -131,7 +128,7 @@ func newHostInventoryConsoleReadHandler(m *Manager, binding pd.InventoryPoolBind
 			deny(http.StatusBadGateway)
 			return
 		}
-		for _, limit := range []time.Time{before.ExpiresAt, session.expires} {
+		for _, limit := range []time.Time{before.ExpiresAt, before.ObservedAt.Add(30 * time.Second), session.expires} {
 			if limit.Before(deadline) {
 				deadline = limit
 			}
