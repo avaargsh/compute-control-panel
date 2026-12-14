@@ -100,6 +100,8 @@ class WorkflowTriggerTest(unittest.TestCase):
             "feat/p02-host-inventory-console-authorization-20261214",
             "test/portal-host-inventory-mtls-publication-20261214",
             "fix/portal-host-inventory-bound-transport-20261214",
+            "feat/portal-host-inventory-session-ui-20261214",
+            "feat/portal-host-inventory-user-grant-file-20261214",
         ):
             with self.subTest(target=target):
                 self.assertIn(target, branches)
@@ -111,6 +113,11 @@ class WorkflowTriggerTest(unittest.TestCase):
         pr = inventory.split("  pull_request:\n", 1)[1].split("  workflow_dispatch:\n", 1)[0]
         for pattern in (
             "internal/consoleauth/host_inventory*.go",
+            "cmd/ccp-console/host_inventory*.go",
+            "cmd/ccp-console/main.go",
+            "internal/consoleauth/handler.go",
+            "web/src/HostInventoryReader.tsx",
+            "web/src/host-inventory-reader.test.tsx",
             "web/src/host-inventory*.ts",
             "web/src/HostInventoryPanel.tsx",
             "web/src/host-inventory-panel.test.tsx",
