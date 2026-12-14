@@ -88,6 +88,9 @@ func newLiveHandler(cfg liveConfig) (http.Handler, error) {
 		if err != nil {
 			return nil, err
 		}
+		if cfg.HostInventory.Enabled {
+			return consoleui.ReactHandlerWithHostInventory(host, "live", assets, api, cfg.Reference.Enabled)
+		}
 		if cfg.Reference.Enabled {
 			return consoleui.ReactHandlerWithGPUReferences(host, "live", assets, api)
 		}
