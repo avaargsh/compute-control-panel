@@ -327,6 +327,32 @@ jobs:
           grep -F 'pool_identity_preflight=PASS postgres=real paired_logins=verified admin=denied swapped=denied reused=denied column_write=denied delegate=denied audit_read=denied pool_execute=denied membership=denied missing_read=denied restored=accepted' "$log"
           grep -Eq '^--- PASS: TestComputePoolRestrictedLoginPostgres ' "$log"
           if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
+      - name: Require independent Host Inventory grant DAC fixture (no skip)
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          bash -n scripts/host-inventory-grant-dac-smoke.sh
+          sudo -n bash scripts/host-inventory-grant-dac-smoke.sh | tee "$log"
+          grep -Fx 'grant_dac_smoke=PASS cases=10 production=false' "$log"
+          test "$(grep -c '^PASS ' "$log")" -eq 10
+      - name: Require Host Inventory file grant and mTLS publication regressions (no skip)
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          go test -race -count=1 -v -run '^(TestHostInventoryUserGrantFile|TestHostInventoryUserGrantMTLSPublication|TestHostInventoryGrantProcessPolicy|TestHostInventoryRouteDisabledByDefault|TestHostInventoryMountRejectsIncompleteConfig)$' ./internal/consoleauth | tee "$log"
+          grep -Eq '^--- PASS: TestHostInventoryUserGrantFile ' "$log"
+          grep -Eq '^--- PASS: TestHostInventoryUserGrantMTLSPublication ' "$log"
+          for name in TestHostInventoryGrantProcessPolicy TestHostInventoryRouteDisabledByDefault TestHostInventoryMountRejectsIncompleteConfig; do
+            grep -Eq "^--- PASS: ${name} " "$log"
+          done
+          for mode in setuid setgid sticky; do
+            grep -Eq "^[[:space:]]*--- PASS: TestHostInventoryUserGrantFile/${mode} " "$log"
+          done
+          if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
       - name: Static analysis
         run: go vet ./...
       - name: Race-enabled tests
