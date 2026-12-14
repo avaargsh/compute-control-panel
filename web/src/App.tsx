@@ -23,7 +23,7 @@ import { workloadAccess } from "./workload-access";
 import { SetupDiagnostics } from "./SetupDiagnostics";
 import { GPUReferencePanel } from "./GPUReferencePanel";
 import { HostInventoryReader } from "./HostInventoryReader";
-import { relatedGPUReports } from "./node-detail";
+import { relatedGPUReports, relatedNodeForGPUReport } from "./node-detail";
 import { selectResourceRows, observationSearchFields, observationFacetOptions, resourcePageSizes, defaultResourcePageSize } from "./resource-list";
 import { resolveConsoleMode, type ConsoleMode } from "./console-mode";
 import { parseRFC3339Nano } from "./timestamp";
@@ -426,6 +426,7 @@ function GPUs({ items }: { items: ObservationItem[] }) {
               {list.rows.map(({ item }) => {
                 const evidence = deriveGPUReportEvidence(item);
                 const { quantity, capacity, allocatable } = evidence;
+                const node = relatedNodeForGPUReport(item, items);
                 const freshness = deriveFreshness(item, new Date());
                 return (
                   <tr key={observationIdentity(item)}>
@@ -458,6 +459,13 @@ function GPUs({ items }: { items: ObservationItem[] }) {
                         <div className="cell-subtitle">诊断消息：{evidence.message}</div>
                         <div className="cell-subtitle">观察时间：{formatTime(item.observed_at)}</div>
                         <div className="cell-subtitle">有效截止：{formatTime(item.expires_at)}</div>
+                        {node.kind === "MATCHED" ? (
+                          <>
+                            <div className="cell-subtitle">关联 Node 观察：{node.node.resource.name}</div>
+                            <div className="cell-subtitle">关联 Node RV：{node.node.resource.resource_version || "未上报"}</div>
+                            <div className="cell-subtitle">关联 Node 新鲜度：{deriveFreshness(node.node, new Date())}</div>
+                          </>
+                        ) : <div className="cell-subtitle">关联 Node 观察：{node.kind === "AMBIGUOUS" ? "身份冲突" : "未匹配"}</div>}
                         <div className="cell-subtitle">设备身份、型号、驱动、显存：未取得设备级证据</div>
                       </details>
                     </td>

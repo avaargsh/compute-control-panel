@@ -102,6 +102,7 @@ class WorkflowTriggerTest(unittest.TestCase):
             "fix/portal-host-inventory-bound-transport-20261214",
             "feat/portal-host-inventory-session-ui-20261214",
             "feat/portal-host-inventory-user-grant-file-20261214",
+            "fix/portal-host-inventory-credential-path-20261214",
         ):
             with self.subTest(target=target):
                 self.assertIn(target, branches)
