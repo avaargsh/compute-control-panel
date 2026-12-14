@@ -33,7 +33,7 @@ func TestQuickstartTroubleshootingQuotesStartupErrors(t *testing.T) {
 		`"data_mode":"demo"`,
 		`"source":"synthetic/demo"`,
 		"Go 1.27.0",
-		"Go 1.27.4",
+		"Go 1.27.5",
 		"physical GPU readiness",
 	} {
 		if !strings.Contains(section, phrase) {
