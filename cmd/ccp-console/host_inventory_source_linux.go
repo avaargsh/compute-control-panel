@@ -12,23 +12,46 @@ import (
 	"github.com/avaargsh/compute-control-panel/internal/capacity/pd"
 	"github.com/avaargsh/compute-control-panel/internal/consoleauth"
 	"github.com/avaargsh/compute-control-panel/internal/httpapi"
+	"golang.org/x/sys/unix"
 )
 
-// Credentials must reside in deployment-controlled directories. This local
-// preflight bounds reads but does not establish directory or mount authority.
+// Credentials must reside in deployment-controlled directories. Reject
+// symlinks at every path component and special files without blocking.
+// A stable opened file is not proof of directory, ACL or mount authority.
 func readHostInventoryCredential(path string) ([]byte, error) {
 	const limit = 256 << 10
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > limit {
-		return nil, errHostInventoryCredentials
+	open := func(flags uint64) (int, error) {
+		return unix.Openat2(unix.AT_FDCWD, path, &unix.OpenHow{Flags: flags, Resolve: unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS})
 	}
-	f, err := os.Open(path)
+	fd, err := open(unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NONBLOCK)
 	if err != nil {
 		return nil, errHostInventoryCredentials
 	}
+	f := os.NewFile(uintptr(fd), path)
 	defer f.Close()
+	valid := func(info os.FileInfo) bool {
+		return info.Mode().IsRegular() && info.Size() > 0 && info.Size() <= limit
+	}
+	before, err := f.Stat()
+	if err != nil || !valid(before) {
+		return nil, errHostInventoryCredentials
+	}
 	data, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil || len(data) == 0 || len(data) > limit {
+	if err != nil || int64(len(data)) != before.Size() {
+		return nil, errHostInventoryCredentials
+	}
+	after, err := f.Stat()
+	if err != nil || !valid(after) || before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) {
+		return nil, errHostInventoryCredentials
+	}
+	currentFD, err := open(unix.O_PATH | unix.O_CLOEXEC)
+	if err != nil {
+		return nil, errHostInventoryCredentials
+	}
+	current := os.NewFile(uintptr(currentFD), path)
+	defer current.Close()
+	info, err := current.Stat()
+	if err != nil || !valid(info) || !os.SameFile(after, info) || info.Size() != after.Size() || !info.ModTime().Equal(after.ModTime()) {
 		return nil, errHostInventoryCredentials
 	}
 	return data, nil

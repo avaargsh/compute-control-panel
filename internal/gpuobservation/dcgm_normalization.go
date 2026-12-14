@@ -106,6 +106,7 @@ func dcgmCanonicalDecimal(v *big.Rat) string {
 // NormalizeDCGMWholeGPU converts a bounded selected sample set atomically.
 // Absence stays absent; duplicate/unknown names, wrong version, type or scope,
 // stale/future timestamps and unsupported values reject the entire result.
+// At exact maxAge the observation is expired, not current.
 // No summing, cumulative deltas, cross-collector merge or capacity inference.
 func NormalizeDCGMWholeGPU(s DCGMWholeGPUScrape, now time.Time, maxAge time.Duration) (DCGMNormalizedObservation, error) {
 	fail := func() (DCGMNormalizedObservation, error) {
@@ -113,7 +114,7 @@ func NormalizeDCGMWholeGPU(s DCGMWholeGPUScrape, now time.Time, maxAge time.Dura
 	}
 	if (s.CollectorVersion != "4.8.4" && s.CollectorVersion != "4.9.0") ||
 		s.Scope != DCGMUnattributedWholeGPU || !dcgmSourceID(s.CollectorID) || !gpuUUID.MatchString(s.DeviceUUID) ||
-		now.IsZero() || s.ObservedAt.IsZero() || maxAge <= 0 || s.ObservedAt.After(now) || now.Sub(s.ObservedAt) > maxAge ||
+		now.IsZero() || s.ObservedAt.IsZero() || maxAge <= 0 || s.ObservedAt.After(now) || now.Sub(s.ObservedAt) >= maxAge ||
 		len(s.Samples) == 0 || len(s.Samples) > len(dcgmMetricRules) {
 		return fail()
 	}

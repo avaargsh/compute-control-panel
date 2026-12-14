@@ -1038,3 +1038,38 @@ describe("Host Inventory live page", () => {
     expect(screen.queryByText("lease-private-fixture")).not.toBeInTheDocument();
   });
 });
+
+it("shows related Node evidence without equating Node and GPU report revisions", async () => {
+  const node = { ...demoSnapshot.items[0], resource: { ...demoSnapshot.items[0].resource, name: "associated-worker", resource_version: "11" } };
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ ...demoSnapshot, items: [node, demoSnapshot.items[1]] })));
+  renderConsole("demo");
+  await screen.findByText("Demo 数据已加载");
+  fireEvent.click(screen.getByRole("button", { name: /GPUs/ }));
+  expect(await screen.findByText("关联 Node 观察：associated-worker")).toBeInTheDocument();
+  expect(screen.getByText("关联 Node RV：11")).toBeInTheDocument();
+  expect(screen.getByText("设备身份、型号、驱动、显存：未取得设备级证据")).toBeInTheDocument();
+});
+
+it("refuses ambiguous Node UID matches in GPU report evidence", async () => {
+  const node = demoSnapshot.items[0];
+  const other = { ...node, resource: { ...node.resource, name: "conflicting-worker" } };
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ ...demoSnapshot, items: [node, other, demoSnapshot.items[1]] })));
+  renderConsole("demo");
+  await screen.findByText("Demo 数据已加载");
+  fireEvent.click(screen.getByRole("button", { name: /GPUs/ }));
+  expect(await screen.findByText("关联 Node 观察：身份冲突")).toBeInTheDocument();
+  expect(screen.queryByText(/关联 Node RV：/)).not.toBeInTheDocument();
+  expect(screen.queryByText("关联 Node 观察：conflicting-worker")).not.toBeInTheDocument();
+});
+
+it("suppresses forward GPU evidence for both conflicting Nodes", async () => {
+  const node = demoSnapshot.items[0];
+  const other = { ...node, resource: { ...node.resource, name: "conflicting-worker" } };
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ ...demoSnapshot, items: [node, other, demoSnapshot.items[1]] })));
+  renderConsole("demo");
+  await screen.findByText("Demo 数据已加载");
+  fireEvent.click(screen.getByRole("button", { name: /Clusters/ }));
+  expect(screen.getAllByText("Node UID 身份冲突，拒绝关联 GPU 上报。")).toHaveLength(2);
+  expect(screen.queryByText(/同项目、集群、来源及 Node UID 的 GPU 上报/)).not.toBeInTheDocument();
+  expect(screen.queryByText("Capacity：0 · Allocatable：0")).not.toBeInTheDocument();
+});
