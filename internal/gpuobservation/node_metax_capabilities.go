@@ -175,3 +175,60 @@ func collectNodeMetaXCapabilities(ctx context.Context, read IdentityJSONReader, 
 	return NodeMetaXCapabilityObservation{NodeName: nodeName, NodeUID: nodeUID, NodeResourceVersion: after.ResourceVersion,
 		StartedAt: start, FinishedAt: finish, ExpiresAt: expires, Capabilities: capabilities, Status: status, ListConfirmation: projectedConfirmation}, nil
 }
+
+// MatchNodeMetaXCapabilityDevices rechecks a projected device set against
+// independent bindings before a consumer publishes a matched-set claim.
+// This checks typed records, not host attestation or physical GPU identity.
+// Collection interval and freshness are checked separately by the consumer.
+func MatchNodeMetaXCapabilityDevices(o NodeMetaXCapabilityObservation, expected []MetaXDeviceBinding) bool {
+	want, err := expectedMetaXBindings(expected)
+	if err != nil || !identityDNSName(o.NodeName) || !validObservationID(o.NodeUID) || !validObservationID(o.NodeResourceVersion) {
+		return false
+	}
+	match := func(c AcceleratorCapabilityObservation) (map[string]string, bool) {
+		if c.Schema != CapabilityObservationV0 || c.Authority != "UNSIGNED_LOCAL" || c.Vendor != "metax" || c.Source != "mx-smi/-L" || (c.SourceVersion != "2.2.6" && c.SourceVersion != "2.3.1") || len(c.Devices) != len(want) {
+			return nil, false
+		}
+		models := make(map[string]string, len(want))
+		for _, d := range c.Devices {
+			binding, ok := want[d.PCIBDF]
+			if !ok || models[d.PCIBDF] != "" || !metaXModel.MatchString(d.Model) || d.Function != binding.Function || d.TotalMemoryBytes != nil || d.DriverVersion != "" {
+				return nil, false
+			}
+			if binding.UUID == "" {
+				if d.Identity != nil {
+					return nil, false
+				}
+			} else if d.Identity == nil || *d.Identity != (ReportedGPUIdentity{Vendor: "metax", UUID: binding.UUID}) {
+				return nil, false
+			}
+			models[d.PCIBDF] = d.Model
+		}
+		return models, true
+	}
+	initial, ok := match(o.Capabilities)
+	if !ok || (o.Status == nil) != (o.ListConfirmation == nil) {
+		return false
+	}
+	if o.Status == nil {
+		return true
+	}
+	confirmed, ok := match(*o.ListConfirmation)
+	if !ok || o.ListConfirmation.SourceVersion != o.Capabilities.SourceVersion || o.Status.SourceVersion != o.Capabilities.SourceVersion || len(o.Status.Devices) != len(want) || o.Status.DriverVersion == "" {
+		return false
+	}
+	for bdf, model := range initial {
+		if confirmed[bdf] != model {
+			return false
+		}
+	}
+	seen := make(map[string]bool, len(want))
+	indices := make(map[uint32]bool, len(want))
+	for _, d := range o.Status.Devices {
+		if initial[d.PCIBDF] == "" || seen[d.PCIBDF] || indices[d.Index] || d.TotalBytes == 0 || d.UsedBytes > d.TotalBytes {
+			return false
+		}
+		seen[d.PCIBDF], indices[d.Index] = true, true
+	}
+	return true
+}
