@@ -111,7 +111,7 @@ func validateDemoListenAddr(addr string) error {
 	return nil
 }
 
-func run(ctx context.Context, addr string) error {
+func run(ctx context.Context, addr string, reactUI bool) error {
 	if err := validateDemoListenAddr(addr); err != nil {
 		return err
 	}
@@ -119,11 +119,24 @@ func run(ctx context.Context, addr string) error {
 	if err != nil {
 		return err
 	}
+	var assets fs.FS
+	if reactUI {
+		assets, err = consoleui.ReactAssets()
+		if err != nil {
+			return err
+		}
+	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
 	}
 	defer ln.Close()
+	if reactUI {
+		h, err = consoleui.ReactHandler(ln.Addr().String(), "demo", assets, h)
+		if err != nil {
+			return err
+		}
+	}
 
 	srv := &http.Server{
 		Handler:           h,
@@ -160,6 +173,7 @@ func main() {
 		return
 	}
 	addr := flag.String("addr", "127.0.0.1:8081", "loopback-only Demo HTTP address")
+	reactUI := flag.Bool("ui-react", false, "explicitly enable the embedded React Demo preview")
 	var showVersion bool
 	flag.BoolVar(&showVersion, "version", false, "print version and exit")
 	flag.Parse()
@@ -169,7 +183,7 @@ func main() {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	if err := run(ctx, *addr); err != nil {
+	if err := run(ctx, *addr, *reactUI); err != nil {
 		slog.Error("CCP Demo stopped", "error", err)
 		os.Exit(1)
 	}

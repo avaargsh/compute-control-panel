@@ -1,9 +1,11 @@
 # PD cleanup worker Helm candidate
 
 This chart installs **one** exact-JobSet cleanup consumer, not a cleanup
-acceptance API or an activation service. See
-[PD cleanup worker operation](../../docs/operations/PD-CLEANUP-WORKER.md)
-for provisioning and safety boundaries.
+acceptance API or an activation service. For provisioning and safety boundaries,
+read `docs/operations/PD-CLEANUP-WORKER.md` in the reviewed source checkout,
+or `PD-CLEANUP-WORKER.md` in the downloaded candidate directory alongside
+`cleanup-chart.tgz`. The candidate's root README contains verification and
+archive-based installation instructions.
 
 Build the standalone image from the reviewed source commit:
 
@@ -51,7 +53,9 @@ sweepInterval: 1s
 ```
 
 With an independently authorized deployment identity and the intended
-namespace/context already verified, use:
+namespace/context already verified, use the following source-checkout example.
+For the independently verified downloaded package, replace the chart path with
+`cleanup-chart.tgz` in the downloaded candidate directory:
 
 ```sh
 helm install pd-cleanup charts/ccp-pd-cleanup -n <namespace> -f worker-values.yaml
