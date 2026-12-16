@@ -495,3 +495,73 @@ func TestAcceptWorkloadRejectsPartialExistingAcceptance(t *testing.T) {
 		t.Fatalf("partial historical acceptance error = %v, want ErrAcceptanceIncomplete", err)
 	}
 }
+
+// Historical CREATE recovery must attest both complete causal events, not
+// merely matching identifiers. An existing operation is not a retry grant.
+func TestCreateAcceptanceRecoveryRejectsCorruptCausalEvidence(t *testing.T) {
+	db := openIntegrationDB(t)
+	repo, _ := NewRepository(db)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	for _, tc := range []struct {
+		name     string
+		workload bool
+		update   string
+	}{
+		{"workload digest", true, `payload=jsonb_set(payload,'{request_digest}','"different"')`},
+		{"workload generation", true, `payload=jsonb_set(payload,'{desired_generation}','2')`},
+		{"operation digest", false, `payload=jsonb_set(payload,'{request_digest}','"different"')`},
+		{"operation provider", false, `payload=jsonb_set(payload,'{provider_id}','"different"')`},
+		{"operation kind", false, `payload=jsonb_set(payload,'{operation_kind}','"DELETE"')`},
+		{"operation generation", false, `payload=jsonb_set(payload,'{desired_generation}','2')`},
+		{"causation", false, `causation_id=NULL`},
+		{"correlation", false, `correlation_id='different-correlation'`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := registeredAcceptanceFixture(t, repo, ctx, "tenant-create-recovery-"+randomSuffix(t),
+				"workload-key-"+randomSuffix(t), "operation-key-"+randomSuffix(t),
+				"event-operation-"+randomSuffix(t))
+			first, created, err := repo.AcceptWorkload(ctx, p)
+			if err != nil || !created {
+				t.Fatalf("accept: %v %v", created, err)
+			}
+			lookup := AcceptanceLookup{
+				TenantID:                p.Workload.TenantID,
+				IdempotencyKey:          p.Workload.IdempotencyKey,
+				RequestDigest:           p.Workload.RequestDigest,
+				ProjectID:               p.Workload.ProjectID,
+				OwnerService:            p.Workload.OwnerService,
+				OwnerResourceType:       p.Workload.OwnerResourceType,
+				OwnerResourceID:         p.Workload.OwnerResourceID,
+				ComputeProfileID:        p.Workload.ComputeProfileID,
+				ComputeProfileRevision:  p.Workload.ComputeProfileRevision,
+				OperationIdempotencyKey: p.Operation.IdempotencyKey,
+				OperationRequestDigest:  p.Operation.RequestDigest,
+			}
+			restarted, _ := NewRepository(db)
+			got, found, err := restarted.GetAcceptanceByIdempotency(ctx, lookup)
+			if err != nil || !found || got.Operation.ID != first.Operation.ID {
+				t.Fatalf("exact recovery: %v %v", found, err)
+			}
+			eventID := first.OperationEventID
+			if tc.workload {
+				eventID = first.WorkloadEventID
+			}
+			if _, err := db.ExecContext(ctx, "UPDATE public.compute_outbox_events SET "+tc.update+" WHERE event_id=$1", eventID); err != nil {
+				t.Fatal(err)
+			}
+			if _, found, err := restarted.GetAcceptanceByIdempotency(ctx, lookup); found || !errors.Is(err, ErrAcceptanceIncomplete) {
+				t.Fatalf("corrupt CREATE recovered: %v %v", found, err)
+			}
+			if _, created, err := restarted.AcceptWorkload(ctx, p); created || !errors.Is(err, ErrAcceptanceIncomplete) {
+				t.Fatalf("corrupt CREATE replayed: %v %v", created, err)
+			}
+			var count int
+			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM public.compute_operations
+				WHERE tenant_id=$1 AND idempotency_key=$2`, p.Workload.TenantID, p.Operation.IdempotencyKey).Scan(&count); err != nil || count != 1 {
+				t.Fatalf("duplicate acceptance: %d %v", count, err)
+			}
+		})
+	}
+	t.Log("CCP_CREATE_CAUSAL_RECOVERY_CANDIDATE_PASS postgres=real effect=false permit=false")
+}

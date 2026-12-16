@@ -336,7 +336,7 @@ func (r *Repository) GetAcceptanceByIdempotency(ctx context.Context, lookup Acce
 			Kind:           operation.Create,
 		},
 	}
-	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return WorkloadAcceptance{}, false, fmt.Errorf("begin acceptance lookup: %w", err)
 	}
@@ -418,50 +418,47 @@ func (r *Repository) readAcceptanceReplay(ctx context.Context, tx *sql.Tx, p Acc
 		return WorkloadAcceptance{}, ErrIdempotencyConflict
 	}
 
+	// Reconstruct the immutable initial CREATE event bodies from the
+	// accepted rows. Current Workload generation can have advanced.
+	workloadPayload, err := json.Marshal(map[string]any{
+		"workload_id":        workload.WorkloadID,
+		"desired_generation": o.Generation,
+		"request_digest":     workload.RequestDigest,
+		"allocation_id":      allocation.AllocationID,
+		"operation_id":       o.ID,
+	})
+	if err != nil {
+		return WorkloadAcceptance{}, err
+	}
+	operationPayload, err := json.Marshal(map[string]any{
+		"operation_id":       o.ID,
+		"workload_id":        workload.WorkloadID,
+		"allocation_id":      allocation.AllocationID,
+		"provider_id":        o.ProviderID,
+		"desired_generation": o.Generation,
+		"operation_kind":     string(o.Kind),
+		"request_digest":     o.RequestDigest,
+	})
+	if err != nil {
+		return WorkloadAcceptance{}, err
+	}
 	var workloadEventID, operationEventID string
-	var workloadPayload, operationPayload []byte
-	err = tx.QueryRowContext(ctx, "SELECT event_id, payload FROM public.compute_outbox_events "+
-		"WHERE tenant_id=$1 AND aggregate_type='compute_workload' AND aggregate_id=$2 "+
-		"AND aggregate_version=1 AND event_type=$3",
-		workload.TenantID, workload.WorkloadID, workloadAcceptedV1,
-	).Scan(&workloadEventID, &workloadPayload)
+	err = tx.QueryRowContext(ctx, `SELECT w.event_id,d.event_id
+		FROM public.compute_outbox_events d
+		JOIN public.compute_outbox_events w ON w.event_id=d.causation_id
+			AND w.tenant_id=d.tenant_id AND w.producer=d.producer AND w.correlation_id=d.correlation_id
+		WHERE d.tenant_id=$1 AND d.producer=$2 AND d.aggregate_type='compute_operation'
+			AND d.aggregate_id=$3 AND d.aggregate_version=1 AND d.event_type=$4 AND d.schema_version=1
+			AND w.aggregate_type='compute_workload' AND w.aggregate_id=$5 AND w.aggregate_version=1
+			AND w.event_type=$6 AND w.schema_version=1
+			AND w.payload=$7::jsonb AND d.payload=$8::jsonb`,
+		workload.TenantID, producerName, o.ID, operationPendingV1, workload.WorkloadID,
+		workloadAcceptedV1, workloadPayload, operationPayload).Scan(&workloadEventID, &operationEventID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return WorkloadAcceptance{}, ErrAcceptanceIncomplete
 	}
 	if err != nil {
-		return WorkloadAcceptance{}, fmt.Errorf("read accepted Workload event: %w", err)
-	}
-	err = tx.QueryRowContext(ctx, "SELECT event_id, payload FROM public.compute_outbox_events "+
-		"WHERE tenant_id=$1 AND aggregate_type='compute_operation' AND aggregate_id=$2 "+
-		"AND aggregate_version=1 AND event_type=$3",
-		workload.TenantID, o.ID, operationPendingV1,
-	).Scan(&operationEventID, &operationPayload)
-	if errors.Is(err, sql.ErrNoRows) {
-		return WorkloadAcceptance{}, ErrAcceptanceIncomplete
-	}
-	if err != nil {
-		return WorkloadAcceptance{}, fmt.Errorf("read pending Operation event: %w", err)
-	}
-
-	var wPayload struct {
-		WorkloadID   string `json:"workload_id"`
-		AllocationID string `json:"allocation_id"`
-		OperationID  string `json:"operation_id"`
-	}
-	var oPayload struct {
-		OperationID  string `json:"operation_id"`
-		WorkloadID   string `json:"workload_id"`
-		AllocationID string `json:"allocation_id"`
-	}
-	if json.Unmarshal(workloadPayload, &wPayload) != nil ||
-		json.Unmarshal(operationPayload, &oPayload) != nil ||
-		wPayload.WorkloadID != workload.WorkloadID ||
-		wPayload.AllocationID != allocation.AllocationID ||
-		wPayload.OperationID != o.ID ||
-		oPayload.OperationID != o.ID ||
-		oPayload.WorkloadID != workload.WorkloadID ||
-		oPayload.AllocationID != allocation.AllocationID {
-		return WorkloadAcceptance{}, ErrAcceptanceIncomplete
+		return WorkloadAcceptance{}, fmt.Errorf("read causal CREATE acceptance events: %w", err)
 	}
 
 	return WorkloadAcceptance{
