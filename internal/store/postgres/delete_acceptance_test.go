@@ -340,3 +340,83 @@ func TestAcceptWorkloadDeleteRequiresDurableCausalEvents(t *testing.T) {
 		checkDeleteEvents(t, db, ctx, p, 2)
 	})
 }
+
+// Recovery is a read-only historical observation, not a new delete acceptance.
+func TestGetDeleteAcceptanceByIdempotencyReadOnlyRecovery(t *testing.T) {
+	db := openIntegrationDB(t)
+	repo, _ := NewRepository(db)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	a, p := acceptDeleteFixture(t, repo, ctx, true)
+	lookup := DeleteAcceptanceLookup{
+		Scope: p.Scope, Operation: p.Operation, CreateOperationID: p.CreateOperationID,
+	}
+	checkMissing := func(q DeleteAcceptanceLookup) {
+		t.Helper()
+		got, found, err := repo.GetDeleteAcceptanceByIdempotency(ctx, q)
+		if err != nil || found || got != (operation.Operation{}) {
+			t.Fatalf("unexpected historical acceptance: %+v %v %v", got, found, err)
+		}
+	}
+	checkMissing(lookup)
+	checkDeleteProjection(t, db, ctx, a, 1, "ACTIVE", "ACCEPTED", "PENDING", 1)
+	checkDeleteEvents(t, db, ctx, p, 0)
+	accepted, created, err := repo.AcceptWorkloadDelete(ctx, p)
+	if err != nil || !created {
+		t.Fatalf("accept delete: %v %v", created, err)
+	}
+	restarted, _ := NewRepository(db)
+	checkExact := func(want operation.Operation) {
+		t.Helper()
+		got, found, err := restarted.GetDeleteAcceptanceByIdempotency(ctx, lookup)
+		if err != nil || !found || got != want {
+			t.Fatalf("historical acceptance: %+v %v %v", got, found, err)
+		}
+		checkDeleteProjection(t, db, ctx, a, 2, "DELETE_REQUESTED", "RELEASING", "RELEASING", 2)
+		checkDeleteEvents(t, db, ctx, p, 2)
+	}
+	// A fresh request process may generate a new proposal ID.
+	lookup.Operation.ID += "-retry"
+	checkExact(accepted)
+	finished := reconcileDeleteFixture(t, repo, ctx, accepted, operation.TargetAbsent)
+	checkExact(finished)
+	foreign := lookup
+	foreign.Operation.TenantID += "-other"
+	checkMissing(foreign)
+	for _, tc := range []struct {
+		name   string
+		mutate func(*DeleteAcceptanceLookup)
+		want   error
+	}{
+		{"digest", func(q *DeleteAcceptanceLookup) {
+			q.Operation.RequestDigest = "sha256:" + strings.Repeat("b", 64)
+		}, ErrIdempotencyConflict},
+		{"target UID", func(q *DeleteAcceptanceLookup) { q.Operation.TargetResourceUID += "-other" }, ErrIdempotencyConflict},
+		{"generation", func(q *DeleteAcceptanceLookup) { q.Operation.Generation++ }, ErrIdempotencyConflict},
+		{"project", func(q *DeleteAcceptanceLookup) { q.Scope.ProjectID += "-other" }, ErrDeleteScopeChanged},
+		{"owner", func(q *DeleteAcceptanceLookup) { q.Scope.OwnerResourceID += "-other" }, ErrDeleteScopeChanged},
+		{"CREATE", func(q *DeleteAcceptanceLookup) { q.CreateOperationID += "-other" }, ErrIdempotencyConflict},
+		{"invalid scope", func(q *DeleteAcceptanceLookup) { q.Scope.ProjectID = "" }, operation.ErrInvalid},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bad := lookup
+			tc.mutate(&bad)
+			got, found, err := restarted.GetDeleteAcceptanceByIdempotency(ctx, bad)
+			if found || got != (operation.Operation{}) || !errors.Is(err, tc.want) {
+				t.Fatalf("invalid historical acceptance: %+v %v %v", got, found, err)
+			}
+		})
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE public.compute_outbox_events
+		SET payload=jsonb_set(payload,'{historical_allocation_id}','"different"')
+		WHERE event_id IN ($1,$2)`, p.WorkloadEventID, p.OperationEventID); err != nil {
+		t.Fatal(err)
+	}
+	got, found, err := restarted.GetDeleteAcceptanceByIdempotency(ctx, lookup)
+	if found || got != (operation.Operation{}) || !errors.Is(err, ErrAcceptanceIncomplete) {
+		t.Fatalf("corrupt causal receipt accepted: %+v %v %v", got, found, err)
+	}
+	checkDeleteProjection(t, db, ctx, a, 2, "DELETE_REQUESTED", "RELEASING", "RELEASING", 2)
+	checkDeleteEvents(t, db, ctx, p, 2)
+	t.Log("CCP_DELETE_READ_ONLY_RECOVERY_CANDIDATE_PASS postgres=real effect=false permit=false")
+}
