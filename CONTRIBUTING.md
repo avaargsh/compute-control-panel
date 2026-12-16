@@ -22,7 +22,7 @@ Starting synthetic Demo Console. Open http://127.0.0.1:8081 in a browser on this
 This process is not production, is not authenticated, and rejects non-loopback binds.
 go run ./cmd/ccp-demo -addr 127.0.0.1:8081
 go: go.mod requires go >= 1.27.0 (running go 1.22.2; GOTOOLCHAIN=local)
-make: *** [Makefile:73: demo] Error 1
+make: *** [Makefile:80: demo] Error 1
 ```
 
 Install a Go release that is 1.27.0 or newer and select it on `PATH` before the Make targets. CI itself pins 1.27.5.
@@ -87,6 +87,7 @@ The integrated candidate adds the source-built cleanup command. `make help` prin
 
 ```text
 Targets:
+  make doctor - check local tool prerequisites (read-only; does not install or start anything)
   make build  - compile ccp-demo, ccp-console, compute-control-panel, migrate, kueue-observe, and ccp-pd-cleanup into bin/
                VERSION defaults to git describe --tags --always --dirty, or dev when git is unavailable.
                Override with: make build VERSION=<version>
@@ -112,7 +113,7 @@ Check the synthetic API from another terminal:
 curl -fsS http://127.0.0.1:8081/api/v1/observations
 ```
 
-On this run, `GET /api/v1/observations` returned HTTP 200 with `"data_mode":"demo"` and every item `"source":"synthetic/demo"`. `GET /` returned HTTP 200. Stop the process with Ctrl-C. Make then reports `make: *** [Makefile:73: demo] Error 1` because the foreground server was interrupted.
+On this run, `GET /api/v1/observations` returned HTTP 200 with `"data_mode":"demo"` and every item `"source":"synthetic/demo"`. `GET /` returned HTTP 200. Stop the process with Ctrl-C. Make then reports `make: *** [Makefile:80: demo] Error 1` because the foreground server was interrupted.
 
 `make clean` deletes `bin/` and leaves the Go build cache in place. After it ran, `bin/` was gone.
 
