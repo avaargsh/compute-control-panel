@@ -114,7 +114,7 @@ if [[ ! "$go_version" =~ ^go1\.([0-9]+)\. ]]; then
 fi
 if (( BASH_REMATCH[1] < 27 )); then
   echo "local-postgres-validate: Go 1.27.0 or newer is required; GOTOOLCHAIN=local reports ${go_version}." >&2
-  echo "Install Go 1.27.x (the verify job uses 1.27.4). This script will not download a toolchain." >&2
+  echo "Install Go 1.27.x (the verify job uses 1.27.5). This script will not download a toolchain." >&2
   exit 1
 fi
 cc="${CC:-gcc}"

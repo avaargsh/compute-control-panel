@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -29,10 +30,13 @@ class ReleaseBundleTest(unittest.TestCase):
         # Fixture build output is shell scripts, not Go binaries. Actual collector
         # behavior is covered separately and by the real Go release rehearsal.
         self.write("scripts/collect-release-licenses.py", "import pathlib, sys\npathlib.Path(sys.argv[-1]).write_text('third-party fixture only\\n')\n")
+        self.write("scripts/collect-candidate-sbom.py", "import pathlib, sys\npathlib.Path(sys.argv[-1]).write_text('fixture SBOM only\\n')\n")
         self.write(".gitignore", "bin/\ndist/\n")
         self.write("scripts/save-gpu-observation.sh", "fixture\n")
         for name in ("docs/operations/CANDIDATE-BUNDLE.md", "docs/product/LIVE-CONSOLE-LOCAL-QUICKSTART.md", "docs/product/DEMO-CONSOLE-QUICKSTART.md", "docs/security/CONSOLE-SESSION-V0.md", "native/nvml_probe/main.c", "native/nvml_probe/README.md", "migrations/0001_core.sql", "LICENSE", "NOTICE"):
             self.write(name, "fixture only\n")
+        for name in verify.CHART_FILES:
+            self.write(name, "fixture chart only\n")
         self.git("init", "-q")
         self.commit()
         self.pin()
@@ -98,6 +102,9 @@ done
         root = out / archive.name.removesuffix(".tar.gz")
         self.assertTrue((root / "LICENSE").is_file())
         self.assertTrue((root / "NOTICE").is_file())
+        self.assertTrue((root / "SBOM.cdx.json").is_file())
+        for name in verify.CHART_FILES:
+            self.assertEqual((root / name).read_text(), "fixture chart only\n")
         self.assertEqual((root / "THIRD-PARTY-LICENSES.txt").read_text(), "third-party fixture only\n")
         for name in verify.BINARIES:
             self.assertIn("v0.1.0 (commit " + self.sha, subprocess.check_output([root / name, "--version"], text=True))
@@ -107,6 +114,82 @@ done
             verify.verify_candidate(archive, self.sha, expected_version="v0.2.0")
         with self.assertRaises(verify.InvalidCandidate):
             verify.verify_candidate(archive, "b" * 40, expected_version="v0.1.0")
+
+    def test_signed_release_requires_trusted_key_and_exact_sidecar(self):
+        archive = self.release()
+        key, pub, sig = (self.root / name for name in ("key.pem", "pub.pem", "release.sig"))
+        sidecar = archive.with_name(archive.name + ".sha256")
+        subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519", "-out", str(key)], check=True)
+        subprocess.run(["openssl", "pkey", "-in", str(key), "-pubout", "-out", str(pub)], check=True)
+        der = subprocess.check_output(["openssl", "pkey", "-pubin", "-in", str(pub), "-outform", "DER"])
+        fingerprint = hashlib.sha256(der).hexdigest()
+        subprocess.run(["openssl", "pkeyutl", "-sign", "-inkey", str(key), "-rawin",
+                        "-in", str(sidecar), "-out", str(sig)], check=True)
+        kwargs = dict(expected_version="v0.1.0", public_key=pub, signature=sig,
+                      key_fingerprint=fingerprint)
+        out = self.root / "signed-install"
+        out.mkdir()
+
+        def denied(reason, **changes):
+            with self.assertRaisesRegex(verify.InvalidCandidate, "^" + reason + "$"):
+                verify.verify_candidate(archive, self.sha, out, **(kwargs | changes))
+            self.assertEqual(list(out.iterdir()), [], "failed signature must not publish payload")
+
+        denied("release_key_fingerprint_mismatch", key_fingerprint="0" * 64)
+        denied("release_signature_requires_version_key_signature_fingerprint", signature=None)
+        denied("release_signature_requires_version_key_signature_fingerprint", expected_version=None)
+
+        # A different real Ed25519 signer cannot pass the pinned release key.
+        other_key, other_pub, other_sig = (self.root / name for name in ("other.key", "other.pub", "other.sig"))
+        subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519", "-out", str(other_key)], check=True)
+        subprocess.run(["openssl", "pkey", "-in", str(other_key), "-pubout", "-out", str(other_pub)], check=True)
+        subprocess.run(["openssl", "pkeyutl", "-sign", "-inkey", str(other_key), "-rawin",
+                        "-in", str(sidecar), "-out", str(other_sig)], check=True)
+        denied("release_key_fingerprint_mismatch", public_key=other_pub, signature=other_sig)
+        denied("release_signature_invalid", signature=other_sig)
+
+        # X25519 has the same DER length as Ed25519 but a different OID. Even
+        # pinning that key's real fingerprint must not admit a non-signing key.
+        xkey, xpub = self.root / "x.key", self.root / "x.pub"
+        subprocess.run(["openssl", "genpkey", "-algorithm", "X25519", "-out", str(xkey)], check=True)
+        subprocess.run(["openssl", "pkey", "-in", str(xkey), "-pubout", "-out", str(xpub)], check=True)
+        xder = subprocess.check_output(["openssl", "pkey", "-pubin", "-in", str(xpub), "-outform", "DER"])
+        denied("invalid_release_public_key", public_key=xpub, key_fingerprint=hashlib.sha256(xder).hexdigest())
+
+        old = sig.read_bytes()
+        sig.write_bytes(bytes([old[0] ^ 1]) + old[1:])
+        denied("release_signature_invalid")
+        sig.write_bytes(old)
+
+        # A distributor who replaces both archive and checksum still cannot
+        # replace the independently signed sidecar. Restore fixture bytes and
+        # demonstrate that the authenticated original can actually install.
+        original_archive, original_sidecar = archive.read_bytes(), sidecar.read_bytes()
+        with archive.open("ab") as stream:
+            stream.write(b"tampered")
+        denied("archive_checksum_mismatch")
+        sidecar.write_text(f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n")
+        denied("release_signature_invalid")
+        archive.write_bytes(original_archive)
+        sidecar.write_bytes(original_sidecar)
+        # Use the real consumer CLI for the successful authenticated install.
+        command = [sys.executable, str(HERE / "verify-candidate.py"),
+                   "--expect-version", "v0.1.0", "--expect-source", self.sha,
+                   "--release-public-key", str(pub), "--release-signature", str(sig),
+                   "--release-key-fingerprint", fingerprint, "--extract-to", str(out), str(archive)]
+        missing_archive = subprocess.run(command[:-1], capture_output=True, text=True)
+        self.assertEqual(missing_archive.returncode, 2)
+        self.assertNotIn("signature_verified=true", missing_archive.stdout)
+        self.assertEqual(list(out.iterdir()), [])
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(),
+                         f"release_verify=PASS version=v0.1.0 source_sha={self.sha} os=linux arch=amd64 "
+                         "binaries=5 numbered_migrations=1 extracted=yes executed=false signature_verified=true production=false")
+        installed = out / archive.name.removesuffix(".tar.gz")
+        self.assertEqual(sorted(p.name for p in out.iterdir()), [installed.name])
+        self.assertTrue((installed / "bin/ccp-console").is_file())
+        self.assertEqual((installed / "THIRD-PARTY-LICENSES.txt").read_text(), "third-party fixture only\n")
 
     def test_candidate_mode_unchanged(self):
         result = self.package()
@@ -137,7 +220,7 @@ done
         archive = self.release()
         with tarfile.open(archive, "r:gz") as tar:
             members = [(m, tar.extractfile(m).read() if m.isfile() else None) for m in tar]
-        for mutation in ("version", "license", "third-party"):
+        for mutation in ("version", "license", "third-party", "sbom", "chart"):
             with self.subTest(mutation=mutation):
                 import io
                 root = archive.name.removesuffix(".tar.gz")
@@ -147,8 +230,12 @@ done
                     files[key] = files[key].replace(b"version=v0.1.0", b"version=v0.2.0")
                 elif mutation == "license":
                     del files[root + "/LICENSE"]
-                else:
+                elif mutation == "third-party":
                     del files[root + "/THIRD-PARTY-LICENSES.txt"]
+                elif mutation == "sbom":
+                    del files[root + "/SBOM.cdx.json"]
+                else:
+                    del files[root + "/charts/ccp-console-reader/Chart.yaml"]
                 manifest = root + "/SHA256SUMS"
                 files[manifest] = "".join(f"{hashlib.sha256(data).hexdigest()}  ./{name[len(root)+1:]}\n" for name, data in sorted(files.items()) if name != manifest).encode()
                 with tarfile.open(archive, "w:gz") as tar:

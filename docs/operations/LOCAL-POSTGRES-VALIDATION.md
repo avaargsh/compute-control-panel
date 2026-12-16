@@ -33,7 +33,7 @@ Environment:
 - `CCP_PG_KEEP=1` leaves the container running.
 - `CCP_PG_SKIP_RACE=1` or `--skip-race` skips `go test -race -count=1 ./...`. The SIGKILL repeat still runs. The default is the full race suite.
 
-Passing this command does not show a live Provider, a mounted production HTTP API, Kueue placement, DRA release, or a physical GPU. The manual procedure below is the 2026-11-25 session and is unchanged.
+Passing this command does not show a live Provider, a mounted production HTTP API, Kueue placement, DRA release, or a physical GPU. The manual procedure below records the 2026-11-25 session. The independent Pool HTTP CLI fixture and Kueue/provider-specific workflows are outside this script's scope.
 
 Recorded full run on 2026-12-10 with Go 1.27.4 (`GOTOOLCHAIN=local`), Docker client and server 29.1.3, and `postgres:16-alpine` (server 16.16). Exit code 0. The readiness retry, constraint-file rows, and packages other than the database-backed ones are omitted below. Every package printed `ok` or `?`. None printed `FAIL`.
 
@@ -73,7 +73,7 @@ A `--skip-race` run the same day also exited 0. It skipped the full race suite a
 
 Install:
 
-- Go 1.27.4, the toolchain the workflow installs. `go.mod` allows 1.27.0 or
+- Go 1.27.5, the toolchain the workflow installs. `go.mod` allows 1.27.0 or
   newer. The workflow sets `GOTOOLCHAIN=local` so Go does not download a
   different toolchain.
 - Docker. This run used Docker client and server 29.1.3.
