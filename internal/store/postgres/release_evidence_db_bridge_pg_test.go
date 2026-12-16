@@ -24,7 +24,7 @@ func TestCorrelatedReleasePreflightChecksCurrentPostgresRows(t *testing.T) {
 	defer cancel()
 
 	suffix := randomSuffix(t)
-	params := acceptanceFixture(t, "tenant-release-bridge-"+suffix,
+	params := registeredAcceptanceFixture(t, repo, ctx, "tenant-release-bridge-"+suffix,
 		"idempotency-w-bridge-"+suffix, "idempotency-c-bridge-"+suffix,
 		"event-create-bridge-"+suffix)
 	accepted, created, err := repo.AcceptWorkload(ctx, params)

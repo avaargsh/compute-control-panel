@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -30,10 +31,10 @@ func TestGetPreDeleteDRASnapshotForReceiptDistinguishesUnusableStoreFromUncorrel
 		read func() (KueuePreDeleteDRASnapshot, bool, error)
 	}{
 		{"unusable memory store", func() (KueuePreDeleteDRASnapshot, bool, error) {
-			return memory.GetPreDeleteDRASnapshotForReceipt(create.TenantID, create.ProviderID, event)
+			return memory.GetPreDeleteDRASnapshotForReceipt(context.Background(), create.TenantID, create.ProviderID, event)
 		}},
 		{"unusable PostgreSQL store", func() (KueuePreDeleteDRASnapshot, bool, error) {
-			return postgres.GetPreDeleteDRASnapshotForReceipt(create.TenantID, create.ProviderID, event)
+			return postgres.GetPreDeleteDRASnapshotForReceipt(context.Background(), create.TenantID, create.ProviderID, event)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -83,7 +84,7 @@ func TestGetPreDeleteDRASnapshotForReceiptIsTenantProviderAndIdentityScoped(t *t
 			}
 			event := receiptSnapshotLookupEvent(want)
 
-			got, ok, err := store.GetPreDeleteDRASnapshotForReceipt(create.TenantID, create.ProviderID, event)
+			got, ok, err := store.GetPreDeleteDRASnapshotForReceipt(context.Background(), create.TenantID, create.ProviderID, event)
 			if err != nil || !ok || got.Digest != want.Digest || got.DeleteOperationID != remove.OperationID {
 				t.Fatalf("exact receipt lookup got=%+v ok=%t err=%v", got, ok, err)
 			}
@@ -91,17 +92,17 @@ func TestGetPreDeleteDRASnapshotForReceiptIsTenantProviderAndIdentityScoped(t *t
 			// A consumer must not be able to mutate durable history through a
 			// returned slice, including when the memory store is used.
 			got.Devices[0].Device = "caller-mutated-device"
-			reread, ok, err := store.GetPreDeleteDRASnapshotForReceipt(create.TenantID, create.ProviderID, event)
+			reread, ok, err := store.GetPreDeleteDRASnapshotForReceipt(context.Background(), create.TenantID, create.ProviderID, event)
 			if err != nil || !ok || reread.Digest != want.Digest || reread.Devices[0] != event.AllocatedDevice {
 				t.Fatalf("caller mutation changed durable snapshot: got=%+v ok=%t err=%v", reread, ok, err)
 			}
 
-			if _, ok, err := store.GetPreDeleteDRASnapshotForReceipt("tenant-other", create.ProviderID, event); err != nil || ok {
+			if _, ok, err := store.GetPreDeleteDRASnapshotForReceipt(context.Background(), "tenant-other", create.ProviderID, event); err != nil || ok {
 				t.Fatalf("foreign tenant resolved snapshot: ok=%t err=%v", ok, err)
 			}
 			// Provider scope comes from the independently registered signer
 			// resolver, not from tenant input or the signed event itself.
-			if _, ok, err := store.GetPreDeleteDRASnapshotForReceipt(create.TenantID, "provider-other", event); err != nil || ok {
+			if _, ok, err := store.GetPreDeleteDRASnapshotForReceipt(context.Background(), create.TenantID, "provider-other", event); err != nil || ok {
 				t.Fatalf("foreign Provider resolved receipt snapshot: ok=%t err=%v", ok, err)
 			}
 			// Identical Kubernetes names/UIDs can exist in different Provider
@@ -124,11 +125,11 @@ func TestGetPreDeleteDRASnapshotForReceiptIsTenantProviderAndIdentityScoped(t *t
 			if err != nil {
 				t.Fatalf("store colliding cross-Provider snapshot: %v", err)
 			}
-			gotOther, ok, err := store.GetPreDeleteDRASnapshotForReceipt(otherCreate.TenantID, otherCreate.ProviderID, event)
+			gotOther, ok, err := store.GetPreDeleteDRASnapshotForReceipt(context.Background(), otherCreate.TenantID, otherCreate.ProviderID, event)
 			if err != nil || !ok || gotOther.Digest != otherStored.Digest {
 				t.Fatalf("registered Provider did not select its own colliding snapshot: got=%+v ok=%t err=%v", gotOther, ok, err)
 			}
-			gotOriginal, ok, err := store.GetPreDeleteDRASnapshotForReceipt(create.TenantID, create.ProviderID, event)
+			gotOriginal, ok, err := store.GetPreDeleteDRASnapshotForReceipt(context.Background(), create.TenantID, create.ProviderID, event)
 			if err != nil || !ok || gotOriginal.Digest != want.Digest {
 				t.Fatalf("foreign Provider collision made original history ambiguous: got=%+v ok=%t err=%v", gotOriginal, ok, err)
 			}
@@ -152,7 +153,7 @@ func TestGetPreDeleteDRASnapshotForReceiptIsTenantProviderAndIdentityScoped(t *t
 				t.Run(mutation.name, func(t *testing.T) {
 					changed := event
 					mutation.mutate(&changed)
-					if _, ok, err := store.GetPreDeleteDRASnapshotForReceipt(create.TenantID, create.ProviderID, changed); err != nil || ok {
+					if _, ok, err := store.GetPreDeleteDRASnapshotForReceipt(context.Background(), create.TenantID, create.ProviderID, changed); err != nil || ok {
 						t.Fatalf("mismatched receipt resolved snapshot: ok=%t err=%v", ok, err)
 					}
 				})
@@ -210,7 +211,7 @@ func TestPreDeleteReceiptSnapshotLookupRejectsAmbiguousIdentity(t *testing.T) {
 			if err != nil || !ok {
 				t.Fatalf("read first snapshot: ok=%t err=%v", ok, err)
 			}
-			if _, ok, err := store.GetPreDeleteDRASnapshotForReceipt(createA.TenantID, createA.ProviderID, receiptSnapshotLookupEvent(snapshotA)); !errors.Is(err, ErrOperationConflict) || ok {
+			if _, ok, err := store.GetPreDeleteDRASnapshotForReceipt(context.Background(), createA.TenantID, createA.ProviderID, receiptSnapshotLookupEvent(snapshotA)); !errors.Is(err, ErrOperationConflict) || ok {
 				t.Fatalf("ambiguous claim identity did not fail closed: ok=%t err=%v", ok, err)
 			}
 		})
@@ -239,22 +240,22 @@ func TestMemoryPreDeleteReceiptSnapshotLookupRejectsMalformedInput(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			changed := event
 			tc.mutate(&changed)
-			if _, ok, err := store.GetPreDeleteDRASnapshotForReceipt(tc.tenantID, "provider-a", changed); !errors.Is(err, ErrUncorrelatedDRAUnprepare) || ok {
+			if _, ok, err := store.GetPreDeleteDRASnapshotForReceipt(context.Background(), tc.tenantID, "provider-a", changed); !errors.Is(err, ErrUncorrelatedDRAUnprepare) || ok {
 				t.Fatalf("malformed receipt lookup did not fail closed: ok=%t err=%v", ok, err)
 			}
 		})
 	}
 	for _, providerID := range []string{"", " provider-a ", "provider\x00a", "provider\nid", "provider\\\\id", strings.Repeat("p", 254)} {
-		if _, ok, err := store.GetPreDeleteDRASnapshotForReceipt("tenant-a", providerID, event); !errors.Is(err, ErrUncorrelatedDRAUnprepare) || ok {
+		if _, ok, err := store.GetPreDeleteDRASnapshotForReceipt(context.Background(), "tenant-a", providerID, event); !errors.Is(err, ErrUncorrelatedDRAUnprepare) || ok {
 			t.Fatalf("malformed Provider scope did not fail closed: ok=%t err=%v", ok, err)
 		}
 	}
 	var nilStore *MemoryKueueJobBindingStore
-	if _, ok, err := nilStore.GetPreDeleteDRASnapshotForReceipt("tenant-a", "provider-a", event); !errors.Is(err, ErrInvalidKueueObservation) || ok {
+	if _, ok, err := nilStore.GetPreDeleteDRASnapshotForReceipt(context.Background(), "tenant-a", "provider-a", event); !errors.Is(err, ErrInvalidKueueObservation) || ok {
 		t.Fatalf("unavailable memory store error was hidden: ok=%t err=%v", ok, err)
 	}
 	var nilPostgres *PostgresKueueJobBindingStore
-	if _, ok, err := nilPostgres.GetPreDeleteDRASnapshotForReceipt("tenant-a", "provider-a", event); !errors.Is(err, ErrInvalidKueueObservation) || ok {
+	if _, ok, err := nilPostgres.GetPreDeleteDRASnapshotForReceipt(context.Background(), "tenant-a", "provider-a", event); !errors.Is(err, ErrInvalidKueueObservation) || ok {
 		t.Fatalf("unavailable PostgreSQL store error was hidden: ok=%t err=%v", ok, err)
 	}
 }

@@ -317,6 +317,52 @@
       }
     },
     {
+      "name": "reject_guard_action_hash_trailing_lf",
+      "expect_schema_valid": false,
+      "body": {
+        "api_version": "compute.platform/v1",
+        "project_id": "project-001",
+        "owner_ref": {
+          "service": "agent-runtime",
+          "resource_type": "run",
+          "resource_id": "run-001"
+        },
+        "compute_profile_ref": {
+          "id": "gpu-inference",
+          "revision": "3"
+        },
+        "authorization": {
+          "guard_operation_id": "guard-operation-001",
+          "permit_ref": "guard-permit-001",
+          "action_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+          "audience": "compute-control-panel"
+        }
+      }
+    },
+    {
+      "name": "reject_guard_action_hash_bare_digest",
+      "expect_schema_valid": false,
+      "body": {
+        "api_version": "compute.platform/v1",
+        "project_id": "project-001",
+        "owner_ref": {
+          "service": "agent-runtime",
+          "resource_type": "run",
+          "resource_id": "run-001"
+        },
+        "compute_profile_ref": {
+          "id": "gpu-inference",
+          "revision": "3"
+        },
+        "authorization": {
+          "guard_operation_id": "guard-operation-001",
+          "permit_ref": "guard-permit-001",
+          "action_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "audience": "compute-control-panel"
+        }
+      }
+    },
+    {
       "name": "reject_explicit_null_authorization",
       "expect_schema_valid": false,
       "body": {
@@ -483,6 +529,145 @@
           "pool_selector": {
             "capability": null
           }
+        }
+      }
+    },
+    {
+      "name": "reject_guard_authorization_case_alias",
+      "expect_schema_valid": false,
+      "body": {
+        "api_version": "compute.platform/v1",
+        "project_id": "project-001",
+        "owner_ref": {
+          "service": "agent-runtime",
+          "resource_type": "run",
+          "resource_id": "run-001"
+        },
+        "compute_profile_ref": {
+          "id": "gpu-inference",
+          "revision": "3"
+        },
+        "AUTHORIZATION": {
+          "guard_operation_id": "guard-operation-001",
+          "permit_ref": "guard-permit-001",
+          "action_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "audience": "compute-control-panel"
+        }
+      }
+    },
+    {
+      "name": "reject_guard_permit_case_alias",
+      "expect_schema_valid": false,
+      "body": {
+        "api_version": "compute.platform/v1",
+        "project_id": "project-001",
+        "owner_ref": {
+          "service": "agent-runtime",
+          "resource_type": "run",
+          "resource_id": "run-001"
+        },
+        "compute_profile_ref": {
+          "id": "gpu-inference",
+          "revision": "3"
+        },
+        "authorization": {
+          "guard_operation_id": "guard-operation-001",
+          "action_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "audience": "compute-control-panel",
+          "PERMIT_REF": "guard-permit-001"
+        }
+      }
+    },
+    {
+      "name": "reject_guard_conflicting_permit_case_alias",
+      "expect_schema_valid": false,
+      "body": {
+        "api_version": "compute.platform/v1",
+        "project_id": "project-001",
+        "owner_ref": {
+          "service": "agent-runtime",
+          "resource_type": "run",
+          "resource_id": "run-001"
+        },
+        "compute_profile_ref": {
+          "id": "gpu-inference",
+          "revision": "3"
+        },
+        "authorization": {
+          "guard_operation_id": "guard-operation-001",
+          "permit_ref": "guard-permit-001",
+          "action_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "audience": "compute-control-panel",
+          "PERMIT_REF": "other-permit"
+        }
+      }
+    },
+    {
+      "name": "reject_guard_action_hash_case_alias",
+      "expect_schema_valid": false,
+      "body": {
+        "api_version": "compute.platform/v1",
+        "project_id": "project-001",
+        "owner_ref": {
+          "service": "agent-runtime",
+          "resource_type": "run",
+          "resource_id": "run-001"
+        },
+        "compute_profile_ref": {
+          "id": "gpu-inference",
+          "revision": "3"
+        },
+        "authorization": {
+          "guard_operation_id": "guard-operation-001",
+          "permit_ref": "guard-permit-001",
+          "audience": "compute-control-panel",
+          "ACTION_HASH": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    },
+    {
+      "name": "reject_guard_audience_case_alias",
+      "expect_schema_valid": false,
+      "body": {
+        "api_version": "compute.platform/v1",
+        "project_id": "project-001",
+        "owner_ref": {
+          "service": "agent-runtime",
+          "resource_type": "run",
+          "resource_id": "run-001"
+        },
+        "compute_profile_ref": {
+          "id": "gpu-inference",
+          "revision": "3"
+        },
+        "authorization": {
+          "guard_operation_id": "guard-operation-001",
+          "permit_ref": "guard-permit-001",
+          "action_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "AUDIENCE": "compute-control-panel"
+        }
+      }
+    },
+    {
+      "name": "reject_guard_operation_case_alias",
+      "expect_schema_valid": false,
+      "body": {
+        "api_version": "compute.platform/v1",
+        "project_id": "project-001",
+        "owner_ref": {
+          "service": "agent-runtime",
+          "resource_type": "run",
+          "resource_id": "run-001"
+        },
+        "compute_profile_ref": {
+          "id": "gpu-inference",
+          "revision": "3"
+        },
+        "authorization": {
+          "permit_ref": "guard-permit-001",
+          "action_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "audience": "compute-control-panel",
+          "GUARD_OPERATION_ID": "guard-operation-001"
         }
       }
     }
