@@ -107,23 +107,98 @@ type AcceptWorkloadDeleteParams struct {
 	CorrelationID     string
 }
 
-func validateAcceptWorkloadDelete(p AcceptWorkloadDeleteParams) error {
-	o := p.Operation
+// DeleteAcceptanceLookup identifies a previously submitted DELETE intent.
+// It has no event IDs and cannot create an acceptance or grant dispatch.
+// Operation is the original PENDING proposal; its generated ID may differ
+// on an exact idempotent retry.
+type DeleteAcceptanceLookup struct {
+	Scope             WorkloadDeleteScope
+	Operation         operation.Operation
+	CreateOperationID string
+}
+
+func validateDeleteIntent(q DeleteAcceptanceLookup) error {
+	o := q.Operation
 	if o.Validate() != nil || !validOperationCounters(o) || o.Kind != operation.Delete ||
 		o.Status != operation.Pending || o.Version != 1 || o.FenceToken != 0 ||
-		o.Generation <= 1 || o.AllocationID != "" || p.CreateOperationID == o.ID ||
-		p.WorkloadEventID == p.OperationEventID ||
-		strings.HasPrefix(o.ID, "pd-operation-") || strings.HasPrefix(p.CreateOperationID, "pd-operation-") {
+		o.Generation <= 1 || o.AllocationID != "" || q.CreateOperationID == o.ID ||
+		strings.HasPrefix(o.ID, "pd-operation-") || strings.HasPrefix(q.CreateOperationID, "pd-operation-") {
 		return operation.ErrInvalid
 	}
 	for _, v := range []string{o.ID, o.TenantID, o.WorkloadID, o.ProviderID, o.IdempotencyKey,
-		o.TargetResourceID, o.TargetResourceUID, p.CreateOperationID, p.WorkloadEventID, p.OperationEventID, p.CorrelationID,
-		p.Scope.ProjectID, p.Scope.OwnerService, p.Scope.OwnerResourceType, p.Scope.OwnerResourceID} {
+		o.TargetResourceID, o.TargetResourceUID, q.CreateOperationID,
+		q.Scope.ProjectID, q.Scope.OwnerService, q.Scope.OwnerResourceType, q.Scope.OwnerResourceID} {
 		if v == "" || strings.TrimSpace(v) != v || strings.ContainsRune(v, 0) {
 			return operation.ErrInvalid
 		}
 	}
 	return nil
+}
+
+func validateAcceptWorkloadDelete(p AcceptWorkloadDeleteParams) error {
+	if err := validateDeleteIntent(DeleteAcceptanceLookup{
+		Scope: p.Scope, Operation: p.Operation, CreateOperationID: p.CreateOperationID,
+	}); err != nil {
+		return err
+	}
+	if p.WorkloadEventID == p.OperationEventID {
+		return operation.ErrInvalid
+	}
+	for _, v := range []string{p.WorkloadEventID, p.OperationEventID, p.CorrelationID} {
+		if v == "" || strings.TrimSpace(v) != v || strings.ContainsRune(v, 0) {
+			return operation.ErrInvalid
+		}
+	}
+	return nil
+}
+
+// GetDeleteAcceptanceByIdempotency reads an exact historical acceptance in a
+// read-only snapshot. A missing record is not permission to retry an effect.
+// Authorization must be established separately by the caller. No workload,
+// allocation, operation, outbox or provider state can be changed here.
+func (r *Repository) GetDeleteAcceptanceByIdempotency(ctx context.Context, q DeleteAcceptanceLookup) (operation.Operation, bool, error) {
+	if err := validateDeleteIntent(q); err != nil {
+		return operation.Operation{}, false, err
+	}
+	o := q.Operation
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return operation.Operation{}, false, err
+	}
+	defer tx.Rollback()
+
+	existing, err := scanOperation(tx.QueryRowContext(ctx,
+		"SELECT "+operationColumns+" FROM public.compute_operations WHERE tenant_id=$1 AND idempotency_key=$2",
+		o.TenantID, o.IdempotencyKey))
+	if errors.Is(err, sql.ErrNoRows) {
+		return operation.Operation{}, false, nil
+	}
+	if err != nil {
+		return operation.Operation{}, false, err
+	}
+	if !sameOperationIntent(existing, o) {
+		return operation.Operation{}, false, ErrIdempotencyConflict
+	}
+	var scope WorkloadDeleteScope
+	err = tx.QueryRowContext(ctx, `SELECT project_id,owner_service,owner_resource_type,owner_resource_id
+		FROM public.compute_workloads WHERE tenant_id=$1 AND workload_id=$2`,
+		o.TenantID, o.WorkloadID).Scan(&scope.ProjectID, &scope.OwnerService, &scope.OwnerResourceType, &scope.OwnerResourceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return operation.Operation{}, false, ErrAcceptanceIncomplete
+	}
+	if err != nil {
+		return operation.Operation{}, false, err
+	}
+	if scope != q.Scope {
+		return operation.Operation{}, false, ErrDeleteScopeChanged
+	}
+	if err := verifyDeleteAcceptanceReplay(ctx, tx, existing, q.CreateOperationID); err != nil {
+		return operation.Operation{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return operation.Operation{}, false, err
+	}
+	return existing, true, nil
 }
 
 // AcceptWorkloadDelete is the atomic ordinary Workload teardown boundary.

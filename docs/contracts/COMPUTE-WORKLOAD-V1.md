@@ -167,6 +167,12 @@ Errors use the platform envelope with code, message, retryable, correlation_id a
 - Same Compute Idempotency-Key + same request digest returns the same Workload/operation. Same key + different digest returns 409.
 - A provider retry reuses compute_operation_id, provider idempotency token and provider_request_digest. A changed target, payload or desired generation is a new operation only after prior ambiguity is resolved or safely fenced.
 
+### Protected compute adapter candidate (not a wire contract)
+
+The staged CCP internal candidate constructors revalidate the canonical CREATE or server-resolved DELETE intent against the supplied normalized request digest, the authenticated principal's project and owner scope, and the existing operation-scoped acceptance correlation. The Guard reference is copied as an unverified reference, not persisted with desired state and not used to derive the CCP digest.
+
+These constructors are not wired to an authorizer and do not grant or verify a Permit. They do not prove the correlation came from a trusted remote service. A future adapter must bind the entire resolved intent and original stable correlation to Guard's independently resolved ActionRequest and current authority. Guard owns the ActionHash; CCP owns its normalized request digest. A prefix conversion or historical claim lookup cannot authorize execution. The wire format, owner ratification, actual mTLS adapter, dual-ledger recovery, and effect-time checks remain blocked.
+
 ## 7. Event envelope
 
 Events use the platform envelope and at-least-once delivery:

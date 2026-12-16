@@ -745,6 +745,23 @@ jobs:
           done
           if grep -F -- '--- SKIP:' workload-delete-pg.log; then exit 1; fi
           printf 'verified_workload_delete_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
+      - name: Require read-only DELETE acceptance recovery on real PostgreSQL (no skip)
+        shell: bash
+        env:
+          DATABASE_URL: postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable
+        run: |
+          set -euo pipefail
+          test -n "$DATABASE_URL"
+          log="$RUNNER_TEMP/delete-read-only-recovery.log"
+          probe=TestGetDeleteAcceptanceByIdempotencyReadOnlyRecovery
+          go test -race -count=1 -v -run "^$probe$" ./internal/store/postgres | tee "$log"
+          grep -Fq -- "--- PASS: $probe (" "$log"
+          for leaf in digest target_UID generation project owner CREATE invalid_scope; do
+            grep -Fq -- "--- PASS: $probe/$leaf (" "$log"
+          done
+          grep -Fq 'CCP_DELETE_READ_ONLY_RECOVERY_CANDIDATE_PASS postgres=real effect=false permit=false' "$log"
+          if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
+          printf 'verified_delete_read_only_recovery_source_sha=%s\n' "$(git rev-parse --verify HEAD)"
       - name: Require real PostgreSQL release Generation/UID fence test (no skip)
         shell: bash
         env:
