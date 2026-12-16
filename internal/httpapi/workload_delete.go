@@ -187,7 +187,7 @@ func (h *workloadDeleteHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 		return
 	}
 	authCtx := withWorkloadAuthorizationCorrelation(r.Context(), stableDeleteOperationIdempotencyKey(principal.TenantID, key))
-	if err := h.deps.Authorizer.AuthorizeDelete(authCtx, principal, request, digest); err != nil {
+	if err := h.deps.Authorizer.AuthorizeDelete(authCtx, cloneWorkloadIntentPrincipal(principal), cloneWorkloadDeleteIntent(request), digest); err != nil {
 		writeWorkloadAPIError(w, http.StatusForbidden, "WORKLOAD_DELETE_DENIED", "The requested Workload deletion is not authorized")
 		return
 	}
