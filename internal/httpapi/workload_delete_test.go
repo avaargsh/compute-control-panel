@@ -148,6 +148,9 @@ func TestWorkloadDeleteRejectsInvalidInputsAndScopeBeforeMutation(t *testing.T) 
 		{name: "tenant injection", key: "key", body: `{"tenant_id":"other"}`, status: 400},
 		{name: "duplicate auth", key: "key", body: `{"authorization":{},"authorization":{}}`, status: 400},
 		{name: "null auth", key: "key", body: `{"authorization":null}`, status: 400},
+		{name: "authorization case alias", key: "key", body: strings.Replace(deletePermitBody("permit"), `"authorization"`, `"AUTHORIZATION"`, 1), status: 400},
+		{name: "permit field case alias", key: "key", body: strings.Replace(deletePermitBody("permit"), `"permit_ref"`, `"PERMIT_REF"`, 1), status: 400},
+		{name: "conflicting permit case alias", key: "key", body: strings.Replace(deletePermitBody("permit"), `"permit_ref":"permit"`, `"permit_ref":"permit","PERMIT_REF":"other"`, 1), status: 400},
 		{name: "bad audience", key: "key", body: strings.Replace(deletePermitBody("permit"), "compute-control-panel", "other", 1), status: 400},
 		{name: "oversized", key: "key", body: strings.Repeat(" ", maxWorkloadDeleteBody+1), status: 400},
 		{name: "missing workload", key: "key", status: 404, reads: 1, change: func(_ *WorkloadPrincipal, _ *testWorkloadDeleteAuthorizer, r *testWorkloadDeleteRepository) {

@@ -83,6 +83,9 @@ func readWorkloadDeleteBody(w http.ResponseWriter, r *http.Request) (workloadDel
 	if err := validateWorkloadJSONTokens(body); err != nil {
 		return workloadDeleteBody{}, err
 	}
+	if err := validateExactWorkloadAuthorizationKeys(body); err != nil {
+		return workloadDeleteBody{}, err
+	}
 	var request workloadDeleteBody
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()

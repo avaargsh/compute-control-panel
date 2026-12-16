@@ -395,7 +395,41 @@ func (h *WorkloadCreateHandler) accept(
 	return h.deps.Repository.AcceptWorkload(ctx, params)
 }
 
+// validateExactWorkloadAuthorizationKeys rejects case aliases that encoding/json
+// otherwise accepts, even with DisallowUnknownFields. The token validator
+// remains responsible for duplicate exact keys and nulls before decoding.
+func validateExactWorkloadAuthorizationKeys(body []byte) error {
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal(body, &root); err != nil {
+		return err
+	}
+	for key := range root {
+		if key != "authorization" && strings.EqualFold(key, "authorization") {
+			return errors.New("noncanonical authorization field")
+		}
+	}
+	raw, ok := root["authorization"]
+	if !ok {
+		return nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	for key := range fields {
+		switch key {
+		case "guard_operation_id", "permit_ref", "action_hash", "audience":
+		default:
+			return errors.New("unknown or noncanonical delegated authorization field")
+		}
+	}
+	return nil
+}
+
 func decodeWorkloadCreate(body []byte) (WorkloadCreateRequest, []byte, string, error) {
+	if err := validateExactWorkloadAuthorizationKeys(body); err != nil {
+		return WorkloadCreateRequest{}, nil, "", err
+	}
 	var request WorkloadCreateRequest
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
