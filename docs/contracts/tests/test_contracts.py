@@ -395,6 +395,17 @@ class ContractSchemasTest(unittest.TestCase):
                 "audience": "compute-control-panel",
             },
         })
+        for invalid_hash in (SHA256 + "\n", SHA256 + "\r\n", SHA256[7:], SHA256.upper(), SHA256 + " "):
+            with self.subTest(invalid_action_hash=invalid_hash):
+                with self.assertRaises(ValidationError):
+                    validate_body.validate({
+                        "authorization": {
+                            "guard_operation_id": "guard-001",
+                            "permit_ref": "permit-001",
+                            "action_hash": invalid_hash,
+                            "audience": "compute-control-panel",
+                        },
+                    })
         for invalid in ({"target_resource_uid": "other"}, {"tenant_id": "other"}, {"authorization": None}):
             with self.assertRaises(ValidationError):
                 validate_body.validate(invalid)
