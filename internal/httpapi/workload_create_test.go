@@ -29,12 +29,14 @@ type testWorkloadAuthorizer struct {
 	calls       int
 	lastRequest WorkloadCreateRequest
 	lastDigest  string
+	correlation string
 }
 
-func (a *testWorkloadAuthorizer) AuthorizeCreate(_ context.Context, _ WorkloadPrincipal, request WorkloadCreateRequest, digest string) error {
+func (a *testWorkloadAuthorizer) AuthorizeCreate(ctx context.Context, _ WorkloadPrincipal, request WorkloadCreateRequest, digest string) error {
 	a.calls++
 	a.lastRequest = request
 	a.lastDigest = digest
+	a.correlation, _ = WorkloadAuthorizationCorrelation(ctx)
 	return a.err
 }
 
@@ -332,6 +334,9 @@ func TestCreateWorkloadIdempotentReplaySkipsProviderSelection(t *testing.T) {
 	}
 	if authorizer.calls != 1 {
 		t.Fatalf("authorization must still be rechecked on replay: calls=%d", authorizer.calls)
+	}
+	if authorizer.correlation == "" || authorizer.correlation != repo.lookupParams.OperationIdempotencyKey {
+		t.Fatal("authorizer correlation must match durable acceptance lookup")
 	}
 	if repo.lookupParams.TenantID != principal.TenantID ||
 		repo.lookupParams.IdempotencyKey != "request-001" ||

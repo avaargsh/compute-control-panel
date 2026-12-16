@@ -15,15 +15,17 @@ import (
 )
 
 type testWorkloadDeleteAuthorizer struct {
-	err    error
-	calls  int
-	last   WorkloadDeleteRequest
-	digest string
+	err         error
+	calls       int
+	last        WorkloadDeleteRequest
+	digest      string
+	correlation string
 }
 
-func (a *testWorkloadDeleteAuthorizer) AuthorizeDelete(_ context.Context, _ WorkloadPrincipal, request WorkloadDeleteRequest, digest string) error {
+func (a *testWorkloadDeleteAuthorizer) AuthorizeDelete(ctx context.Context, _ WorkloadPrincipal, request WorkloadDeleteRequest, digest string) error {
 	a.calls++
 	a.last, a.digest = request, digest
+	a.correlation, _ = WorkloadAuthorizationCorrelation(ctx)
 	return a.err
 }
 
@@ -112,6 +114,9 @@ func TestWorkloadDeleteUsesDurableScopeAndReauthorizesReplay(t *testing.T) {
 		t.Fatalf("auth scope %+v digest=%s", a.last, a.digest)
 	}
 	p := r.params
+	if a.correlation == "" || a.correlation != p.Operation.IdempotencyKey {
+		t.Fatal("delete authorizer correlation must match persisted operation")
+	}
 	if p.Scope != r.target.Scope || p.CreateOperationID != r.target.Create.ID || p.Operation.TargetResourceUID != "uid-001" ||
 		p.Operation.TargetResourceID != "tenant-a/job-001" || p.Operation.ProviderID != "provider-001" || p.Operation.AllocationID != "" ||
 		p.Operation.Generation != 2 || p.Operation.Kind != operation.Delete || p.Operation.Status != operation.Pending ||
@@ -129,7 +134,7 @@ func TestWorkloadDeleteUsesDurableScopeAndReauthorizesReplay(t *testing.T) {
 	}
 	a.err = nil
 	replayed := performDelete(h, path, deletePermitBody("permit-refreshed"), "delete-key")
-	if replayed.Code != 202 || replayed.Body.String() != first.Body.String() || a.calls != 3 || a.digest != digest ||
+	if replayed.Code != 202 || replayed.Body.String() != first.Body.String() || a.calls != 3 || a.digest != digest || a.correlation != p.Operation.IdempotencyKey ||
 		r.params.Operation.RequestDigest != p.Operation.RequestDigest || r.params.Operation.IdempotencyKey != p.Operation.IdempotencyKey {
 		t.Fatalf("replay %d %s digest=%s", replayed.Code, replayed.Body, a.digest)
 	}

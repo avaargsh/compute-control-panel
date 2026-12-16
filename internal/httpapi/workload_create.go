@@ -37,6 +37,8 @@ type WorkloadCreateAuthorizer interface {
 	// AuthorizeCreate must enforce service policy and, for protected Agent-originated
 	// actions, verify the Guard Permit against audience and the normalized request
 	// digest. It is called before provider selection or repository mutation.
+	// WorkloadAuthorizationCorrelation(ctx) exposes the stable CCP acceptance
+	// correlation for a future recovery-aware Guard adapter.
 	AuthorizeCreate(context.Context, WorkloadPrincipal, WorkloadCreateRequest, string) error
 }
 
@@ -198,7 +200,8 @@ func (h *WorkloadCreateHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 
 	// Authorization (including Guard Permit/action digest binding) precedes
 	// either replay lookup or provider resolution.
-	if err := h.deps.Authorizer.AuthorizeCreate(r.Context(), principal, request, requestDigest); err != nil {
+	authCtx := withWorkloadAuthorizationCorrelation(r.Context(), stableOperationIdempotencyKey(principal.TenantID, idempotencyKey))
+	if err := h.deps.Authorizer.AuthorizeCreate(authCtx, principal, request, requestDigest); err != nil {
 		writeWorkloadAPIError(w, http.StatusForbidden, "WORKLOAD_CREATE_DENIED", "The requested Workload is not authorized")
 		return
 	}

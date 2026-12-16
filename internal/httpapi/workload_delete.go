@@ -36,6 +36,8 @@ type WorkloadDeleteRequest struct {
 type WorkloadDeleteAuthorizer interface {
 	// Enforce owner policy and any required Guard Permit for the canonical
 	// DELETE request digest, including on every exact retry.
+	// WorkloadAuthorizationCorrelation(ctx) exposes the stable CCP acceptance
+	// correlation for a future recovery-aware Guard adapter.
 	AuthorizeDelete(context.Context, WorkloadPrincipal, WorkloadDeleteRequest, string) error
 }
 
@@ -184,7 +186,8 @@ func (h *workloadDeleteHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 		writeWorkloadDeleteFailure(w)
 		return
 	}
-	if err := h.deps.Authorizer.AuthorizeDelete(r.Context(), principal, request, digest); err != nil {
+	authCtx := withWorkloadAuthorizationCorrelation(r.Context(), stableDeleteOperationIdempotencyKey(principal.TenantID, key))
+	if err := h.deps.Authorizer.AuthorizeDelete(authCtx, principal, request, digest); err != nil {
 		writeWorkloadAPIError(w, http.StatusForbidden, "WORKLOAD_DELETE_DENIED", "The requested Workload deletion is not authorized")
 		return
 	}
