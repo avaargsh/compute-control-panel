@@ -25,6 +25,8 @@ def scope(event, base, head):
         return "required"
     if event != "pull_request":
         raise ValueError("unknown event scope")
+    # Classify the full source diff for every PR event. Metadata changes
+    # cannot certify a code-changing head without a controller run.
     # Three-dot GitHub PR diff, without rename detection: a move from code to
     # documentation still lists the removed code path and requires smoke.
     merge_base = git("merge-base", "--all", sha(base), head).splitlines()
@@ -42,7 +44,7 @@ if __name__ == "__main__":
     try:
         command, event, base, head = sys.argv[1:]
         if command != "scope":
-            raise ValueError("unknown command")
+            raise ValueError("unknown scope arguments")
         print("kind=" + scope(event, base, head))
     except (ValueError, subprocess.CalledProcessError) as exc:
         sys.exit(f"unable to determine Kueue kind scope: {exc}")

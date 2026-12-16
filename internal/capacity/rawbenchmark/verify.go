@@ -86,6 +86,10 @@ func p95(v []float64) float64 { sort.Float64s(v); return v[(len(v)*95+99)/100-1]
 // goodput and nearest-rank p95 metrics from unique attempts. A successful
 // attempt must have at least two output tokens and positive latency samples.
 func Verify(raw []byte, expected Expectation) (Summary, error) {
+	return verify(raw, expected, nil)
+}
+
+func verify(raw []byte, expected Expectation, report *Report) (Summary, error) {
 	fail := func() (Summary, error) { return Summary{}, ErrInvalid }
 	if len(raw) == 0 || len(raw) > maxArtifactBytes || !id(expected.RunID) || !id(expected.Scenario) || !id(expected.ModelRevision) {
 		return fail()
@@ -96,7 +100,7 @@ func Verify(raw []byte, expected Expectation) (Summary, error) {
 	}
 	seen := map[string]bool{}
 	var out Summary
-	var ttft, tpot []float64
+	var ttft, tpot, e2e []float64
 	var in, output uint64
 	start, end := math.Inf(1), math.Inf(-1)
 	// Bound physical lines before trimming and avoid allocating a slice per newline.
@@ -150,6 +154,9 @@ func Verify(raw []byte, expected Expectation) (Summary, error) {
 		if !finite(a) || !finite(b) || a <= 0 || b <= 0 {
 			return fail()
 		}
+		if report != nil {
+			e2e = append(e2e, f-s)
+		}
 		ttft = append(ttft, a)
 		tpot = append(tpot, b)
 		in += inputN
@@ -168,5 +175,8 @@ func Verify(raw []byte, expected Expectation) (Summary, error) {
 	}
 	out.P95TTFTms = p95(ttft)
 	out.P95TPOTms = p95(tpot)
+	if report != nil {
+		*report = Report{Summary: out, SuccessRate: float64(out.Successes) / float64(out.Attempts), SuccessfulRequestsPerSecond: float64(out.Successes) / out.WallSeconds, P95E2Ems: p95(e2e), E2ESamples: int64(len(e2e))}
+	}
 	return out, nil
 }

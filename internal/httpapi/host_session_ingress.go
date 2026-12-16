@@ -39,6 +39,7 @@ type HostSessionIngressDependencies struct {
 	HostRevocationCRLs               [][]byte
 	HostRevocationIssuerCertificates []*x509.Certificate
 	HostRevocationListStore          *hostidentity.HostCredentialRevocationListStore
+	HostRevocationRuntime            *hostidentity.HostRevocationRuntime
 	Now                              func() time.Time
 	Repository                       HostSessionIngressRepository
 }
@@ -47,6 +48,7 @@ type hostSessionIngressHandler struct {
 	roots           *x509.CertPool
 	trustDomain     string
 	revocationStore *hostidentity.HostCredentialRevocationListStore
+	runtime         *hostidentity.HostRevocationRuntime
 	now             func() time.Time
 	repo            HostSessionIngressRepository
 }
@@ -62,7 +64,11 @@ func NewHostSessionIngressHandler(deps HostSessionIngressDependencies) (http.Han
 		return nil, errors.New("host session ingress requires dedicated trust roots, trust domain, current CRLs, clock and repository")
 	}
 	revocationStore := deps.HostRevocationListStore
-	if revocationStore != nil {
+	if deps.HostRevocationRuntime != nil {
+		if revocationStore != nil || len(deps.HostRevocationCRLs) != 0 || len(deps.HostRevocationIssuerCertificates) != 0 {
+			return nil, errors.New("host session ingress requires exactly one revocation source")
+		}
+	} else if revocationStore != nil {
 		if len(deps.HostRevocationCRLs) != 0 || len(deps.HostRevocationIssuerCertificates) != 0 || revocationStore.ValidateCurrent(deps.Now()) != nil {
 			return nil, errors.New("host session ingress requires one initialized, current issuer CRL source")
 		}
@@ -75,7 +81,7 @@ func NewHostSessionIngressHandler(deps HostSessionIngressDependencies) (http.Han
 	}
 	h := &hostSessionIngressHandler{
 		roots: deps.HostTrustRoots.Clone(), trustDomain: deps.HostTrustDomain,
-		revocationStore: revocationStore, now: deps.Now, repo: deps.Repository,
+		revocationStore: revocationStore, runtime: deps.HostRevocationRuntime, now: deps.Now, repo: deps.Repository,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST "+hostSessionStartPath, h.start)
@@ -156,25 +162,71 @@ func verifiedHostClientTLS(r *http.Request) bool {
 	return false
 }
 
-func (h *hostSessionIngressHandler) subject(w http.ResponseWriter, r *http.Request) (string, bool) {
+type hostIngressCredential struct {
+	subject string
+	chain   [][]byte
+	anchor  hostidentity.HostRevocationCheckpointAnchor
+}
+
+func (h *hostSessionIngressHandler) subject(w http.ResponseWriter, r *http.Request) (hostIngressCredential, bool) {
+	var credential hostIngressCredential
 	if !verifiedHostClientTLS(r) {
 		writeWorkloadAPIError(w, http.StatusUnauthorized, "HOST_UNAUTHENTICATED", "Verified host client TLS required")
-		return "", false
+		return credential, false
 	}
 	chain := make([][]byte, 0, len(r.TLS.PeerCertificates))
 	for _, cert := range r.TLS.PeerCertificates {
 		if cert == nil || len(cert.Raw) == 0 {
 			writeWorkloadAPIError(w, http.StatusUnauthorized, "HOST_UNAUTHENTICATED", "Invalid host certificate chain")
-			return "", false
+			return credential, false
 		}
 		chain = append(chain, cert.Raw)
 	}
-	subject, err := h.revocationStore.VerifyHostCredential(chain, h.roots, h.trustDomain, h.now())
+	var err error
+	if h.runtime != nil {
+		credential.subject, credential.anchor, err = h.runtime.VerifyHostCredential(chain, h.roots, h.trustDomain)
+	} else {
+		credential.subject, err = h.revocationStore.VerifyHostCredential(chain, h.roots, h.trustDomain, h.now())
+	}
 	if err != nil {
 		writeWorkloadAPIError(w, http.StatusUnauthorized, "HOST_UNAUTHENTICATED", "Dedicated host credential required")
-		return "", false
+		return hostIngressCredential{}, false
 	}
-	return subject, true
+	credential.chain = chain
+	return credential, true
+}
+
+// executeCredentialEffect is the only repository entry point for both host
+// endpoints. Runtime mode cannot fall back to the legacy static verifier.
+// Recheck after body parsing; return the actual repository error if invoked.
+func (h *hostSessionIngressHandler) executeCredentialEffect(w http.ResponseWriter, r *http.Request, credential hostIngressCredential, effect func(context.Context, string) error) bool {
+	if h.runtime == nil {
+		if err := effect(r.Context(), credential.subject); err != nil {
+			hostIngressError(w, err)
+			return false
+		}
+		return true
+	}
+	invoked := false
+	err := h.runtime.ExecuteHostCredentialEffect(r.Context(), credential.anchor, credential.chain, h.roots, h.trustDomain,
+		func(ctx context.Context, subject string, _ hostidentity.HostRevocationCheckpointAnchor) error {
+			if subject != credential.subject {
+				return hostidentity.ErrHostCredential
+			}
+			invoked = true
+			return effect(ctx, subject)
+		})
+	if err == nil && invoked {
+		return true
+	}
+	if invoked {
+		hostIngressError(w, err)
+	} else if errors.Is(err, hostidentity.ErrHostCredential) {
+		writeWorkloadAPIError(w, http.StatusUnauthorized, "HOST_UNAUTHENTICATED", "Dedicated host credential required")
+	} else {
+		writeWorkloadAPIError(w, http.StatusServiceUnavailable, "HOST_SESSION_UNAVAILABLE", "Host session authorization unavailable")
+	}
+	return false
 }
 
 func hostIngressError(w http.ResponseWriter, err error) {
@@ -191,7 +243,7 @@ func hostIngressError(w http.ResponseWriter, err error) {
 }
 
 func (h *hostSessionIngressHandler) start(w http.ResponseWriter, r *http.Request) {
-	subject, ok := h.subject(w, r)
+	credential, ok := h.subject(w, r)
 	if !ok {
 		return
 	}
@@ -205,15 +257,18 @@ func (h *hostSessionIngressHandler) start(w http.ResponseWriter, r *http.Request
 		hostIngressError(w, postgres.ErrHostSessionInvalid)
 		return
 	}
-	fence, err := h.repo.StartAuthenticatedHostSession(r.Context(), postgres.AuthenticatedHostSessionStartRequest{
-		Subject: subject, ExpectedEpoch: body.ExpectedEpoch,
-		RequestID: requestID, TTL: time.Duration(body.TTLSeconds) * time.Second,
-	})
-	if err != nil {
-		hostIngressError(w, err)
+	var fence hostidentity.SessionFence
+	if !h.executeCredentialEffect(w, r, credential, func(ctx context.Context, subject string) error {
+		var err error
+		fence, err = h.repo.StartAuthenticatedHostSession(ctx, postgres.AuthenticatedHostSessionStartRequest{
+			Subject: subject, ExpectedEpoch: body.ExpectedEpoch,
+			RequestID: requestID, TTL: time.Duration(body.TTLSeconds) * time.Second,
+		})
+		return err
+	}) {
 		return
 	}
-	if fence.Binding.Subject != subject || fence.Epoch != body.ExpectedEpoch+1 ||
+	if fence.Binding.Subject != credential.subject || fence.Epoch != body.ExpectedEpoch+1 ||
 		!strings.HasPrefix(fence.SessionID, "hs_") || !validHostIngressText(fence.SessionID, 256) ||
 		fence.IssuedAt.IsZero() || !fence.IssuedAt.Before(fence.ExpiresAt) ||
 		fence.ExpiresAt.Sub(fence.IssuedAt) > time.Duration(body.TTLSeconds)*time.Second {
@@ -231,7 +286,7 @@ func (h *hostSessionIngressHandler) start(w http.ResponseWriter, r *http.Request
 }
 
 func (h *hostSessionIngressHandler) heartbeat(w http.ResponseWriter, r *http.Request) {
-	subject, ok := h.subject(w, r)
+	credential, ok := h.subject(w, r)
 	if !ok {
 		return
 	}
@@ -251,12 +306,16 @@ func (h *hostSessionIngressHandler) heartbeat(w http.ResponseWriter, r *http.Req
 		return
 	}
 	sum := sha256.Sum256(append([]byte("ccp:host-heartbeat:v1\x00"), canonical...))
-	disposition, recordedAt, err := h.repo.RecordAuthenticatedHostHeartbeat(r.Context(), postgres.AuthenticatedHostHeartbeatRequest{
-		Subject: subject, Epoch: body.Epoch, SessionID: body.SessionID,
-		Sequence: body.Sequence, Digest: "sha256:" + hex.EncodeToString(sum[:]),
-	})
-	if err != nil {
-		hostIngressError(w, err)
+	var disposition hostidentity.Disposition
+	var recordedAt time.Time
+	if !h.executeCredentialEffect(w, r, credential, func(ctx context.Context, subject string) error {
+		var err error
+		disposition, recordedAt, err = h.repo.RecordAuthenticatedHostHeartbeat(ctx, postgres.AuthenticatedHostHeartbeatRequest{
+			Subject: subject, Epoch: body.Epoch, SessionID: body.SessionID,
+			Sequence: body.Sequence, Digest: "sha256:" + hex.EncodeToString(sum[:]),
+		})
+		return err
+	}) {
 		return
 	}
 	status := http.StatusAccepted
