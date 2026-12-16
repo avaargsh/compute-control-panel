@@ -201,7 +201,7 @@ func (h *WorkloadCreateHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 	// Authorization (including Guard Permit/action digest binding) precedes
 	// either replay lookup or provider resolution.
 	authCtx := withWorkloadAuthorizationCorrelation(r.Context(), stableOperationIdempotencyKey(principal.TenantID, idempotencyKey))
-	if err := h.deps.Authorizer.AuthorizeCreate(authCtx, principal, request, requestDigest); err != nil {
+	if err := h.deps.Authorizer.AuthorizeCreate(authCtx, cloneWorkloadIntentPrincipal(principal), cloneWorkloadCreateIntent(request), requestDigest); err != nil {
 		writeWorkloadAPIError(w, http.StatusForbidden, "WORKLOAD_CREATE_DENIED", "The requested Workload is not authorized")
 		return
 	}
@@ -227,9 +227,9 @@ func (h *WorkloadCreateHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 
 	// Authorization references are consumed by the Authorizer only. Do not
 	// pass PermitRef/Guard metadata into Provider capacity-selection code.
-	providerRequest := request
+	providerRequest := cloneWorkloadCreateIntent(request)
 	providerRequest.Authorization = nil
-	selection, err := h.deps.ProviderSelector.SelectProvider(r.Context(), principal, providerRequest)
+	selection, err := h.deps.ProviderSelector.SelectProvider(r.Context(), cloneWorkloadIntentPrincipal(principal), providerRequest)
 	if err != nil || strings.TrimSpace(selection.ProviderID) == "" || strings.TrimSpace(selection.PoolID) == "" {
 		writeWorkloadAPIError(w, http.StatusServiceUnavailable, "NO_ELIGIBLE_PROVIDER", "No eligible Provider and Pool are currently available")
 		return
