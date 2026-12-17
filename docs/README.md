@@ -4,6 +4,8 @@ This index organizes the design, contracts, and operational documents for the Co
 
 Documents under `docs/` are **design contracts and architecture decisions**. They are not proof that every integration or production path is implemented and accepted. See the main [README](../README.md#current-status-2026-11-24) for current implementation status and open gates.
 
+Local install and run failures: [Troubleshooting](operations/TROUBLESHOOTING.md).
+
 ## Quick navigation
 
 | Area | Purpose | Start here |
