@@ -353,9 +353,11 @@ func (d *pdCleanupDeployment) stopContainer(ctx context.Context, p pdCleanupPod,
 					if term.ExitCode != exit {
 						d.t.Fatalf("worker container exit=%d want=%d", term.ExitCode, exit)
 					}
-					if exit == 0 && !cleanupLog(d.logs(ctx, q.Metadata.Name, false), "pd_cleanup_worker_stopped", "", "") &&
-						!cleanupLog(d.logs(ctx, q.Metadata.Name, true), "pd_cleanup_worker_stopped", "", "") {
-						d.t.Fatal("normal container exit omitted graceful stop marker")
+					if exit == 0 {
+						// Pod-level current/previous logs can switch to a replacement
+						// container while kubelet publishes termination status. Require
+						// the marker from the same CRI ID whose exit code was verified.
+						d.awaitRuntimeStopMarker(ctx, p.Spec.NodeName, rawID)
 					}
 					return
 				}
@@ -368,6 +370,27 @@ func (d *pdCleanupDeployment) stopContainer(ctx context.Context, p pdCleanupPod,
 		}
 	}
 }
+
+// Use the same disposable fixture-admin CRI boundary as stopContainer. A
+// delayed log flush is allowed, but neither a different container's marker nor
+// an exit code without the original container's marker satisfies the gate.
+func (d *pdCleanupDeployment) awaitRuntimeStopMarker(ctx context.Context, node, rawID string) {
+	d.t.Helper()
+	logCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	for {
+		raw, err := exec.CommandContext(logCtx, "docker", "exec", node, "crictl", "logs", rawID).Output()
+		if err == nil && cleanupLog(string(raw), "pd_cleanup_worker_stopped", "", "") {
+			return
+		}
+		select {
+		case <-logCtx.Done():
+			d.t.Fatal("original container exit omitted graceful stop marker in exact CRI logs")
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
 func (d *pdCleanupDeployment) pause(ctx context.Context, worker string) {
 	d.t.Helper()
 	d.upgrade(ctx, 0, worker)
