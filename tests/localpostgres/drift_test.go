@@ -120,6 +120,21 @@ func TestScriptSyntax(t *testing.T) {
 	}
 }
 
+// TestDockerEndpointScope exercises command routing with an offline Docker
+// stub. It cannot contact a daemon or establish PostgreSQL readiness.
+func TestDockerEndpointScope(t *testing.T) {
+	root := repoRoot(t)
+	cmd := exec.Command("bash", filepath.Join(root, "scripts", "test-local-postgres-docker-scope.sh"))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("local Docker endpoint scope: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "CCP_LOCAL_POSTGRES_DOCKER_SCOPE_PASS") {
+		t.Fatalf("missing Docker scope result:\n%s", out)
+	}
+	t.Logf("%s", out)
+}
+
 func repoRoot(t *testing.T) string {
 	t.Helper()
 	_, file, _, ok := runtime.Caller(0)

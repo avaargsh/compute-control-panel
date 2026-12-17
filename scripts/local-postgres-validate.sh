@@ -14,7 +14,8 @@ usage() {
 Usage: bash scripts/local-postgres-validate.sh [--skip-race]
 
 Starts a disposable postgres:16-alpine container and runs the PostgreSQL steps
-of the verify job. Removes only the container this process created.
+of the verify job. Requires a local Unix Docker socket. Removes only the
+container this process created.
 
   --skip-race    Skip "go test -race -count=1 ./...". The SIGKILL repeat still runs.
                  CCP_PG_SKIP_RACE=1 is the same switch.
@@ -96,7 +97,28 @@ if ! command -v docker >/dev/null 2>&1; then
   echo "Install Docker. This script starts a disposable ${image} container and does not install Docker for you." >&2
   exit 1
 fi
-if ! docker info >/dev/null 2>&1; then
+# Resolve Docker's selected endpoint using local context metadata only. A
+# remote context is not a local validation environment even if it publishes
+# the container on 127.0.0.1 (that would be the remote host's loopback).
+if [[ -n "${DOCKER_CONTEXT:-}" || -z "${DOCKER_HOST:-}" ]]; then
+  context="$(docker context show)"
+  endpoint="$(docker context inspect "$context" --format '{{(index .Endpoints "docker").Host}}')"
+else
+  endpoint="$DOCKER_HOST"
+fi
+case "$endpoint" in
+  unix:///?*) ;;
+  *)
+    echo "local-postgres-validate: requires a local Unix Docker socket." >&2
+    exit 1
+    ;;
+esac
+unset DOCKER_HOST DOCKER_CONTEXT
+local_docker() {
+  docker --host "$endpoint" "$@"
+}
+
+if ! local_docker info >/dev/null 2>&1; then
   echo "local-postgres-validate: the Docker daemon is not reachable." >&2
   echo "Start Docker and retry. This script does not start the daemon." >&2
   exit 1
@@ -137,7 +159,7 @@ created=0
 on_exit() {
   local status=$?
   if [[ "$created" == 1 && "$keep" != 1 && -n "$cid" ]]; then
-    if docker rm -f "$cid"; then
+    if local_docker rm -f "$cid"; then
       echo "removed disposable container ${cid}"
     else
       echo "local-postgres-validate: failed to remove container ${cid}" >&2
@@ -151,7 +173,7 @@ trap on_exit EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-if docker container inspect "$container" >/dev/null 2>&1; then
+if local_docker container inspect "$container" >/dev/null 2>&1; then
   echo "local-postgres-validate: container '${container}' already exists." >&2
   echo "This script does not reuse or delete a container it did not create." >&2
   echo "Remove it yourself, or set CCP_PG_CONTAINER to a different name." >&2
@@ -175,7 +197,7 @@ else
 fi
 
 echo "starting disposable container"
-cid="$(docker run -d --name "$container" \
+cid="$(local_docker run -d --name "$container" \
   -e POSTGRES_PASSWORD="$pg_password" \
   -e POSTGRES_USER="$pg_user" \
   -e POSTGRES_DB="$pg_db" \
@@ -185,14 +207,14 @@ created=1
 echo "started ${container} id=${cid}"
 
 psql_exec() {
-  docker exec -e PGPASSWORD="$pg_password" "$cid" \
+  local_docker exec -e PGPASSWORD="$pg_password" "$cid" \
     psql --username="$pg_user" --dbname="$pg_db" --set=ON_ERROR_STOP=1 \
     "$@"
 }
 
 psql_file() {
   local file=$1
-  docker exec -i -e PGPASSWORD="$pg_password" "$cid" \
+  local_docker exec -i -e PGPASSWORD="$pg_password" "$cid" \
     psql --username="$pg_user" --dbname="$pg_db" --set=ON_ERROR_STOP=1 --file=- \
     <"$file"
 }
@@ -201,7 +223,7 @@ echo "waiting up to ${ready_timeout}s for pg_isready"
 ready=0
 deadline=$((SECONDS + 10#$ready_timeout))
 while (( SECONDS < deadline )); do
-  if docker exec "$cid" pg_isready -U "$pg_user" -d "$pg_db"; then
+  if local_docker exec "$cid" pg_isready -U "$pg_user" -d "$pg_db"; then
     ready=1
     break
   fi
@@ -212,7 +234,7 @@ if (( ready != 1 )); then
   exit 1
 fi
 
-server_bin="$(docker exec "$cid" postgres --version)"
+server_bin="$(local_docker exec "$cid" postgres --version)"
 echo "$server_bin"
 case "$server_bin" in
   *"PostgreSQL) 16."*) ;;
