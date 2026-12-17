@@ -10,7 +10,7 @@ Prove that the read-only `internal/kubeinventory.Reader` introduced in [PR #140]
 
 - `.github/workflows/inventory-kind-smoke.yml` runs on pull requests touching the inventory source, its smoke script, or the workflow itself.
 - Reuses the established pinned kind image baseline: `kindest/node:v1.34.0@sha256:7416a61b42b1662ca6ca89f02028ac133a309a2a30ba309614e8ec94d976dc5a`.
-- Reuses the repository's Go 1.27.4 toolchain and commit-pinned checkout/setup actions.
+- Reuses the repository's Go 1.27.5 toolchain and commit-pinned checkout/setup actions.
 - `scripts/kubeinventory_kind_smoke.sh` refuses to reuse a pre-existing kind cluster; it uses an isolated kubeconfig and deletes only its own named cluster.
 - A real Kubernetes ClusterRole allows **only** `list` on the core `nodes` collection. Other node verbs and Pod mutating verbs are explicitly checked to be denied.
 - A separate, unbound ServiceAccount has no Node list permission.
