@@ -102,6 +102,9 @@ if [[ $# -eq 2 ]]; then
   esac
   shift
 fi
+# --html and --host-evidence are format flags, not output names.
+# A missing OUTPUT, or any other flag-shaped residual, stops before the binary.
+if [[ $# -ne 1 || "$1" == -* ]]; then usage; fi
 output="$1"
 name="${output##*/}"
 [[ -n "$name" && "$name" != . && "$name" != .. ]] || usage
