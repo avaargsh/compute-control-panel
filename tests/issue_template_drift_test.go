@@ -64,6 +64,7 @@ func TestIssueTemplatePathsAndMakeTargetsExist(t *testing.T) {
 		"docs/product/DEMO-CONSOLE-QUICKSTART.md",
 		"docs/operations/docker-demo.md",
 		"docs/operations/CANDIDATE-BUNDLE.md",
+		"SECURITY.md",
 	} {
 		needle := "https://github.com/avaargsh/compute-control-panel/blob/main/" + path
 		if !strings.Contains(config, needle) {
@@ -75,9 +76,14 @@ func TestIssueTemplatePathsAndMakeTargetsExist(t *testing.T) {
 	}
 
 	security := bodies["SECURITY.md"]
-	const advisory = "https://github.com/avaargsh/compute-control-panel/security/advisories/new"
-	if !strings.Contains(security, advisory) {
-		t.Errorf("SECURITY.md does not point at %s", advisory)
+	if !strings.Contains(security, "If GitHub shows **Report a vulnerability**") ||
+		!strings.Contains(security, "If that private form is unavailable") {
+		t.Error("SECURITY.md does not explain when private reporting is available")
+	}
+	for _, body := range []string{security, config} {
+		if strings.Contains(body, "/security/advisories/new") {
+			t.Error("reporting guidance must not promise a direct advisory form")
+		}
 	}
 	if !strings.Contains(security, "Do not open a public issue") || !strings.Contains(security, "exploit details") {
 		t.Error("SECURITY.md does not tell reporters to keep exploit details out of public issues")
