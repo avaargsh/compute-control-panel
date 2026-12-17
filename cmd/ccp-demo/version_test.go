@@ -47,6 +47,10 @@ func TestDemoRejectsPositionalArgumentsBeforeListen(t *testing.T) {
 		{"127.0.0.1:18081"},
 		{"-addr", "127.0.0.1:18082", "leftover"},
 		{"--", "extra"},
+		{"-version", "extra"},
+		{"--version", "--", "extra"},
+		{"-version=true", "extra"},
+		{"extra", "--version"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			stdout, stderr, code := runCLI(t, args)
