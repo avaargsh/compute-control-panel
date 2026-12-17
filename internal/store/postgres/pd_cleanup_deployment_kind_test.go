@@ -370,6 +370,7 @@ func (d *pdCleanupDeployment) stopContainer(ctx context.Context, p pdCleanupPod,
 		}
 	}
 }
+
 // Use the same disposable fixture-admin CRI boundary as stopContainer. A
 // delayed log flush is allowed, but neither a different container's marker nor
 // an exit code without the original container's marker satisfies the gate.
