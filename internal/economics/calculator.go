@@ -120,6 +120,10 @@ type CalculationResult struct {
 // Provider procurement rates. It has no persistence or billing side effects.
 // Missing evidence or rate coverage returns INCOMPLETE and no partial postings.
 func Calculate(usage UsageInterval, rates []ProviderRateCard) (CalculationResult, error) {
+	return calculateWithDigest(usage, rates, calculationDigest)
+}
+
+func calculateWithDigest(usage UsageInterval, rates []ProviderRateCard, digestForSegment func(UsageInterval, ProviderRateCard, string, string) (string, error)) (CalculationResult, error) {
 	if err := validateUsage(usage); err != nil {
 		return CalculationResult{}, err
 	}
@@ -225,7 +229,7 @@ func Calculate(usage UsageInterval, rates []ProviderRateCard) (CalculationResult
 		roundedAmount := roundHalfUp(cost, selected.CurrencyMinorUnit)
 		startText := segmentStart.UTC().Format(time.RFC3339Nano)
 		endText := segmentEnd.UTC().Format(time.RFC3339Nano)
-		digest, err := calculationDigest(usage, *selected, startText, endText)
+		digest, err := digestForSegment(usage, *selected, startText, endText)
 		if err != nil {
 			return CalculationResult{}, fmt.Errorf("calculate input digest: %w", err)
 		}
@@ -277,7 +281,7 @@ func validateUsage(usage UsageInterval) error {
 			usage.AllocationID, usage.ProviderID, usage.PoolID, usage.ProfileID,
 			usage.MeteringPolicyVersion, usage.GPUModel) ||
 		usage.ResourceClass != "GPU" || usage.Unit != usageUnit ||
-		usage.Start.IsZero() || usage.End.IsZero() || !usage.End.After(usage.Start) ||
+		!validCanonicalCostInstant(usage.Start) || !validCanonicalCostInstant(usage.End) || !usage.End.After(usage.Start) ||
 		!validWholePositiveInteger(usage.GPUCount) || usage.AllocationGeneration < 0 ||
 		!validCoverage(usage.SourceCoverage) ||
 		(usage.Quality != "OBSERVED" && usage.Quality != "DERIVED" &&
@@ -309,12 +313,19 @@ func validSHA256Digest(value string) bool {
 	return err == nil
 }
 
+// Cost evidence is serialized in UTC RFC3339. Reject Go instants outside
+// its four-digit year range before producing an amount or digest.
+func validCanonicalCostInstant(t time.Time) bool {
+	year := t.UTC().Year()
+	return !t.IsZero() && year >= 0 && year <= 9999
+}
+
 func validateRate(rate ProviderRateCard) error {
 	if rate.SchemaVersion != rateSchemaVersion ||
 		!nonBlank(rate.RateCardID, rate.ProviderID, rate.ProfileID, rate.RateAmount,
 			rate.Currency, rate.CurrencyMetadataVersion, rate.SourceRef) ||
-		rate.Version < 1 || rate.EffectiveFrom.IsZero() ||
-		(rate.EffectiveTo != nil && (rate.EffectiveTo.IsZero() || !rate.EffectiveTo.After(rate.EffectiveFrom))) {
+		rate.Version < 1 || !validCanonicalCostInstant(rate.EffectiveFrom) ||
+		(rate.EffectiveTo != nil && (!validCanonicalCostInstant(*rate.EffectiveTo) || !rate.EffectiveTo.After(rate.EffectiveFrom))) {
 		return ErrInvalidRate
 	}
 	snapshot, supportedVersion := currencyMetadataSnapshots[rate.CurrencyMetadataVersion]

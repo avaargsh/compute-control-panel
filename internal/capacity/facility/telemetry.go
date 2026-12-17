@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Telemetry is a normalized, domain-scoped observation, not a qualification
@@ -35,7 +36,7 @@ type TelemetrySample struct {
 }
 
 func telemetryLabel(s string) bool {
-	return len(s) > 0 && len(s) <= 256 && strings.TrimSpace(s) == s && strings.IndexFunc(s, unicode.IsControl) == -1
+	return len(s) > 0 && len(s) <= 256 && utf8.ValidString(s) && strings.TrimSpace(s) == s && strings.IndexFunc(s, unicode.IsControl) == -1
 }
 
 // CanonicalTelemetry defines the exact signed bytes for this version. UTC and

@@ -83,3 +83,57 @@ func TestEvaluateBudgetRejectsUnprovenArithmetic(t *testing.T) {
 		})
 	}
 }
+
+// The calculator is only an accounting projection. These tests do not establish
+// that a database transition is authorized, durable, or safe to execute.
+func FuzzBudgetAccountingConservation(f *testing.F) {
+	// The 12 kW envelope and 8 kW reservation match the Facility candidate
+	// accounting fixture. Exercise zero and near-int64-boundary values too.
+	f.Add(uint64(12000), uint64(8000), uint64(0), uint64(0), uint64(0), false)
+	f.Add(uint64(0), uint64(8000), uint64(0), uint64(0), uint64(0), true)
+	f.Add(uint64(12000), uint64(8000), uint64(8000), uint64(0), uint64(0), true)
+	f.Add(uint64(math.MaxInt64), uint64(math.MaxInt64/4), uint64(math.MaxInt64/4), uint64(math.MaxInt64/4), uint64(math.MaxInt64/4), false)
+	f.Fuzz(func(t *testing.T, operational, reserved, committed, unmanaged, margin uint64, cooling bool) {
+		const maxPart = uint64(math.MaxInt64 / 4)
+		kind := Power
+		if cooling {
+			kind = Cooling
+		}
+		s := BudgetSnapshot{
+			Domain: Domain{ID: "domain-1", Kind: kind}, Revision: 1,
+			RatedWatts: math.MaxInt64, QualifiedWatts: math.MaxInt64,
+			OperationalWatts:  int64(operational % (uint64(math.MaxInt64) + 1)),
+			ReservedWatts:     int64(reserved % (maxPart + 1)),
+			CommittedWatts:    int64(committed % (maxPart + 1)),
+			UnmanagedWatts:    watts(int64(unmanaged % (maxPart + 1))),
+			SafetyMarginWatts: int64(margin % (maxPart + 1)),
+		}
+		// No sum can overflow: each charged component is at most MaxInt64/4.
+		total := s.ReservedWatts + s.CommittedWatts + *s.UnmanagedWatts + s.SafetyMarginWatts
+		check := func(label string, snapshot BudgetSnapshot, net int64) Budget {
+			t.Helper()
+			b, err := EvaluateBudget(snapshot)
+			if err != nil || b.AvailableWatts != max(0, net) || b.DeficitWatts != max(0, -net) || b.ActualKnown || b.ActualOverageWatts != 0 {
+				t.Fatalf("%s: budget=%+v err=%v, expected signed headroom=%d and unknown actual", label, b, err, net)
+			}
+			return b
+		}
+		net := s.OperationalWatts - total
+		before := check("hold", s, net)
+		// Move an existing reservation to committed: never double charge it.
+		promoted := s
+		promoted.CommittedWatts += promoted.ReservedWatts
+		promoted.ReservedWatts = 0
+		if after := check("commit projection", promoted, net); after != before {
+			t.Fatalf("accounting changed during promotion: before=%+v after=%+v", before, after)
+		}
+		// Only model a release already established by an external authority.
+		released := promoted
+		released.CommittedWatts -= s.ReservedWatts
+		check("release projection", released, net+s.ReservedWatts)
+		// A derating changes the operational envelope, not existing holds.
+		derated := s
+		derated.OperationalWatts = 0
+		check("derating with original holds", derated, -total)
+	})
+}

@@ -2,13 +2,17 @@ package postgres
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/avaargsh/compute-control-panel/internal/capacity/facility"
+	"github.com/avaargsh/compute-control-panel/internal/observation"
 	"github.com/avaargsh/compute-control-panel/internal/operation"
 )
 
@@ -59,6 +63,28 @@ func canonicalFacilityDemands(p facilityReserveRequest) ([]facilityDemand, error
 		}
 	}
 	return demands, nil
+}
+
+// facilityReservationDemandSetDigest binds all requested physical domain
+// identities, revisions and watts, independently of request ordering. It does
+// not confer authority to reserve capacity.
+func facilityReservationDemandSetDigest(p facilityReserveRequest) (string, error) {
+	demands, err := canonicalFacilityDemands(p)
+	if err != nil {
+		return "", err
+	}
+	payload, err := json.Marshal(struct {
+		Version string
+		Demands []facilityDemand
+	}{
+		Version: "ccp-facility-demand-set-v1",
+		Demands: demands,
+	})
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(payload)
+	return "sha256:" + hex.EncodeToString(sum[:]), nil
 }
 
 // Qualification is an independent, administrator-supplied candidate receipt.
@@ -175,21 +201,23 @@ func lockFacilityAcceptedCreate(ctx context.Context, tx *sql.Tx, p facilityReser
 }
 
 type facilityReceipt struct {
-	digest           string
-	validUntil       time.Time
-	qualification    facilityQualificationReceipt
-	topology         facilityTopologyReceipt
-	telemetry        facilityTelemetryPin
-	commitRevision   int64
-	commitDigest     string
-	commitValidUntil time.Time
+	signedApproval      string
+	signedRequestDigest string
+	digest              string
+	validUntil          time.Time
+	qualification       facilityQualificationReceipt
+	topology            facilityTopologyReceipt
+	telemetry           facilityTelemetryPin
+	commitRevision      int64
+	commitDigest        string
+	commitValidUntil    time.Time
 }
 
 func readFacilityReceipts(ctx context.Context, tx *sql.Tx, p facilityReserveRequest) ([]facilityDemand, map[facility.Domain]facilityReceipt, string, string, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT domain_id,kind,domain_revision,watts,state,evidence_digest,evidence_valid_until,create_operation_id,
 		qualification_revision,qualification_evidence_digest,qualification_valid_until,qualification_watts,
 		topology_revision,topology_evidence_digest,topology_valid_until,topology_manifest_digest,
-		telemetry_mode,telemetry_source_id,telemetry_key_digest,
+		telemetry_mode,telemetry_source_id,telemetry_key_digest,COALESCE(signed_request_digest,''),COALESCE(signed_approval_receipt::text,''),
 		COALESCE(commit_domain_revision,0),COALESCE(commit_evidence_digest,''),commit_evidence_valid_until
 		FROM public.compute_facility_capacity_reservations WHERE allocation_id=$1 AND tenant_id=$2`, p.AllocationID, p.TenantID)
 	if err != nil {
@@ -206,7 +234,7 @@ func readFacilityReceipts(ctx context.Context, tx *sql.Tx, p facilityReserveRequ
 		if err := rows.Scan(&d.Domain.ID, &d.Domain.Kind, &d.Revision, &d.Watts, &state, &proof.digest, &proof.validUntil, &createID,
 			&proof.qualification.revision, &proof.qualification.digest, &proof.qualification.validUntil, &proof.qualification.watts,
 			&proof.topology.revision, &proof.topology.digest, &proof.topology.validUntil, &proof.topology.manifestDigest,
-			&proof.telemetry.mode, &proof.telemetry.id, &proof.telemetry.keyDigest,
+			&proof.telemetry.mode, &proof.telemetry.id, &proof.telemetry.keyDigest, &proof.signedRequestDigest, &proof.signedApproval,
 			&proof.commitRevision, &proof.commitDigest, &commitUntil); err != nil {
 			rows.Close()
 			return nil, nil, "", "", err
@@ -251,9 +279,207 @@ func (r *Repository) commitFacilityCandidate(ctx context.Context, p facilityRese
 }
 
 func (r *Repository) reserveOrCommitFacilityCandidate(ctx context.Context, p facilityReserveRequest, commit bool) (bool, error) {
+	return r.reserveOrCommitFacilityWithSignedCandidate(ctx, p, commit, nil)
+}
+
+type facilitySignedReservation struct {
+	evidence     observation.VerifiedFacilityAssessment
+	mapping      *facility.CanonicalMapping
+	permitID     string
+	recoveryOnly bool
+}
+
+// signedFacilityRequestDigest binds a non-actuating replay to the exact
+// verified declaration and approved mapping content, not only equal watts.
+// It is NOT a durable approval receipt or a new admission authorization.
+func signedFacilityRequestDigest(s *facilitySignedReservation) (string, error) {
+	if s == nil {
+		return "", nil
+	}
+	binding, digests := s.evidence.Allocation(), s.evidence.Digests()
+	if !binding.Valid() {
+		return "", errFacilityFence
+	}
+	for _, digest := range []string{s.mapping.Digest(), digests.TopologySHA256, digests.PowerBudgetSHA256,
+		digests.PowerDemandSHA256, digests.CoolingBudgetSHA256, digests.CoolingDemandSHA256} {
+		if !validSHA256Digest(digest) {
+			return "", errFacilityFence
+		}
+	}
+	payload, err := json.Marshal(struct {
+		Version string
+		Binding observation.ThermalAllocationBinding
+		Digests observation.FacilityEvidenceDigests
+		Mapping string
+	}{
+		Version: "ccp-facility-signed-request-v1",
+		Binding: binding,
+		Digests: digests,
+		Mapping: s.mapping.Digest(),
+	})
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(payload)
+	return "sha256:" + hex.EncodeToString(sum[:]), nil
+}
+
+// facilityStoredApproval preserves the actual locked administrative
+// approval for historical attribution, not current signer authorization.
+type facilityStoredApproval struct {
+	Version          string                                   `json:"version"`
+	FacilityID       string                                   `json:"facility_id"`
+	TopologyRevision string                                   `json:"topology_revision"`
+	TopologyDigest   string                                   `json:"topology_digest"`
+	MappingDigest    string                                   `json:"mapping_digest"`
+	AuthorityID      string                                   `json:"authority_id"`
+	EvidenceDigest   string                                   `json:"evidence_digest"`
+	ApprovedAt       time.Time                                `json:"approved_at"`
+	ValidUntil       time.Time                                `json:"valid_until"`
+	Signers          [4]observation.FacilitySignerAttribution `json:"signers"`
+}
+
+func (p facilitySignedPlacementReceipt) storedApproval(v observation.VerifiedFacilityAssessment) facilityStoredApproval {
+	return facilityStoredApproval{
+		Version: "ccp-facility-approval-receipt-v1", FacilityID: p.pin.FacilityID,
+		TopologyRevision: p.pin.TopologyRevision, TopologyDigest: p.pin.TopologyDigest,
+		MappingDigest: p.approval.digest, AuthorityID: p.approval.authority,
+		EvidenceDigest: p.approval.evidence, ApprovedAt: p.approval.approvedAt.UTC(),
+		ValidUntil: p.approval.validUntil.UTC(), Signers: v.SignerAttributions(),
+	}
+}
+
+func (a facilityStoredApproval) matches(s *facilitySignedReservation) bool {
+	if s == nil {
+		return false
+	}
+	v := s.evidence.Assessment()
+	d := s.evidence.Digests()
+	payloads := [4]string{d.PowerBudgetSHA256, d.PowerDemandSHA256, d.CoolingBudgetSHA256, d.CoolingDemandSHA256}
+	roles := [4]string{"power-budget", "power-demand", "cooling-budget", "cooling-demand"}
+	if a.Signers != s.evidence.SignerAttributions() {
+		return false
+	}
+	for i, signer := range a.Signers {
+		if signer.Role != roles[i] || !outboxLabel(signer.AuthorityID) || !outboxLabel(signer.KeyID) ||
+			signer.PayloadSHA256 != payloads[i] || !validSHA256Digest(signer.PublicKeySHA256) ||
+			!validSHA256Digest(signer.SignatureSHA256) {
+			return false
+		}
+	}
+	return a.Version == "ccp-facility-approval-receipt-v1" &&
+		a.FacilityID == v.Power.FacilityID && a.TopologyRevision == v.Power.TopologyRevision &&
+		a.TopologyDigest == s.evidence.Digests().TopologySHA256 && a.MappingDigest == s.mapping.Digest() &&
+		outboxLabel(a.AuthorityID) && validSHA256Digest(a.EvidenceDigest) &&
+		!a.ApprovedAt.IsZero() && a.ApprovedAt.Before(a.ValidUntil)
+}
+
+// reserveSignedFacilityCandidate rehearses one signed reservation writer.
+// It uses the existing global ledger transaction, not shadow accounting.
+// Legacy fixture entrypoints remain for negative controls; no production
+// admission, signed commitment or release contract is established here.
+func (r *Repository) reserveSignedFacilityCandidate(ctx context.Context, p facilityReserveRequest, v observation.VerifiedFacilityAssessment, mapping *facility.CanonicalMapping) (bool, error) {
+	if !v.Allocation().Valid() || mapping.Digest() == "" {
+		return false, errFacilityFence
+	}
+	return r.reserveOrCommitFacilityWithSignedCandidate(ctx, p, false, &facilitySignedReservation{evidence: v, mapping: mapping})
+}
+
+// reserveSignedFacilityWithPermitCandidate consumes an independently issued
+// permit in the existing verified reservation transaction. This remains an
+// unmounted candidate: callers cannot supply an unverified assessment and
+// the database independently enforces atomic claim and receipt insertion.
+func (r *Repository) reserveSignedFacilityWithPermitCandidate(ctx context.Context, p facilityReserveRequest, v observation.VerifiedFacilityAssessment, mapping *facility.CanonicalMapping, permitID string) (bool, error) {
+	return r.signedFacilityReservationPermitCandidate(ctx, p, v, mapping, permitID, false)
+}
+
+// recoverSignedFacilityReservationPermitCandidate only confirms an exact
+// historical hold using its original evidence and consumed permit. A missing
+// receipt returns false without attempting a new reservation. A true result
+// is not current approval, timely-commit proof, promotion or release authority.
+func (r *Repository) recoverSignedFacilityReservationPermitCandidate(ctx context.Context, p facilityReserveRequest, v observation.VerifiedFacilityAssessment, mapping *facility.CanonicalMapping, permitID string) (bool, error) {
+	return r.signedFacilityReservationPermitCandidate(ctx, p, v, mapping, permitID, true)
+}
+
+func (r *Repository) signedFacilityReservationPermitCandidate(ctx context.Context, p facilityReserveRequest, v observation.VerifiedFacilityAssessment, mapping *facility.CanonicalMapping, permitID string, recoveryOnly bool) (bool, error) {
+	if !validSHA256Digest(permitID) || !v.Allocation().Valid() || mapping.Digest() == "" {
+		return false, errFacilityFence
+	}
+	return r.reserveOrCommitFacilityWithSignedCandidate(ctx, p, false, &facilitySignedReservation{evidence: v, mapping: mapping, permitID: permitID, recoveryOnly: recoveryOnly})
+}
+
+const facilityPermitClaimSQL = `SELECT public.compute_facility_claim_reservation_permit($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`
+const facilityPermitReplaySQL = `SELECT public.compute_facility_replay_reservation_permit($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`
+const facilityPermitCommittedCheckSQL = `SELECT public.compute_facility_check_committed_reservation_permit($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`
+
+func facilityPermitArgs(p facilityReserveRequest, signed *facilitySignedReservation, requestDigest string) ([]any, error) {
+	demandDigest, err := facilityReservationDemandSetDigest(p)
+	if err != nil {
+		return nil, err
+	}
+	return []any{signed.permitID, signed.evidence.Assessment().Power.FacilityID,
+		p.AllocationID, p.WorkloadID, p.TenantID, p.ProviderID, p.Generation,
+		signed.evidence.Allocation().CreateOperationID, requestDigest, signed.mapping.Digest(), demandDigest}, nil
+}
+
+// checkCommittedSignedFacilityReservationPermitCandidate confirms a durable
+// claim while its database validation windows are still open. A true result
+// is only an observation at that instant, never dispatch or signed promotion
+// authority. Historical replay is intentionally a separate path.
+func (r *Repository) checkCommittedSignedFacilityReservationPermitCandidate(ctx context.Context, p facilityReserveRequest, v observation.VerifiedFacilityAssessment, mapping *facility.CanonicalMapping, permitID string) (bool, error) {
+	if !validSHA256Digest(permitID) {
+		return false, errFacilityFence
+	}
+	signed := &facilitySignedReservation{evidence: v, mapping: mapping, permitID: permitID}
+	digest, err := signedFacilityRequestDigest(signed)
+	if err != nil {
+		return false, err
+	}
+	args, err := facilityPermitArgs(p, signed, digest)
+	if err != nil {
+		return false, err
+	}
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	scope, err := lockFacilityAllocation(ctx, tx, p)
+	if err != nil {
+		return false, err
+	}
+	if !scope.current(p) || scope.phase != "PENDING" {
+		return false, errFacilityFence
+	}
+	var current bool
+	if err := tx.QueryRowContext(ctx, facilityPermitCommittedCheckSQL, args...).Scan(&current); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return current, nil
+}
+
+func (r *Repository) reserveOrCommitFacilityWithSignedCandidate(ctx context.Context, p facilityReserveRequest, commit bool, signed *facilitySignedReservation) (bool, error) {
+	recoveryOnly := signed != nil && signed.recoveryOnly
+	if (commit && signed != nil) || (recoveryOnly && !validSHA256Digest(signed.permitID)) {
+		return false, errFacilityFence
+	}
+	requestDigest, err := signedFacilityRequestDigest(signed)
+	if err != nil {
+		return false, err
+	}
 	demands, err := canonicalFacilityDemands(p)
 	if err != nil {
 		return false, err
+	}
+	var permitArgs []any
+	if signed != nil && signed.permitID != "" {
+		permitArgs, err = facilityPermitArgs(p, signed, requestDigest)
+		if err != nil {
+			return false, err
+		}
 	}
 	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
@@ -275,11 +501,46 @@ func (r *Repository) reserveOrCommitFacilityCandidate(ctx context.Context, p fac
 		if !slices.Equal(existing, demands) {
 			return false, ErrIdempotencyConflict
 		}
+		// Never treat a legacy hold as a signed replay (or vice versa).
+		// The signed commitment protocol is deliberately not implemented.
+		var historicalApproval string
+		for _, proof := range receipts {
+			if proof.signedRequestDigest != requestDigest {
+				return false, ErrIdempotencyConflict
+			}
+			if signed == nil {
+				if proof.signedApproval != "" {
+					return false, errFacilityFence
+				}
+				continue
+			}
+			var approval facilityStoredApproval
+			if json.Unmarshal([]byte(proof.signedApproval), &approval) != nil || !approval.matches(signed) ||
+				(historicalApproval != "" && historicalApproval != proof.signedApproval) {
+				return false, errFacilityFence
+			}
+			historicalApproval = proof.signedApproval
+		}
+		if len(permitArgs) != 0 {
+			var consumed bool
+			if err := tx.QueryRowContext(ctx, facilityPermitReplaySQL, permitArgs...).Scan(&consumed); err != nil {
+				return false, err
+			}
+			if !consumed {
+				return false, ErrIdempotencyConflict
+			}
+		}
 		if !commit || existingState == "COMMITTED" {
-			return false, tx.Commit()
+			if err := tx.Commit(); err != nil {
+				return false, err
+			}
+			return recoveryOnly, nil
 		}
 	} else if commit {
 		return false, errFacilityFence
+	} else if recoveryOnly {
+		// Do not enter the new reservation or claim path on recovery.
+		return false, nil
 	}
 	if !scope.current(p) || scope.phase != "PENDING" {
 		return false, errFacilityFence
@@ -295,9 +556,51 @@ func (r *Repository) reserveOrCommitFacilityCandidate(ctx context.Context, p fac
 		return false, errFacilityFence
 	}
 
-	topology, err := lockFacilityTopology(ctx, tx, p, create.ID, demands)
+	var topology facilityTopologyReceipt
+	var signedProof facilitySignedPlacementReceipt
+	var storedApproval string
+	if signed == nil {
+		topology, err = lockFacilityTopology(ctx, tx, p, create.ID, demands)
+	} else {
+		signedProof, err = lockSignedFacilityPlacementReceiptCandidate(ctx, tx, p, signed.evidence, signed.mapping)
+		topology = signedProof.topology
+	}
 	if err != nil {
 		return false, err
+	}
+	if signed != nil {
+		if err := lockFacilitySignerRegistryCandidate(ctx, tx, signedProof.pin.FacilityID, signed.evidence.SignerAttributions()); err != nil {
+			return false, err
+		}
+		approval := signedProof.storedApproval(signed.evidence)
+		if !approval.matches(signed) {
+			return false, errFacilityFence
+		}
+		raw, err := json.Marshal(approval)
+		if err != nil {
+			return false, err
+		}
+		storedApproval = string(raw)
+	}
+	if len(permitArgs) != 0 {
+		if _, err := tx.ExecContext(ctx, facilityPermitClaimSQL, permitArgs...); err != nil {
+			return false, err
+		}
+	}
+	// Revalidate the same receipt under the already acquired row locks.
+	// This closure never grants authority outside this transaction.
+	recheckSigned := func() error {
+		if signed == nil {
+			return nil
+		}
+		current, err := lockSignedFacilityPlacementReceiptCandidate(ctx, tx, p, signed.evidence, signed.mapping)
+		if err != nil {
+			return err
+		}
+		if !signedProof.same(current) {
+			return errFacilityFence
+		}
+		return lockFacilitySignerRegistryCandidate(ctx, tx, signedProof.pin.FacilityID, signed.evidence.SignerAttributions())
 	}
 	locked := make([]facilityLockedDomain, len(demands))
 	for i, d := range demands {
@@ -338,6 +641,9 @@ func (r *Repository) reserveOrCommitFacilityCandidate(ctx context.Context, p fac
 			budget.DeficitWatts != 0 || (!commit && budget.AvailableWatts < d.Watts) {
 			return false, errFacilityCapacity
 		}
+	}
+	if err := recheckSigned(); err != nil {
+		return false, err
 	}
 	var now time.Time
 	if err := tx.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
@@ -381,15 +687,20 @@ func (r *Repository) reserveOrCommitFacilityCandidate(ctx context.Context, p fac
 		if _, err := tx.ExecContext(ctx, `INSERT INTO public.compute_facility_capacity_reservations
 			(allocation_id,workload_id,tenant_id,provider_id,desired_generation,create_operation_id,domain_id,kind,domain_revision,watts,evidence_digest,evidence_valid_until,
 			qualification_evidence_type,qualification_revision,qualification_evidence_digest,qualification_valid_until,qualification_watts,
-			topology_revision,topology_evidence_digest,topology_valid_until,topology_manifest_digest,telemetry_mode,telemetry_source_id,telemetry_key_digest,reserved_at)
-			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'REAL',$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,clock_timestamp())`,
+			topology_revision,topology_evidence_digest,topology_valid_until,topology_manifest_digest,telemetry_mode,telemetry_source_id,telemetry_key_digest,signed_request_digest,signed_approval_receipt,reserved_at)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'REAL',$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,NULLIF($24,''),NULLIF($25,'')::jsonb,clock_timestamp())`,
 			p.AllocationID, p.WorkloadID, p.TenantID, p.ProviderID, p.Generation, create.ID, d.Domain.ID, d.Domain.Kind,
 			d.Revision, d.Watts, l.digest, l.validUntil,
 			l.qualification.revision, l.qualification.digest, l.qualification.validUntil, l.qualification.watts,
 			topology.revision, topology.digest, topology.validUntil, topology.manifestDigest,
-			pin.mode, pin.id, pin.keyDigest); err != nil {
+			pin.mode, pin.id, pin.keyDigest, requestDigest, storedApproval); err != nil {
 			return false, err
 		}
+	}
+	// Even if writing the rows consumed time, a stale signed declaration
+	// or approval cannot leave a newly committed hold. Roll back all rows.
+	if err := recheckSigned(); err != nil {
+		return false, err
 	}
 	if err := tx.Commit(); err != nil {
 		return false, err

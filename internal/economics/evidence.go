@@ -379,7 +379,7 @@ func DeriveUsageInterval(evidence AllocationUsageEvidence, policy EvidencePolicy
 }
 
 func validateEvidencePolicy(policy EvidencePolicy) error {
-	if strings.TrimSpace(policy.Version) == "" || policy.AsOf.IsZero() || policy.MaximumClockSkew < 0 {
+	if strings.TrimSpace(policy.Version) == "" || !validCanonicalCostInstant(policy.AsOf) || policy.MaximumClockSkew < 0 {
 		return ErrInvalidEvidencePolicy
 	}
 	return nil
@@ -402,10 +402,10 @@ func validateEvidenceRecord(record EvidenceRecord) error {
 		record.ObservationID, record.TenantID, record.ProjectID, record.WorkloadID,
 		record.AllocationID, record.ProviderID, record.Source, record.AdapterVersion,
 		record.NativeUID, record.NativeResourceVersion, record.ResponseDigest, record.EvidenceRef,
-	) || record.AllocationGeneration < 1 || record.ObservedAt.IsZero() ||
-		record.RecordedAt.IsZero() || record.RecordedAt.Before(record.ObservedAt) ||
+	) || record.AllocationGeneration < 1 || !validCanonicalCostInstant(record.ObservedAt) ||
+		!validCanonicalCostInstant(record.RecordedAt) || record.RecordedAt.Before(record.ObservedAt) ||
 		!isSHA256Digest(record.ResponseDigest) ||
-		(record.SourceTimestamp != nil && record.SourceTimestamp.IsZero()) {
+		(record.SourceTimestamp != nil && !validCanonicalCostInstant(*record.SourceTimestamp)) {
 		return fmt.Errorf("%w: incomplete observation provenance", ErrInvalidEvidence)
 	}
 	return nil

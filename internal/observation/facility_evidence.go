@@ -165,6 +165,33 @@ type VerifiedFacilityAssessment struct {
 	digests    FacilityEvidenceDigests
 	power      SignedPowerPayloads
 	verifiedAt time.Time
+	signers    [4]FacilitySignerAttribution
+}
+
+// FacilitySignerAttribution identifies the key and exact signed bytes checked
+// during one historical evaluation. No current key authorization, private
+// key, or independent durable key registry is implied.
+type FacilitySignerAttribution struct {
+	Role            string `json:"role"`
+	AuthorityID     string `json:"authority_id"`
+	KeyID           string `json:"key_id"`
+	PublicKeySHA256 string `json:"public_key_sha256"`
+	PayloadSHA256   string `json:"payload_sha256"`
+	SignatureSHA256 string `json:"signature_sha256"`
+}
+
+func facilitySignerAttribution(role string, p ThermalSignerPolicy, payloadDigest string, signature []byte) FacilitySignerAttribution {
+	return FacilitySignerAttribution{
+		Role: role, AuthorityID: p.AuthorityID, KeyID: p.KeyID,
+		PublicKeySHA256: thermalPayloadDigest(p.PublicKey), PayloadSHA256: payloadDigest,
+		SignatureSHA256: thermalPayloadDigest(signature),
+	}
+}
+
+// SignerAttributions returns immutable value-only fingerprints in fixed
+// role order. They support attribution, not offline signature revalidation.
+func (v VerifiedFacilityAssessment) SignerAttributions() [4]FacilitySignerAttribution {
+	return v.signers
 }
 
 func (v VerifiedFacilityAssessment) Assessment() FacilityBudgetAssessment {
@@ -268,6 +295,12 @@ func (t *FacilityTopology) AssessSignedFacilityBudget(now time.Time, power Signe
 		a.ExpiresAt = a.Cooling.ExpiresAt
 	}
 	return VerifiedFacilityAssessment{assessment: a, cooling: thermal, verifiedAt: now,
+		signers: [4]FacilitySignerAttribution{
+			facilitySignerAttribution("power-budget", p.Budget, bDigest, power.BudgetSignature),
+			facilitySignerAttribution("power-demand", p.Demand, thermalPayloadDigest(dp), power.DemandSignature),
+			facilitySignerAttribution("cooling-budget", c.Budget, cb, cooling.BudgetSignature),
+			facilitySignerAttribution("cooling-demand", c.Demand, cd, cooling.DemandSignature),
+		},
 		digests: FacilityEvidenceDigests{TopologySHA256: topologyDigest, PowerBudgetSHA256: bDigest, PowerDemandSHA256: thermalPayloadDigest(dp), CoolingBudgetSHA256: cb, CoolingDemandSHA256: cd},
 		power:   SignedPowerPayloads{BudgetPayload: bp, BudgetSignature: slices.Clone(power.BudgetSignature), DemandPayload: dp, DemandSignature: slices.Clone(power.DemandSignature)}}, nil
 }
