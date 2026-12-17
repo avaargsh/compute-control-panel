@@ -50,7 +50,7 @@ func run(args []string, out, diagnostic io.Writer) error {
 		return err
 	}
 	if showVersion {
-		if flags.NArg() != 0 || flags.NFlag() != 1 {
+		if len(args) != 1 || flags.NArg() != 0 || flags.NFlag() != 1 {
 			return errors.New("-version must be used alone")
 		}
 		_, err := fmt.Fprintln(out, buildinfo.Line("ccp-benchmark"))
