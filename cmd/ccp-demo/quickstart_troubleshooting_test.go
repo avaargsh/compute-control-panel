@@ -27,6 +27,7 @@ func TestQuickstartTroubleshootingQuotesStartupErrors(t *testing.T) {
 	section = section[heading:]
 	for _, phrase := range []string{
 		"demo preview must bind explicitly to 127.0.0.1",
+		"demo does not accept positional arguments",
 		"demo preview listen port is invalid",
 		"listen tcp 127.0.0.1:8081: bind: address already in use",
 		"Query parameters are not supported in Demo mode",

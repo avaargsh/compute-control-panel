@@ -181,6 +181,10 @@ func main() {
 		fmt.Println(buildinfo.Line("ccp-demo"))
 		return
 	}
+	if flag.NArg() != 0 {
+		slog.Error("demo does not accept positional arguments")
+		os.Exit(2)
+	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if err := run(ctx, *addr, *reactUI); err != nil {
