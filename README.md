@@ -6,6 +6,8 @@ Go-based Compute Control Plane for self-hosted, Kubernetes-first heterogeneous c
 
 The synthetic-only Dashboard, Clusters and GPUs preview is available on `main`. It needs a Go toolchain matching `go.mod` (Go 1.27.0 or newer), but no Kubernetes cluster, GPU, PostgreSQL or cloud credentials. GitHub Go validation pins Go 1.27.5 with `GOTOOLCHAIN=local`.
 
+Run `make doctor` first. It checks local tool prerequisites for the documented paths and does not install software or start containers.
+
 ```bash
 make demo
 ```
@@ -62,7 +64,7 @@ checks are in the [Candidate bundle guide](docs/operations/CANDIDATE-BUNDLE.md).
 
 ```text
 go: go.mod requires go >= 1.27.0 (running go 1.22.2; GOTOOLCHAIN=local)
-make: *** [Makefile:56: package] Error 2
+make: *** [Makefile:63: package] Error 2
 ```
 
 That failure still creates an empty `bin/`. The next `make package` then stops with `candidate packaging requires no existing bin/; use make clean first`. Run `make clean` before retrying. The first successful build on an empty module cache downloads modules and prints `all modules verified`.
