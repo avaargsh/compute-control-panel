@@ -6,7 +6,7 @@ The separate `cmd/ccp-console` executable exposes a **single-administrator** HTT
 
 ## Requirements and boundaries
 
-- A verified extracted candidate bundle or Go matching `go.mod` to build from source (CI pins Go **1.27.4**). Use `openssl` and `htpasswd` for creating an interactive bcrypt verifier. `curl` and `jq` are used to verify the API and logout without printing session secrets.
+- A verified extracted candidate bundle or Go matching `go.mod` to build from source (CI pins Go **1.27.5**). Use `openssl` and `htpasswd` for creating an interactive bcrypt verifier. `curl` and `jq` are used to verify the API and logout without printing session secrets.
 - An already reachable **HTTPS** Kubernetes API endpoint; its verified CA PEM; a **dedicated, time-bounded, rotatable ServiceAccount bearer-token file** that can only **list core/v1 Nodes**, not workloads or Secrets; and administrator-selected cluster, tenant and project IDs. Do not use cluster-admin credentials or a kubeconfig's client private key as the reader token.
 - A private workspace for the bcrypt verifier, TLS key, and session cookies (`umask 077`). Keep the verifier in a regular file containing the bcrypt hash (at most 256 bytes). Never add these files to Git, pass the password on a command line, or log them.
 - This preview requires direct TLS to the local server. No reverse proxy, port forwarding, shared host, public load balancer, ingress, wildcard listener, `X-Forwarded-Proto` trust, or persistent/HA browser sessions.
