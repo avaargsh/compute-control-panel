@@ -348,7 +348,7 @@ The first argument selects a command. Any other first token is passed to the dur
 
 | Invocation | Accepted by the parser |
 | --- | --- |
-| _(no arguments)_ | In-memory binding lifecycle. Exits 90-second deadline observes interrupt and `SIGTERM`. |
+| _(no arguments)_ | In-memory binding lifecycle. The 90-second deadline also observes interrupt and `SIGTERM`. |
 | `queued` | Further arguments are ignored. 60-second deadline. In-memory queued writer. |
 | `journal create --hold` | Required phase list: `create --hold`, `recover`, `delete --hold`, `recover-delete`, `successor --hold`, `recover-successor`, `fail-closed`. |
 | `journal recover` | Same list. |
@@ -431,7 +431,7 @@ Any error from a command calls `os.Exit(1)`. There is no exit 2. Fail-closed pha
 
 `pd-jobset-provider-smoke` exercises the suspended, admission-gated Prefill and Decode JobSet writer over Kubernetes ServiceAccount HTTPS in a disposable Kind cluster. It is not production authorization, a durable UID journal, or physical GPU readiness evidence. The process has a 45-second deadline and no signal handler. The JSON it prints on success sets `physical_gpu_verified`, `driver_prepared`, `allocation_ready`, `released`, and `cost_final` to false, and `durable_uid_pin_verified` to false.
 
-This binary does not register a flag set. It ignores every argument. `-h` and `--help` therefore run the opt-in check and exit 1. It does not schedule, does not write DRA driver state, does not mount a production HTTP listener, and does not create Workload CRs. A successful run posts a test JobSet in the namespace `ccp-pd-paired-smoke` through the test-only adapter. That post is not production admission.
+This binary does not register a flag set and ignores all arguments, including `-h` and `--help`. With no opt-in environment it exits 1; with a valid smoke configuration those arguments do not prevent the JobSet test from running. Do not use them to inspect help in an opted-in environment. It does not schedule, does not write DRA driver state, does not mount a production HTTP listener, and does not create Workload CRs. A successful run posts a test JobSet in the namespace `ccp-pd-paired-smoke` through the test-only adapter. That post is not production admission.
 
 ### Flags
 

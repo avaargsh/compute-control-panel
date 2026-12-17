@@ -169,14 +169,30 @@ func runHelp(t *testing.T, bin, argv0 string, args ...string) string {
 	if ctx.Err() == context.DeadlineExceeded {
 		t.Fatalf("%s %s timed out", argv0, strings.Join(args, " "))
 	}
+	code := 0
 	if err != nil {
-		// Non-zero exits are help refusals for binaries without a usage page.
 		var exit *exec.ExitError
 		if !errors.As(err, &exit) {
 			t.Fatalf("%s %s: %v", argv0, strings.Join(args, " "), err)
 		}
+		code = exit.ExitCode()
 	}
-	return out.String()
+	output := out.String()
+	switch argv0 {
+	case "kueue-provider-smoke":
+		if code != 1 || !strings.Contains(output, "unknown kueue-provider-smoke command") {
+			t.Fatalf("%s %s: expected unknown-command refusal, exit=%d output=%q", argv0, strings.Join(args, " "), code, output)
+		}
+	case "pd-jobset-provider-smoke":
+		if code != 1 || !strings.Contains(output, "disposable JobSet cluster and namespace opt-in required") {
+			t.Fatalf("%s %s: expected opt-in refusal, exit=%d output=%q", argv0, strings.Join(args, " "), code, output)
+		}
+	default:
+		if code != 0 || !strings.Contains(output, "Usage") {
+			t.Fatalf("%s %s: expected successful help, exit=%d output=%q", argv0, strings.Join(args, " "), code, output)
+		}
+	}
+	return output
 }
 
 func setDiff(want, got map[string]struct{}) string {
