@@ -1,13 +1,15 @@
 # Changelog
 
-All notable changes to Compute Control Plane on `main` are documented in this file.
+This file records notable changes in the Compute Control Plane `main` baseline. It is not a release or acceptance report.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 There are no version tags and no GitHub releases, so the changes below are unreleased.
 
 ## [Unreleased]
 
-**Scope and limitations.** Everything below describes the pre-release tree on `main`. The control plane does not implement a custom scheduler. Kubernetes, Kueue, device plugins/DRA, and Providers remain authoritative for admission, placement, and resource realization. `bin/compute-control-panel` does not mount workload, provider, host-session, or receipt handlers. The opt-in Live Console and the synthetic Demo bind on loopback and are not a production API. DRA receipt handling and release preflight in this tree are read-only evidence checks. A simulated or kind run is not physical GPU acceptance, and this changelog does not claim physical GPU readiness.
+**Scope and limitations.** Everything below describes the pre-release tree on `main`. The control plane does not implement a custom scheduler. Kubernetes, Kueue, device plugins/DRA, and Providers remain authoritative for admission, placement, and resource realization. `bin/compute-control-panel` does not mount workload, provider, host-session, or receipt handlers. The opt-in Live Console and the synthetic Demo bind on loopback and are not a production API. DRA receipt ingestion can persist evidence; it does not release devices. Release preflight is a read-only evidence check. A simulated or kind run is not physical GPU acceptance, and this changelog does not claim physical GPU readiness.
+
+**Baseline.** [#258](https://github.com/avaargsh/compute-control-panel/pull/258) brought the initial product candidate into [`main` at `57a4f77`](https://github.com/avaargsh/compute-control-panel/commit/57a4f77f1cd6f0f93f2259a208b3823563659e30). The follow-on delivery candidate [#264](https://github.com/avaargsh/compute-control-panel/pull/264) is not a published release; changes pending on that branch are not listed here as merged.
 
 ### Added
 
@@ -36,7 +38,7 @@ There are no version tags and no GitHub releases, so the changes below are unrel
 - PD JobSet adapter: add an unmounted, non-dispatchable intent journal and staging path, with generation compare-and-swap, a source-fenced snapshot and operation lease, inert UID-fenced JobSet create, and lost-ACK inspect that remains UNKNOWN ([#119](https://github.com/avaargsh/compute-control-panel/pull/119), [#122](https://github.com/avaargsh/compute-control-panel/pull/122), [#123](https://github.com/avaargsh/compute-control-panel/pull/123), [#129](https://github.com/avaargsh/compute-control-panel/pull/129), [#130](https://github.com/avaargsh/compute-control-panel/pull/130), [#131](https://github.com/avaargsh/compute-control-panel/pull/131), [#132](https://github.com/avaargsh/compute-control-panel/pull/132), [#133](https://github.com/avaargsh/compute-control-panel/pull/133), [#134](https://github.com/avaargsh/compute-control-panel/pull/134), [#135](https://github.com/avaargsh/compute-control-panel/pull/135), [#159](https://github.com/avaargsh/compute-control-panel/pull/159), [#160](https://github.com/avaargsh/compute-control-panel/pull/160), [#161](https://github.com/avaargsh/compute-control-panel/pull/161), [#162](https://github.com/avaargsh/compute-control-panel/pull/162), [#163](https://github.com/avaargsh/compute-control-panel/pull/163), [#165](https://github.com/avaargsh/compute-control-panel/pull/165)).
 - PD JobSet adapter: add GET-only paired quota and DRA claim observation, multi-device ResourceSlice readback, and a join of signed GPU UID evidence to ResourceSlice identity for DRA device sets ([#120](https://github.com/avaargsh/compute-control-panel/pull/120), [#121](https://github.com/avaargsh/compute-control-panel/pull/121), [#124](https://github.com/avaargsh/compute-control-panel/pull/124), [#125](https://github.com/avaargsh/compute-control-panel/pull/125), [#155](https://github.com/avaargsh/compute-control-panel/pull/155), [#157](https://github.com/avaargsh/compute-control-panel/pull/157)).
 - PD admission: add an unmounted signed admission permit and fail-closed validator, including a gate-only AdmissionReview adapter that does not release devices ([#136](https://github.com/avaargsh/compute-control-panel/pull/136), [#137](https://github.com/avaargsh/compute-control-panel/pull/137), [#156](https://github.com/avaargsh/compute-control-panel/pull/156)).
-- Product candidate: integrate the v0.1 candidate onto main, including the GPU observation, advisory pool, shared Console, storage candidate, and release-tooling changes above, with no scheduler and no production HTTP mount ([#258](https://github.com/avaargsh/compute-control-panel/pull/258)).
+- Product baseline: merge the initial v0.1 candidate code onto main, including the GPU observation, advisory pool, shared Console, storage candidate, and release-tooling changes above, with no scheduler and no production HTTP mount ([#258](https://github.com/avaargsh/compute-control-panel/pull/258)).
 
 ### Changed
 

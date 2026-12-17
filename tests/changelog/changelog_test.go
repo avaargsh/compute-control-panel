@@ -56,6 +56,9 @@ func TestUnreleasedChangelog(t *testing.T) {
 		"read-only",
 		"not a production API",
 		"does not claim physical GPU readiness",
+		"can persist evidence; it does not release devices",
+		"Release preflight is a read-only evidence check",
+		"changes pending on that branch are not listed here as merged",
 	} {
 		if !strings.Contains(scope, phrase) {
 			t.Fatalf("scope note missing %q", phrase)
