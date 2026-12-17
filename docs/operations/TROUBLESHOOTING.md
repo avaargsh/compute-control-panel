@@ -20,7 +20,7 @@ This repository does not print a distinctive error for this case. `go run`, `mak
 
 #### Cause
 
-`go.mod` declares `go 1.27.0`. The Makefile exports `GOTOOLCHAIN=local`, and `scripts/package-candidate.sh` does the same, so an older `go` on `PATH` is not replaced automatically. GitHub Go validation installs Go 1.27.4.
+`go.mod` declares `go 1.27.0`. The Makefile exports `GOTOOLCHAIN=local`, and `scripts/package-candidate.sh` does the same, so an older `go` on `PATH` is not replaced automatically. The `Go validation` workflow pins the toolchain used for CI and release checks.
 
 #### Fix
 
@@ -28,7 +28,7 @@ This repository does not print a distinctive error for this case. `go run`, `mak
 go version
 ```
 
-Install Go 1.27.0 or newer (the validation workflow uses 1.27.4), then repeat the command that failed.
+Match the `go-version` pin in [Go validation](../../.github/workflows/go.yml) before retrying. The `go.mod` directive is a language minimum, not the patch version supported for candidate builds.
 
 ### SOURCE_DATE_EPOCH is not a Unix second count
 
@@ -1157,19 +1157,7 @@ The validation container publishes host port 5432. One publisher can hold that a
 
 #### Fix
 
-Remove the disposable container this procedure created, then start one server:
-
-```bash
-docker rm -f ccp-postgres-ci
-docker run -d --name ccp-postgres-ci \
-  -e POSTGRES_PASSWORD=compute-ci \
-  -e POSTGRES_USER=postgres \
-  -e POSTGRES_DB=postgres \
-  -p 127.0.0.1:5432:5432 \
-  postgres:16-alpine
-```
-
-Wait for `pg_isready --host=127.0.0.1 --username=postgres --dbname=postgres` to print `127.0.0.1:5432 - accepting connections`. Do not point this container at a shared port you do not own. An alternate host port is not part of that procedure.
+Identify what owns port 5432 first. If it is the disposable container you started for this procedure and no one needs its data, follow the validation guide's [teardown](LOCAL-POSTGRES-VALIDATION.md#tear-down), then [start one disposable PostgreSQL server](LOCAL-POSTGRES-VALIDATION.md#start-disposable-postgresql-16). If the port belongs to a shared or persistent server, leave it running and use a separate disposable environment. The documented procedure uses port 5432.
 
 If `docker` itself cannot talk to the daemon, use the "Docker Engine is not running" entry above.
 
@@ -1196,25 +1184,9 @@ Migrations 0013, 0015, 0017, 0022, and 0023 refuse to continue until those roles
 
 #### Fix
 
-On a fresh disposable database only, create the six roles, then migrate twice from the repository root:
+For a fresh disposable server, use the validation guide to [provision the workflow roles](LOCAL-POSTGRES-VALIDATION.md#provision-the-workflow-roles) and [apply migrations twice](LOCAL-POSTGRES-VALIDATION.md#set-database_url-and-apply-migrations). These credentials and role steps are for CI-style local validation, not a persistent or shared database.
 
-```bash
-PGPASSWORD=compute-ci psql --host=127.0.0.1 --username=postgres --dbname=postgres \
-  --set=ON_ERROR_STOP=1 \
-  --command="CREATE ROLE ccp_provider_audit_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS" \
-  --command="CREATE ROLE ccp_host_identity_guard_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS" \
-  --command="CREATE ROLE ccp_host_session_guard_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS" \
-  --command="CREATE ROLE ccp_host_session_writer LOGIN PASSWORD 'host-session-ci-only' NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS" \
-  --command="CREATE ROLE ccp_kueue_job_binding LOGIN PASSWORD 'kueue-binding-ci-only' NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS" \
-  --command="CREATE ROLE ccp_dra_receipt_ingest LOGIN PASSWORD 'dra-ingest-ci-only' NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
-export GOTOOLCHAIN=local
-export DATABASE_URL='postgres://postgres:compute-ci@127.0.0.1:5432/postgres?sslmode=disable'
-unset MIGRATIONS_DIR
-go run ./cmd/migrate
-go run ./cmd/migrate
-```
-
-Those passwords are the disposable validation values. If this database already applied a partial set, remove the container with `docker rm -f ccp-postgres-ci`, start a new `postgres:16-alpine` as in the previous entry, create the roles again, and migrate. Do not edit applied SQL or the migration ledger.
+For a database you need to keep, stop and have the DBA check the existing roles and applied migration ledger. Do not reset the server, edit applied SQL, or edit the ledger to clear the error.
 
 An extracted bundle uses the passwordless `CREATE ROLE` statements in [CANDIDATE-BUNDLE.md](CANDIDATE-BUNDLE.md) and then:
 
