@@ -31,7 +31,11 @@ Build and run:
 
 ```bash
 go build -o host-anchor ./cmd/host-anchor
+./host-anchor --help
+./host-anchor --version
 ./host-anchor
 ```
+
+Standalone `--help` and `--version` print usage or the build identity and exit before configuration is read. Any other argument is rejected.
 
 A dedicated disposable CI job builds this executable at the exact source commit, configures TLS on an isolated PostgreSQL service, and exercises the actual separate process, restricted publisher login, committed challenge-bound proof, unpinned client denial, untrusted PostgreSQL CA denial and SIGTERM shutdown. If those checks and the standalone binary vulnerability scan pass, the job retains an unsigned `ccp-host-anchor-preview-<SHA>-linux-amd64` Actions artifact with its checksum and raw evidence. This is not the v0.1 five-binary archive, an installer or a release; candidate SQL and credentials are not included. The job's result must be checked at the exact source SHA. Container, Helm, real network partition and production database acceptance remain outstanding.
