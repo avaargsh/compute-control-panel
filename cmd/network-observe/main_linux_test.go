@@ -9,8 +9,38 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/avaargsh/compute-control-panel/internal/buildinfo"
 	"github.com/avaargsh/compute-control-panel/internal/observation"
 )
+
+func TestVersionFlag(t *testing.T) {
+	want := buildinfo.Line("network-observe") + "\n"
+	for _, args := range [][]string{{"-version"}, {"--version"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			var out bytes.Buffer
+			if err := run(context.Background(), args, &out); err != nil || out.String() != want {
+				t.Fatalf("err=%v output=%q", err, out.String())
+			}
+		})
+	}
+}
+
+func TestVersionFlagRejectsExtraArguments(t *testing.T) {
+	for _, args := range [][]string{
+		{"-version", "extra"},
+		{"--version", "extra"},
+		{"-version", "-sysfs-root", "/sys"},
+		{"-sysfs-root", "/sys", "--version"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			var out bytes.Buffer
+			err := run(context.Background(), args, &out)
+			if err == nil || out.Len() != 0 || !strings.Contains(err.Error(), "-version must be used alone") {
+				t.Fatalf("err=%v output=%q", err, out.String())
+			}
+		})
+	}
+}
 
 func TestRunObservation(t *testing.T) {
 	root := t.TempDir()

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -102,6 +103,46 @@ func TestVersionFlagSkipsKubernetesAccess(t *testing.T) {
 			}
 			if output.String() != buildinfo.Line("kueue-observe")+"\n" {
 				t.Fatalf("output=%q", output.String())
+			}
+		})
+	}
+}
+
+func TestVersionFlagRejectsExtraArguments(t *testing.T) {
+	for _, args := range [][]string{
+		{"-version", "extra"},
+		{"--version", "extra"},
+		{"-version=true", "extra"},
+		{"-version", "-tenant", "t1"},
+		{"--version", "--tenant", "t1"},
+		{"-version=true", "-tenant", "t1"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			var output bytes.Buffer
+			err := run(context.Background(), args, func(key string) string {
+				t.Fatalf("rejected version must not read %s", key)
+				return ""
+			}, &output)
+			if err == nil || output.Len() != 0 || !strings.Contains(err.Error(), "-version must be used alone") {
+				t.Fatalf("err=%v output=%q", err, output.String())
+			}
+		})
+	}
+}
+
+func TestParseOptionsRejectsCombinedVersion(t *testing.T) {
+	for _, args := range [][]string{
+		{"-version", "extra"},
+		{"--version", "extra"},
+		{"-version=true", "extra"},
+		{"-version", "-tenant", "t1"},
+		{"-version=true", "-tenant", "t1"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			var help bytes.Buffer
+			_, err := parseOptions(args, kubeEnv, &help)
+			if err == nil || errors.Is(err, errVersionRequested) || help.Len() != 0 || !strings.Contains(err.Error(), "-version must be used alone") {
+				t.Fatalf("err=%v help=%q", err, help.String())
 			}
 		})
 	}
