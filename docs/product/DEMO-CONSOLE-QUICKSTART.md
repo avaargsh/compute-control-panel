@@ -80,6 +80,8 @@ The first UI should explain **why** a resource is UNKNOWN rather than claim that
 
 These checks are for the synthetic process started by `go run ./cmd/ccp-demo -addr 127.0.0.1:8081` or the extracted `bin/ccp-demo`. They do not start kind, PostgreSQL, or a live Console. For the separate Kind inventory procedure, see the [repository's Kind guide](https://github.com/avaargsh/compute-control-panel/blob/f69714346419ba73cd375514876956527bb4d37d/docs/testing/KUBEINVENTORY-KIND-L2.md). It is not included in the bundle and is not part of the Demo quickstart.
 
+A positional argument is not a listen address. `bin/ccp-demo 127.0.0.1:8081`, `bin/ccp-demo -addr 127.0.0.1:8081 extra`, and `bin/ccp-demo -version extra` exit 2 with `demo does not accept positional arguments` and do not listen or print the version line. Pass the address only with `-addr`.
+
 The process logs `CCP Demo stopped` and exits non-zero when startup fails. The `error` value is one of:
 
 - `demo preview must bind explicitly to 127.0.0.1` — `-addr` is empty or the host is not exactly `127.0.0.1`. `0.0.0.0`, `localhost`, `[::]`, and LAN addresses are rejected. Curl from another machine cannot reach this bind; use the same machine.
