@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -18,6 +20,7 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/avaargsh/compute-control-panel/internal/buildinfo"
 	"github.com/avaargsh/compute-control-panel/internal/httpapi"
 	"github.com/avaargsh/compute-control-panel/internal/store/postgres"
 )
@@ -240,7 +243,37 @@ func serveAuthorityListeners(ctx context.Context, service *httpapi.HostRevocatio
 	return runErr
 }
 
+func printUsage(w io.Writer) {
+	fmt.Fprintln(w, `Usage: host-anchor
+       host-anchor --help
+       host-anchor --version
+
+Independent host revocation CRL anchor signer.
+Required environment variables:
+  CCP_HOST_ANCHOR_DATABASE_URL
+  CCP_HOST_ANCHOR_CREDENTIAL_DIR
+  CCP_HOST_ANCHOR_SCOPE
+  CCP_HOST_ANCHOR_LISTEN_ADDR
+  CCP_HOST_ANCHOR_HEALTH_ADDR`)
+}
+
 func main() {
+	if args := os.Args[1:]; len(args) != 0 {
+		if len(args) == 1 {
+			switch args[0] {
+			case "-h", "--help":
+				printUsage(os.Stdout)
+				return
+			case "-version", "--version":
+				fmt.Println(buildinfo.Line("host-anchor"))
+				return
+			}
+		}
+		fmt.Fprintln(os.Stderr, "host-anchor does not accept arguments other than standalone help or version.")
+		printUsage(os.Stderr)
+		os.Exit(2)
+	}
+
 	cfg, err := loadConfig(os.Getenv)
 	if err != nil {
 		slog.Error("invalid independent authority configuration", "error", err)
