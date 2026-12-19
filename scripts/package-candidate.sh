@@ -136,7 +136,9 @@ test -z "$(git status --porcelain --untracked-files=all)"
 if [[ "$release" == true ]]; then
   bash scripts/check-release-identity.sh "$version" "$revision"
 fi
-tar -C "$work" -czf "$work/$name" "$root"
+# Normalize archive metadata as well as build dates, so repeated packages match.
+LC_ALL=C tar --sort=name --mtime="$build_date" --owner=0 --group=0 --numeric-owner \
+  -C "$work" -cf - "$root" | gzip -n > "$work/$name"
 (
   cd "$work"
   sha256sum "$name" > "$name.sha256"
