@@ -27,6 +27,7 @@ import (
 // Exercise the actual command, not a test-only Handler. Only the disposable
 // Kind DRA fixture may run this test; the driver and GPU quantity are simulated.
 func TestKindInstalledConsoleGPUReferences(t *testing.T) {
+	react := os.Getenv("CCP_IDENTITY_REACT") == "1"
 	if os.Getenv("CCP_TEST_DISPOSABLE_IDENTITY") != "1" {
 		t.Skip("requires disposable Kind")
 	}
@@ -105,6 +106,9 @@ func TestKindInstalledConsoleGPUReferences(t *testing.T) {
 			"-kube-api", os.Getenv("CCP_IDENTITY_API"), "-kube-ca", os.Getenv("CCP_IDENTITY_CA"),
 			"-kube-token-file", os.Getenv("CCP_IDENTITY_INVENTORY_TOKEN"), "-gpu-resources", resource,
 		}
+		if react {
+			args = append(args, "-ui-react")
+		}
 		if enabled {
 			args = append(args, "-gpu-reference-enable",
 				"-gpu-reference-node", os.Getenv("CCP_IDENTITY_NODE"),
@@ -182,6 +186,12 @@ func TestKindInstalledConsoleGPUReferences(t *testing.T) {
 		}
 		return resp.StatusCode, data, resp.Cookies()
 	}
+	if react {
+		code, body, _ := request("GET", "/", "", nil, "")
+		if code != 200 || !strings.Contains(string(body), `<body data-mode="live">`) {
+			t.Fatalf("tagged React Live entry code=%d", code)
+		}
+	}
 	code, _, cookies := request("POST", "/api/v1/console/login", `{"username":"kind-admin","password":"`+password+`"}`, nil, "")
 	if code != 200 || len(cookies) != 1 || !cookies[0].Secure || !cookies[0].HttpOnly {
 		t.Fatalf("installed console login code=%d", code)
@@ -234,5 +244,9 @@ func TestKindInstalledConsoleGPUReferences(t *testing.T) {
 	if code, _, _ := request("GET", path, "", cookie, ""); code != 401 {
 		t.Fatalf("revoked cookie code=%d", code)
 	}
-	t.Log("installed_console_gpu_references=PASS podresources=real-kubelet dra=simulated no_capacity_authority=true")
+	if react {
+		t.Log("installed_react_console_gpu_references=PASS podresources=real-kubelet dra=simulated no_capacity_authority=true")
+	} else {
+		t.Log("installed_console_gpu_references=PASS podresources=real-kubelet dra=simulated no_capacity_authority=true")
+	}
 }

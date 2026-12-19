@@ -4,16 +4,20 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
+import stat
 import ssl
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 UUID = "GPU-aaaaaaaa-0000-1111-2222-bbbbbbbbbbbb"
 TOKEN = "installed-node-nvidia-test-only"
+ROTATED_TOKEN = "installed-node-nvidia-rotated-test-only"
 CASES = {
     "stable": 2, "util-idle": 2, "util-unsupported": 2, "util-fail": 1, "util-late-fail": 1, "wrong UID": 1, "replaced": 2, "revision drift": 2,
     "deleted": 2, "denied": 2, "wrong CA": 0, "GPU mismatch": 1,
@@ -57,16 +61,20 @@ def smoke(binary, probe, smi, revision, directory):
         def do_GET(self):
             calls.append((self.path, self.headers.get("Authorization")))
             second = len(calls) == 2
+            later = len(calls) > 2
+            expected_token = ROTATED_TOKEN if case == "series rotate" and later else TOKEN
             if (self.path != "/api/v1/nodes/node" or
-                    self.headers.get("Authorization") != "Bearer " + TOKEN or
+                    self.headers.get("Authorization") != "Bearer " + expected_token or
                     (case == "denied" and second)):
                 self.send_error(403)
                 return
             metadata = {
                 "name": "node",
                 "uid": "other-uid" if case == "wrong UID" or
-                       (case == "replaced" and second) else "node-uid",
-                "resourceVersion": "node/2" if case == "revision drift" and second else "node/1",
+                       (case == "replaced" and second) or
+                       (case == "series replaced" and later) else "node-uid",
+                "resourceVersion": "node/2" if (case == "revision drift" and second) or
+                                   (case == "series rotate" and later) else "node/1",
             }
             if case == "deleted" and second:
                 metadata["deletionTimestamp"] = "2026-12-01T00:00:00Z"
@@ -76,6 +84,12 @@ def smoke(binary, probe, smi, revision, directory):
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
             self.wfile.write(payload)
+            if case == "series rotate" and second:
+                # The next process must reread the protected token file.
+                next_token = directory / "next-token"
+                next_token.write_text(ROTATED_TOKEN + "\n", encoding="utf-8")
+                next_token.chmod(0o600)
+                next_token.replace(token)
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as source:
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -179,6 +193,140 @@ def smoke(binary, probe, smi, revision, directory):
                         assert html.returncode == 1 and not html.stdout, case
                         assert "reason_code=GPU_IDENTITY_CONFLICT" in html.stderr, case
                 print(f"installed Node NVIDIA case {case}: PASS node_reads={expected_reads}")
+
+            # Verify finite, independently published series from the extracted
+            # saver against the same TLS identity bracket used by one-shots.
+            saver = binary.parent.parent / "scripts/save-gpu-observation.sh"
+            root = directory / "private series"
+            root.mkdir(mode=0o700)
+            env["CCP_NVIDIA_SMI"] = str(smi)
+            env["CCP_NVML_PROBE"] = str(probe)
+            env["CCP_NVML_FIXTURE_MODE"] = "normal"
+            shared = directory / "shared series"
+            shared.mkdir(mode=0o755)
+
+            def safe_logs(stdout, stderr):
+                for private in (TOKEN, ROTATED_TOKEN, UUID, str(directory), str(probe),
+                                str(smi), "node-uid", "node/1", "node/2",
+                                f"127.0.0.1:{source.server_port}"):
+                    assert private not in stdout + stderr, private
+
+            def command(count, delay, parent=root, mode="--observe-node-nvidia"):
+                return [str(saver), mode, "--series", str(count), str(delay), str(parent)]
+
+            def new_run(before):
+                runs = set(root.iterdir()) - before
+                assert len(runs) == 1, runs
+                run = runs.pop()
+                assert run.is_dir() and stat.S_IMODE(run.stat().st_mode) == 0o700
+                return run
+
+            def check_run(run, count, delay, saved, complete, mode="--observe-node-nvidia"):
+                expected = {"plan.txt"} | {f"{i:04d}.json" for i in range(1, saved + 1)}
+                if complete:
+                    expected.add("complete.txt")
+                assert {p.name for p in run.iterdir()} == expected
+                for p in run.iterdir():
+                    assert stat.S_IMODE(p.stat().st_mode) == 0o600, p.name
+                plan = f"schema=ccp.gpu-observation-series.v1\nmode={mode}\ncount={count}\ndelay_seconds={delay}\n"
+                assert (run / "plan.txt").read_text() == plan
+                if complete:
+                    assert (run / "complete.txt").read_text() == plan
+                reports = [json.loads((run / f"{i:04d}.json").read_text()) for i in range(1, saved + 1)]
+                for report in reports:
+                    assert revision in report["build"]
+                    assert report["signed"] is False and report["capacity_authority"] is False
+                    if mode == "--observe-node-nvidia":
+                        assert report["schema"] == "ccp.node-nvidia-observation.v1"
+                        assert report["api_node_pinned"] is True and report["local_host_attested"] is False
+                        assert report["node_observation"]["node_uid"] == "node-uid"
+                        assert report["node_observation"]["comparison"]["nvml"]["Devices"][0]["UUID"] == UUID
+                    else:
+                        assert report["schema"] == "ccp.nvidia-observation.v1"
+                return reports
+
+            case = "series rotate"
+            calls.clear()
+            before = set(root.iterdir())
+            result = subprocess.run(command(2, 1), env=env, capture_output=True, text=True, timeout=15)
+            assert result.returncode == 0 and not result.stderr, result.stderr
+            safe_logs(result.stdout, result.stderr)
+            assert "gpu_observation_series=PASS" in result.stdout and "saved=2 requested=2" in result.stdout
+            run = new_run(before)
+            reports = check_run(run, 2, 1, 2, True)
+            assert [r["node_observation"]["node_resource_version"] for r in reports] == ["node/1", "node/2"]
+            assert calls == [("/api/v1/nodes/node", "Bearer " + value)
+                             for value in (TOKEN, TOKEN, ROTATED_TOKEN, ROTATED_TOKEN)]
+            original = {p.name: p.read_bytes() for p in run.iterdir()}
+            token.write_text(TOKEN + "\n", encoding="utf-8")
+
+            case = "series replaced"
+            calls.clear()
+            before = set(root.iterdir())
+            result = subprocess.run(command(3, 1), env=env, capture_output=True, text=True, timeout=15)
+            assert result.returncode == 1
+            safe_logs(result.stdout, result.stderr)
+            assert "reason_code=GPU_IDENTITY_BEFORE" in result.stderr
+            assert "gpu_observation_series=FAIL" in result.stderr and "saved=1 requested=3 failed_sample=0002" in result.stderr
+            assert "gpu_observation_series=PASS" not in result.stdout
+            check_run(new_run(before), 3, 1, 1, False)
+            assert calls == [("/api/v1/nodes/node", "Bearer " + TOKEN)] * 3
+            assert {p.name: p.read_bytes() for p in run.iterdir()} == original
+
+            case = "stable"
+            calls.clear()
+            for count, delay in ((0, 1), (121, 1), (1, 0), (1, 3601), ("01", 1), (1, "1.5")):
+                before = set(root.iterdir())
+                result = subprocess.run(command(count, delay), env=env, capture_output=True, text=True, timeout=5)
+                assert result.returncode == 2 and not result.stdout
+                assert set(root.iterdir()) == before
+                safe_logs(result.stdout, result.stderr)
+            result = subprocess.run(command(1, 1, shared), env=env, capture_output=True, text=True, timeout=5)
+            assert result.returncode == 1 and not result.stdout and not list(shared.iterdir())
+            assert not calls
+
+            # A finite single-sample run can be used by an external timer.
+            # Separate runs under one root have independent names and bytes.
+            for _ in range(2):
+                before = set(root.iterdir())
+                result = subprocess.run(command(1, 60, mode="--observe-nvidia"), env=env,
+                                        capture_output=True, text=True, timeout=10)
+                assert result.returncode == 0 and not result.stderr and "gpu_observation_series=PASS" in result.stdout
+                check_run(new_run(before), 1, 60, 1, True, "--observe-nvidia")
+                safe_logs(result.stdout, result.stderr)
+            assert not calls and {p.name: p.read_bytes() for p in run.iterdir()} == original
+
+            # Interrupt only the series parent while waiting for the next
+            # sample. The delay child must be reaped promptly; completed
+            # observations survive, and there is no completion marker.
+            before = set(root.iterdir())
+            with subprocess.Popen(command(2, 30), env=env, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True, start_new_session=True) as process:
+                try:
+                    deadline = time.monotonic() + 8
+                    while time.monotonic() < deadline:
+                        new = set(root.iterdir()) - before
+                        if len(new) == 1 and (next(iter(new)) / "0001.json").is_file():
+                            break
+                        assert process.poll() is None
+                        time.sleep(0.02)
+                    else:
+                        raise AssertionError("series did not publish first sample")
+                    # Let the parent enter the inter-sample delay.
+                    time.sleep(0.1)
+                    process.send_signal(signal.SIGTERM)
+                    stdout, stderr = process.communicate(timeout=5)
+                finally:
+                    if process.poll() is None:
+                        os.killpg(process.pid, signal.SIGKILL)
+                        process.communicate(timeout=5)
+                assert process.returncode == 143
+                safe_logs(stdout, stderr)
+                assert "gpu_observation_series=INTERRUPTED" in stderr and "saved=1 requested=2" in stderr
+                assert "gpu_observation_series=PASS" not in stdout
+            check_run(new_run(before), 2, 30, 1, False)
+            assert calls == [("/api/v1/nodes/node", "Bearer " + TOKEN)] * 2
+            print("installed_node_observation_series=PASS samples=serial token_rotation=verified revision_change=verified identity_replacement=denied interruption=verified private=true prior_reports=preserved physical_gpu=false")
         finally:
             source.shutdown()
             worker.join(timeout=5)

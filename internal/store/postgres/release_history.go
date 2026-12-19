@@ -31,6 +31,57 @@ func (r *Repository) ReadHistoricalReleaseOperations(ctx context.Context, pin pr
 		return zero, err
 	}
 	defer tx.Rollback()
+	joined, err := readHistoricalReleaseOperationsTx(ctx, tx, pin)
+	if err != nil {
+		return zero, err
+	}
+	if err := tx.Commit(); err != nil {
+		return zero, err
+	}
+	return joined, nil
+}
+
+// ReadFencedHistoricalReleaseOperations re-reads the durable history in the
+// caller's READ COMMITTED transaction after acquiring the exact current
+// Workload, Allocation, CREATE and DELETE locks. It never opens or commits
+// another transaction. History signatures and source authorization remain
+// separate requirements; this function does not authorize release.
+func ReadFencedHistoricalReleaseOperations(ctx context.Context, tx *sql.Tx, pin provider.KueuePreDeleteDRASnapshot, fence ReleaseCommitFence) (HistoricalReleaseOperations, error) {
+	var zero HistoricalReleaseOperations
+	if ctx == nil || tx == nil || !validReleaseCommitFence(fence) ||
+		pin.TenantID != fence.TenantID || pin.WorkloadID != fence.WorkloadID ||
+		pin.ProviderID != fence.ProviderID || pin.CreateOperationID != fence.CreateOperationID ||
+		pin.DeleteOperationID != fence.DeleteOperationID ||
+		int64(pin.CreateGeneration) != fence.AllocationGeneration ||
+		int64(pin.DeleteGeneration) != fence.DeleteGeneration ||
+		pin.Namespace+"/"+pin.Job.Name != fence.TargetResourceID || pin.Job.UID != fence.TargetResourceUID {
+		return zero, ErrReleaseCommitFence
+	}
+	var isolation string
+	if err := tx.QueryRowContext(ctx, "SELECT pg_catalog.current_setting('transaction_isolation')").Scan(&isolation); err != nil || isolation != "read committed" {
+		return zero, ErrReleaseCommitFence
+	}
+	if err := ValidateReleaseCommitFence(ctx, tx, fence); err != nil {
+		return zero, err
+	}
+	history, err := readHistoricalReleaseOperationsTx(ctx, tx, pin)
+	if err != nil {
+		return zero, err
+	}
+	if history.Create.AllocationID != fence.AllocationID ||
+		int64(history.Create.Version) != fence.CreateOperationVersion ||
+		int64(history.Delete.Version) != fence.DeleteOperationVersion {
+		return zero, ErrReleaseCommitFence
+	}
+	return history, nil
+}
+
+func readHistoricalReleaseOperationsTx(ctx context.Context, tx *sql.Tx, pin provider.KueuePreDeleteDRASnapshot) (HistoricalReleaseOperations, error) {
+	var zero HistoricalReleaseOperations
+	if ctx == nil || tx == nil || pin.CreateOperationID == pin.DeleteOperationID ||
+		pin.DeleteGeneration <= pin.CreateGeneration {
+		return zero, operation.ErrInvalid
+	}
 	create, err := readHistoricalReleaseCreateTx(ctx, tx, pin)
 	if err != nil {
 		return zero, err
@@ -44,9 +95,6 @@ func (r *Repository) ReadHistoricalReleaseOperations(ctx context.Context, pin pr
 		remove.AllocationID != "" || remove.TargetResourceID != create.ProviderResourceID ||
 		remove.TargetResourceUID != create.ProviderResourceUID {
 		return zero, operation.ErrObservation
-	}
-	if err := tx.Commit(); err != nil {
-		return zero, err
 	}
 	return HistoricalReleaseOperations{Create: create, Delete: remove, Absence: absence}, nil
 }

@@ -53,6 +53,9 @@ func CollectNvidiaSMI(ctx context.Context, executable string) (Snapshot, error) 
 	var out boundedOutput
 	cmd.Stdout = &out
 	if err := cmd.Run(); err != nil {
+		if cause := ctx.Err(); cause != nil {
+			return Snapshot{}, cause
+		}
 		return Snapshot{}, fmt.Errorf("GPU query failed: %w", err)
 	}
 	finish := time.Now().UTC()
@@ -105,7 +108,8 @@ func parseNvidiaSMI(raw []byte) ([]DeviceObservation, error) {
 		uuid = "GPU-" + strings.ToLower(uuid[4:])
 		total, totalErr := strconv.ParseUint(strings.TrimSpace(fields[1]), 10, 64)
 		used, usedErr := strconv.ParseUint(strings.TrimSpace(fields[2]), 10, 64)
-		if seen[uuid] || totalErr != nil || usedErr != nil || total == 0 || used > total {
+		// Match the downstream byte representation; used <= total also bounds used.
+		if seen[uuid] || totalErr != nil || usedErr != nil || total == 0 || total > ^uint64(0)/(1<<20) || used > total {
 			return nil, errors.New("duplicate GPU UUID or invalid memory observation")
 		}
 		seen[uuid] = true

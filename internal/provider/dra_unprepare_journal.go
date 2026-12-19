@@ -95,7 +95,7 @@ func (j *DRAUnprepareReceiptJournal) VerifyAndRecord(
 		// Keep the source row's FOR UPDATE lock until the receipt journal
 		// INSERT (or replay decision) commits. A DBA revocation needs a
 		// conflicting FK KEY SHARE lock on that same source identity.
-		tx, err = conn.BeginTx(ctx, nil)
+		tx, err = conn.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 		if err != nil {
 			return false, fmt.Errorf("%w: begin restricted write transaction: %v", ErrDRAReceiptJournalUnavailable, err)
 		}
