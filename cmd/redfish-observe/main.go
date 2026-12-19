@@ -39,6 +39,9 @@ func readFileBounded(name string, limit int64) ([]byte, error) {
 
 func run(ctx context.Context, args []string, out io.Writer) error {
 	if buildinfo.VersionRequested(args) {
+		if len(args) != 1 {
+			return errors.New("-version must be used alone")
+		}
 		fmt.Fprintln(out, buildinfo.Line("redfish-observe"))
 		return nil
 	}

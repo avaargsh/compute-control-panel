@@ -60,6 +60,9 @@ func parseOptions(args []string, getenv func(string) string, help io.Writer) (ob
 		return observationOptions{}, err
 	}
 	if showVersion {
+		if len(args) != 1 || flags.NArg() != 0 || flags.NFlag() != 1 {
+			return observationOptions{}, errors.New("-version must be used alone")
+		}
 		fmt.Fprintln(help, buildinfo.Line("kueue-observe"))
 		return observationOptions{}, errVersionRequested
 	}
@@ -93,6 +96,9 @@ func parseOptions(args []string, getenv func(string) string, help io.Writer) (ob
 
 func run(ctx context.Context, args []string, getenv func(string) string, out io.Writer) error {
 	if buildinfo.VersionRequested(args) {
+		if len(args) != 1 {
+			return errors.New("-version must be used alone")
+		}
 		fmt.Fprintln(out, buildinfo.Line("kueue-observe"))
 		return nil
 	}
@@ -119,7 +125,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, out io.
 }
 
 func main() {
-	if buildinfo.VersionRequested(os.Args[1:]) {
+	if args := os.Args[1:]; len(args) == 1 && buildinfo.VersionRequested(args) {
 		fmt.Println(buildinfo.Line("kueue-observe"))
 		return
 	}
