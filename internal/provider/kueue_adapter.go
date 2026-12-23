@@ -64,6 +64,8 @@ type KueueJobAdapter struct {
 	// Kueue copies kueue.x-k8s.io/priority-class onto the Workload it creates.
 	workloadPriorityClass     string
 	resourceClaimTemplateName string
+	boundedBatch              *BoundedBatchCandidate
+	boundedRouteReader        *KueueV1Beta2QueueCandidate
 }
 
 // NewKueueJobAdapter binds CREATE and Inspect to one namespace and an HTTPS
@@ -159,7 +161,7 @@ func NewQueuedServiceAccountKueueJobAdapter(
 // default. This does not create a Workload, choose a ClusterQueue, or unsuspend
 // a Job. The adapter must already be in the opt-in queued mode.
 func (a *KueueJobAdapter) UseQueuedWorkloadPriorityClass(name string) error {
-	if a == nil || a.queueName == "" {
+	if a == nil || a.queueName == "" || a.boundedBatch != nil {
 		return ErrInvalidKueueObservation
 	}
 	if name != "" && !validKubeName(name) {
@@ -174,7 +176,7 @@ func (a *KueueJobAdapter) UseQueuedWorkloadPriorityClass(name string) error {
 // pre-created ResourceClaim. The Pod controller generates a fresh per-Pod Claim;
 // its actual UID must be independently observed, never guessed from the template.
 func (a *KueueJobAdapter) UseQueuedResourceClaimTemplate(name string) error {
-	if a == nil || a.queueName == "" || !validKubeName(name) {
+	if a == nil || a.queueName == "" || a.boundedBatch != nil || !validKubeName(name) {
 		return ErrInvalidKueueObservation
 	}
 	a.resourceClaimTemplateName = name
@@ -445,7 +447,7 @@ func (a *KueueJobAdapter) getJob(ctx context.Context, name string) (kubeMeta, in
 	if json.Unmarshal(body, &obj) != nil {
 		return kubeMeta{}, 0, ErrInvalidKueueObservation
 	}
-	if !a.exactJobSpec(obj) {
+	if !a.exactWireJobSpec(body, obj, false) {
 		return kubeMeta{}, 0, fmt.Errorf("%w: JOB_SPEC_MISMATCH", ErrOperationConflict)
 	}
 	return obj.Metadata, status, nil
@@ -524,7 +526,20 @@ type kueueBatchResources struct {
 	Limits   map[string]string          `json:"limits,omitempty"`
 }
 
+func (a *KueueJobAdapter) exactWireJobSpec(raw []byte, obj kubeObject, initial bool) bool {
+	if a.boundedBatch != nil {
+		return a.boundedBatch.exactBoundedBatchJob(raw, initial)
+	}
+	return a.exactJobSpec(obj)
+}
+
 func (a *KueueJobAdapter) jobBody(req Request, name string) ([]byte, error) {
+	if a.boundedBatch != nil {
+		if !sameRequest(a.boundedBatch.request, req) || a.boundedBatch.job.Metadata.Name != name {
+			return nil, ErrOperationConflict
+		}
+		return bytes.Clone(a.boundedBatch.body), nil
+	}
 	payload := kueueBatchJob{
 		APIVersion: "batch/v1",
 		Kind:       "Job",
@@ -584,7 +599,7 @@ func (a *KueueJobAdapter) postJob(ctx context.Context, req Request, name string)
 		if json.Unmarshal(raw, &obj) != nil || !acceptableJobUID(obj.Metadata.UID) ||
 			obj.Metadata.Name != name || obj.Metadata.Namespace != a.namespace ||
 			!validKubernetesRef(refFromKube(obj.Metadata)) ||
-			!a.exactJobSpec(obj) {
+			!a.exactWireJobSpec(raw, obj, true) {
 			return kubeMeta{}, ErrAcknowledgementLost
 		}
 		reason, bad, err := a.jobConflictReason(req, name, obj.Metadata)
@@ -653,6 +668,12 @@ func (a *KueueJobAdapter) Apply(ctx context.Context, req Request) (Acknowledgeme
 	if err := req.Validate(); err != nil {
 		return Acknowledgement{}, err
 	}
+	if err := a.validateBatchRequest(req); err != nil {
+		return Acknowledgement{}, err
+	}
+	if b := a.boundedBatch; b != nil && ((req.Kind == operation.Create && !b.allowCreate) || (req.Kind == operation.Delete && !b.allowDelete)) {
+		return Acknowledgement{}, ErrOperationConflict
+	}
 	if req.Kind == operation.Delete {
 		return a.applyDelete(ctx, req)
 	}
@@ -698,6 +719,9 @@ func (a *KueueJobAdapter) Apply(ctx context.Context, req Request) (Acknowledgeme
 		}
 	default:
 		return Acknowledgement{}, fmt.Errorf("%w: job lookup returned HTTP %d", ErrInvalidKueueObservation, status)
+	}
+	if err := a.verifyBatchRoute(ctx); err != nil {
+		return Acknowledgement{}, err
 	}
 	created, err := a.postJob(ctx, req, name)
 	if errors.Is(err, errKueueJobAlreadyExists) {
@@ -954,7 +978,20 @@ func (a *KueueJobAdapter) CollectCreate(ctx context.Context, req Request) (Kueue
 	if !ok || pin.Name == "" || pin.UID == "" {
 		return KueueJobCollection{}, ErrInvalidKueueObservation
 	}
-	return a.reader.Collect(ctx, a.observationQuery(req, pin.Name, pin.UID))
+	if a.boundedBatch == nil {
+		return a.reader.Collect(ctx, a.observationQuery(req, pin.Name, pin.UID))
+	}
+	if err := a.validateBatchRequest(req); err != nil {
+		return KueueJobCollection{}, err
+	}
+	collected, err := a.reader.Collect(ctx, a.observationQuery(req, pin.Name, pin.UID))
+	if err != nil {
+		return KueueJobCollection{}, err
+	}
+	if err := a.verifyBoundedCollection(ctx, req, collected.Evidence.Job.UID, collected.Evidence.Job.ResourceVersion); err != nil {
+		return KueueJobCollection{}, err
+	}
+	return collected, nil
 }
 
 func unboundKueueJobObservation(req Request) operation.Observation {
@@ -1005,6 +1042,9 @@ func (a *KueueJobAdapter) Inspect(ctx context.Context, req Request) (operation.O
 		return operation.Observation{}, ErrInvalidKueueObservation
 	}
 	if err := req.Validate(); err != nil {
+		return operation.Observation{}, err
+	}
+	if err := a.validateBatchRequest(req); err != nil {
 		return operation.Observation{}, err
 	}
 	if req.Kind == operation.Delete {
@@ -1062,6 +1102,12 @@ func (a *KueueJobAdapter) Inspect(ctx context.Context, req Request) (operation.O
 	}
 	if collected.Evidence.Job.UID != meta.UID || collected.Stage == "" {
 		return conflictObservation(req, "KUEUE_OBSERVATION_UNPROVEN"), nil
+	}
+	if err := a.verifyBoundedCollection(ctx, req, collected.Evidence.Job.UID, collected.Evidence.Job.ResourceVersion); err != nil {
+		if errors.Is(err, ErrOperationConflict) {
+			return conflictObservation(req, "JOB_SPEC_MISMATCH"), nil
+		}
+		return operation.Observation{}, err
 	}
 	if err := a.pin(req, name, meta.UID); err != nil {
 		return conflictObservation(req, "JOB_UID_REPLACED"), nil
