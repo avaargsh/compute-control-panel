@@ -3,6 +3,7 @@ package recovery
 import (
 	"context"
 	"errors"
+	"maps"
 	"time"
 
 	"github.com/avaargsh/compute-control-panel/internal/identity"
@@ -29,6 +30,7 @@ func NewNativeBatchDispatcher(repo *postgres.Repository, g identity.NativeBatchG
 	if repo == nil || g.Validate() != nil || err != nil || digest != g.CapabilityDigest || class.TenantID != g.TenantID || class.ProjectID != g.ProjectID || class.ProviderID != g.ProviderID || class.PoolID != g.PoolID || route == nil || bindings == nil || apiURL == "" || caPath == "" || tokenPath == "" {
 		return nil, ErrInvalidConfiguration
 	}
+	class.FlavorNodeLabels = maps.Clone(class.FlavorNodeLabels)
 	if class.Accelerator != nil {
 		v := *class.Accelerator
 		class.Accelerator = &v

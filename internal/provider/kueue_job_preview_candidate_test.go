@@ -79,6 +79,28 @@ func TestJobPreviewRejectsUnresolvedIntent(t *testing.T) {
 	if err != nil || json.Unmarshal(raw, &job) != nil || *job.Spec.ActiveDeadlineSeconds != 60 {
 		t.Fatalf("shorter task deadline not honored: %v", err)
 	}
+	// Explicit placement is part of the immutable class. The currently
+	// observed Flavor must exactly match it, not just have the same UID.
+	class := policy
+	class.FlavorNodeLabels = map[string]string{"preview.ccp.example/gpu-model": "A100"}
+	changed := observation
+	changed.FlavorPlacement = `{"preview.ccp.example/gpu-model":"A100"}`
+	raw, err = RenderExplicitJobPreviewCandidate(req, makeIntent(), "pool-a", class, changed)
+	if err != nil || json.Unmarshal(raw, &job) != nil || !reflect.DeepEqual(job.Spec.Template.Spec.NodeSelector, class.FlavorNodeLabels) ||
+		job.Metadata.Annotations["compute-control-panel.io/batch-class-digest"] == originalClassDigest {
+		t.Fatalf("trusted placement missing: %s %v", raw, err)
+	}
+	for _, observed := range []string{"", "unsupported", `{"preview.ccp.example/gpu-model":"foreign"}`, `{"extra":"x","preview.ccp.example/gpu-model":"A100"}`} {
+		changed.FlavorPlacement = observed
+		if raw, err := RenderExplicitJobPreviewCandidate(req, makeIntent(), "pool-a", class, changed); raw != nil || !errors.Is(err, ErrJobPreviewUnavailable) {
+			t.Fatalf("flavor drift accepted: %q, %s %v", observed, raw, err)
+		}
+	}
+	empty := policy
+	empty.FlavorNodeLabels = map[string]string{}
+	if d, _ := BoundedBatchCapabilityDigest(empty); d != originalClassDigest {
+		t.Fatal("empty label set changed ordinary class identity")
+	}
 	for _, tc := range []struct {
 		name string
 		edit func(*JobPreviewPolicy)

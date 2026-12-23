@@ -108,4 +108,36 @@ func TestBoundedBatchRejectsUnsafeReadback(t *testing.T) {
 			}
 		})
 	}
+	policy.MaxDurationSeconds-- // restore the original class after drift test
+	policy.FlavorNodeLabels = map[string]string{"preview.ccp.example/gpu-model": "H100"}
+	route.FlavorPlacement = `{"preview.ccp.example/gpu-model":"H100"}`
+	gpuDigest, err := BoundedBatchCapabilityDigest(policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gpu, err := PrepareBoundedBatchCandidate(req, intent, "pool-a", gpuDigest, policy, route)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gpuJob, _ := jsonObject(admitted)
+	mapValue(gpuJob, "metadata")["annotations"] = gpu.job.Metadata.Annotations
+	// Re-decode annotations as a JSON object, matching the server data.
+	gp := mapValue(mapValue(mapValue(gpuJob, "spec"), "template"), "spec")
+	gp["nodeSelector"] = map[string]any{"preview.ccp.example/gpu-model": "H100"}
+	gpuWire, _ := json.Marshal(gpuJob)
+	if !gpu.exactBoundedBatchJob(gpuWire, false) {
+		t.Fatal("exact pinned GPU placement rejected")
+	}
+	for _, selector := range []map[string]any{nil, {"preview.ccp.example/gpu-model": "A100"}, {"preview.ccp.example/gpu-model": "H100", "extra": "x"}} {
+		if selector == nil {
+			delete(gp, "nodeSelector")
+		} else {
+			gp["nodeSelector"] = selector
+		}
+		bad, _ := json.Marshal(gpuJob)
+		if gpu.exactBoundedBatchJob(bad, false) {
+			t.Fatal("GPU placement drift accepted")
+		}
+	}
+
 }

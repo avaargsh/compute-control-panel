@@ -108,6 +108,25 @@ vendor/model/resourceName mapping and a positive maximum. Use
 capability digest and set that digest in both the grant and administrative
 Provider registration. It is not an availability or GPU claim.
 
+For a label-selected GPU pool, set `FlavorNodeLabels` in the class to the
+exact independently provisioned `ResourceFlavor.spec.nodeLabels` (for
+example in the disposable test: `{"preview.ccp.example/gpu-model":"a100"}`).
+The class digest binds these labels alongside the image, resource mapping,
+queue UID and service identity. CCP submits the exact nodeSelector; Kueue
+matches the one pinned Flavor. The live observer compares placement before
+claim/effect, and Job and Pod admission enforce the complete selector.
+An unexpected label, changed Flavor content, taints, injected tolerations,
+or topology-aware scheduling Flavor is not supported by this bounded
+preview and is rejected. Do not remove these controls to accommodate an
+unsupported Flavor. Verify the actual device-plugin resource and operator
+labels before configuring a real accelerator; the synthetic namespace
+used in the test does not correspond to physical GPUs.
+
+Upgrading an existing development namespace to a new admission contract
+requires re-rendering the exact policies under the administrator's
+authorization and independently applying them before service start.
+The service intentionally refuses to start with stale policy rules.
+
 Render the required policy and binding objects without cluster access:
 
 ```sh

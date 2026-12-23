@@ -492,6 +492,7 @@ type kueueBatchContainerClaim struct {
 }
 
 type kueueBatchPodSpec struct {
+	NodeSelector                 map[string]string     `json:"nodeSelector,omitempty"`
 	ResourceClaims               []kueueBatchPodClaim  `json:"resourceClaims,omitempty"`
 	RestartPolicy                string                `json:"restartPolicy"`
 	ServiceAccountName           string                `json:"serviceAccountName,omitempty"`

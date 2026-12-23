@@ -73,6 +73,15 @@ func nativeAdmissionObjects(class JobPreviewPolicy, ids NativeBatchAdmission) ([
 		"(!has(variables.p.hostNetwork) || !variables.p.hostNetwork) && (!has(variables.p.hostPID) || !variables.p.hostPID) && (!has(variables.p.hostIPC) || !variables.p.hostIPC)",
 		"(!has(variables.p.nodeName) || variables.p.nodeName == '') && (!has(variables.p.schedulerName) || variables.p.schedulerName == 'default-scheduler')",
 	)
+	// Both Job and Pod must retain the administrator's exact placement,
+	// including when a mutating webhook or Kueue has changed the object.
+	if len(class.FlavorNodeLabels) == 0 {
+		podRules = append(podRules, "!has(variables.p.nodeSelector) || size(variables.p.nodeSelector) == 0")
+	} else {
+		placement, _ := flavorPlacementLabels(class.FlavorNodeLabels)
+		podRules = append(podRules, "has(variables.p.nodeSelector) && variables.p.nodeSelector == "+placement)
+	}
+	podRules = append(podRules, "!has(variables.p.affinity)")
 	for _, field := range []string{"volumes", "initContainers", "ephemeralContainers", "resourceClaims", "hostAliases"} {
 		podRules = append(podRules, fmt.Sprintf("!has(variables.p.%s) || size(variables.p.%s) == 0", field, field))
 	}
@@ -105,6 +114,7 @@ func nativeAdmissionObjects(class JobPreviewPolicy, ids NativeBatchAdmission) ([
 		"has(object.metadata.annotations) && object.metadata.annotations['compute-control-panel.io/batch-class-digest'] == " + q(digest) + " && object.metadata.annotations['compute-control-panel.io/batch-class'] == " + q(class.ClassID) + " && object.metadata.annotations['compute-control-panel.io/batch-class-revision'] == " + q(class.ClassRevision),
 		"has(object.metadata.labels) && object.metadata.labels['kueue.x-k8s.io/queue-name'] == " + q(class.Route.LocalQueueName),
 		"request.operation != 'UPDATE' || (object.spec.template.spec.containers == oldObject.spec.template.spec.containers && object.spec.activeDeadlineSeconds == oldObject.spec.activeDeadlineSeconds)",
+		"!has(variables.p.tolerations) || size(variables.p.tolerations) == 0",
 	}, podRules...)
 	// Pod UPDATE must allow Kubernetes status/binding activity; class checks
 	// apply to CREATE, and to ordinary updates except the scheduler node

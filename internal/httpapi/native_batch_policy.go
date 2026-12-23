@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"maps"
 
 	"github.com/avaargsh/compute-control-panel/internal/identity"
 	"github.com/avaargsh/compute-control-panel/internal/provider"
@@ -25,6 +26,7 @@ func NewNativeBatchPolicy(grant identity.NativeBatchGrant, class provider.JobPre
 	if grant.Validate() != nil || repo == nil || err != nil || digest != grant.CapabilityDigest || class.TenantID != grant.TenantID || class.ProjectID != grant.ProjectID || class.ProviderID != grant.ProviderID || class.PoolID != grant.PoolID {
 		return nil, identity.ErrNativeBatchDenied
 	}
+	class.FlavorNodeLabels = maps.Clone(class.FlavorNodeLabels)
 	if class.Accelerator != nil {
 		v := *class.Accelerator
 		class.Accelerator = &v
