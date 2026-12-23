@@ -255,6 +255,9 @@ k get nodes -o json | python -c 'import sys,json; assert not json.load(sys.stdin
 export CCP_BATCH_BINDING_DSN="postgres://ccp_kueue_job_binding@127.0.0.1:$PGPORT/ccp_preview_ci?sslmode=disable"
 "$GO" test -race -count=1 -v -run '^TestBoundedBatchJobRealDependencies$' ./internal/store/postgres | tee "$WORK/batch-test.log"
 grep -q '^--- PASS: TestBoundedBatchJobRealDependencies' "$WORK/batch-test.log"
+"$GO" test -race -count=1 -v -run '^TestNativeBatchRealMTLSLifecycle$' ./internal/httpapi | tee "$WORK/native-batch-test.log"
+grep -q '^--- PASS: TestNativeBatchRealMTLSLifecycle' "$WORK/native-batch-test.log"
+
 DATABASE_URL="$CCP_PREVIEW_CI_DSN" "$GO" test -race -count=1 -v -run '^Test(AcceptedCreateWakeupCandidatePostgres|CreateWakeupTransactionFenceCandidatePostgres|AcceptedCreateCallerCandidateConcurrentPG|AcceptedDeleteCallerCandidatePG|AcceptWorkloadDeleteAtomicAndReconcilesWithoutRelease)$' ./internal/store/postgres | tee "$WORK/wakeup-regression.log"
 grep -q '^--- PASS: TestCreateWakeupTransactionFenceCandidatePostgres' "$WORK/wakeup-regression.log"
 k get nodes -o json >"$WORK/nodes-after.json"
@@ -268,4 +271,4 @@ for name in ['nodes','pods','jobs']:
 print("no nodes, no Pods, no remaining Jobs")
 PYTEST
 mkdir -p "$CCP_BATCH_EVIDENCE"
-cp "$WORK/batch-test.log" "$WORK/wakeup-regression.log" "$WORK/nodes-after.json" "$WORK/pods-after.json" "$WORK/jobs-after.json" "$CCP_BATCH_EVIDENCE/"
+cp "$WORK/batch-test.log" "$WORK/native-batch-test.log" "$WORK/wakeup-regression.log" "$WORK/nodes-after.json" "$WORK/pods-after.json" "$WORK/jobs-after.json" "$CCP_BATCH_EVIDENCE/"

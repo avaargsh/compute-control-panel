@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"math"
 	"strconv"
 	"strings"
@@ -48,51 +49,16 @@ func RenderExplicitJobPreviewCandidate(req Request, intent workloadintent.Worklo
 func renderBoundedBatchJob(req Request, intent workloadintent.WorkloadCreateRequest, poolID string, policy JobPreviewPolicy, route KueueQueueRouteObservation, historical bool) ([]byte, error) {
 	deny := func() ([]byte, error) { return nil, ErrJobPreviewUnavailable }
 	if req.Validate() != nil || req.Kind != operation.Create || req.DesiredGeneration != 1 || req.TargetResourceID != "" || req.TargetResourceUID != "" ||
-		workloadintent.ValidateCreate(intent) != nil || intent.Authorization != nil || intent.ComputeProfileRef != nil || intent.Resources == nil ||
-		intent.Resources.Storage != nil ||
-		req.TenantID != policy.TenantID || intent.ProjectID != policy.ProjectID || req.ProviderID != policy.ProviderID ||
-		poolID == "" || poolID != policy.PoolID || !policy.Route.valid() || !validBatchPreviewPolicy(policy) ||
+		req.TenantID != policy.TenantID || req.ProviderID != policy.ProviderID ||
+		poolID == "" || poolID != policy.PoolID ||
 		(!historical && !previewRouteMatches(policy.Route, route)) {
 		return deny()
 	}
-	r := intent.Resources
-	cpu, ok := previewCPU(r.CPU)
-	if !ok {
+	res, duration, err := boundedBatchDemand(intent, policy)
+	if err != nil {
 		return deny()
 	}
-	mem, memoryBytes, ok := previewMemoryBytes(r.Memory)
-	cpuMilli, cpuErr := strconv.ParseInt(strings.TrimSuffix(cpu, "m"), 10, 64)
-	if !ok || cpuErr != nil || cpuMilli > policy.MaxCPUMilli || memoryBytes > policy.MaxMemoryBytes {
-		return deny()
-	}
-	duration := policy.MaxDurationSeconds
-	if intent.Constraints != nil {
-		if len(intent.Constraints.PoolSelector) != 0 {
-			return deny()
-		}
-		if v := intent.Constraints.MaxDurationSeconds; v != nil {
-			if *v <= 0 || *v > duration {
-				return deny()
-			}
-			duration = *v
-		}
-	}
-	res := map[string]string{"cpu": cpu, "memory": mem}
-	limits := map[string]string{"cpu": cpu, "memory": mem}
-	// The v0.1 preview accepts one exact integer extended device-plugin
-	// resource class, not DRA, mixed models, aliases or guessed GPU labels.
-	if (len(r.Accelerators) == 1) != (policy.Accelerator != nil) || len(r.Accelerators) > 1 {
-		return deny()
-	}
-	if len(r.Accelerators) == 1 {
-		a := r.Accelerators[0]
-		m := policy.Accelerator
-		if m == nil || a.Vendor != m.Vendor || a.Model != m.Model || !validPluginRosterResource(m.ResourceName) || a.Count <= 0 || a.Count > policy.MaxAccelerators || int64(a.Count) > math.MaxInt32 {
-			return deny()
-		}
-		n := strconv.Itoa(a.Count)
-		res[m.ResourceName], limits[m.ResourceName] = n, n
-	}
+	limits := maps.Clone(res)
 	annotations := kueueJobAnnotations(req)
 	annotations["compute-control-panel.io/batch-class"] = policy.ClassID
 	annotations["compute-control-panel.io/batch-class-revision"] = policy.ClassRevision
@@ -258,4 +224,56 @@ func previewDigits(s string) bool {
 		}
 	}
 	return true
+}
+
+// ValidateBoundedBatchIntent checks the same resource/class policy used by
+// the provider's renderer before an API accepts unexecutable demand.
+func ValidateBoundedBatchIntent(intent workloadintent.WorkloadCreateRequest, policy JobPreviewPolicy) error {
+	_, _, err := boundedBatchDemand(intent, policy)
+	return err
+}
+
+func boundedBatchDemand(intent workloadintent.WorkloadCreateRequest, policy JobPreviewPolicy) (map[string]string, int, error) {
+	if workloadintent.ValidateCreate(intent) != nil || intent.Authorization != nil || intent.ComputeProfileRef != nil || intent.Resources == nil || intent.Resources.Storage != nil ||
+		intent.ProjectID != policy.ProjectID || !policy.Route.valid() || !validBatchPreviewPolicy(policy) {
+		return nil, 0, ErrJobPreviewUnavailable
+	}
+	r := intent.Resources
+	cpu, ok := previewCPU(r.CPU)
+	if !ok {
+		return nil, 0, ErrJobPreviewUnavailable
+	}
+	mem, memoryBytes, ok := previewMemoryBytes(r.Memory)
+	cpuMilli, cpuErr := strconv.ParseInt(strings.TrimSuffix(cpu, "m"), 10, 64)
+	if !ok || cpuErr != nil || cpuMilli > policy.MaxCPUMilli || memoryBytes > policy.MaxMemoryBytes {
+		return nil, 0, ErrJobPreviewUnavailable
+	}
+	duration := policy.MaxDurationSeconds
+	if intent.Constraints != nil {
+		if len(intent.Constraints.PoolSelector) != 0 {
+			return nil, 0, ErrJobPreviewUnavailable
+		}
+		if v := intent.Constraints.MaxDurationSeconds; v != nil {
+			if *v <= 0 || *v > duration {
+				return nil, 0, ErrJobPreviewUnavailable
+			}
+			duration = *v
+		}
+	}
+	res := map[string]string{"cpu": cpu, "memory": mem}
+	// The v0.1 preview accepts one exact integer extended device-plugin
+	// resource class, not DRA, mixed models, aliases or guessed GPU labels.
+	if (len(r.Accelerators) == 1) != (policy.Accelerator != nil) || len(r.Accelerators) > 1 {
+		return nil, 0, ErrJobPreviewUnavailable
+	}
+	if len(r.Accelerators) == 1 {
+		a := r.Accelerators[0]
+		m := policy.Accelerator
+		if m == nil || a.Vendor != m.Vendor || a.Model != m.Model || !validPluginRosterResource(m.ResourceName) || a.Count <= 0 || a.Count > policy.MaxAccelerators || int64(a.Count) > math.MaxInt32 {
+			return nil, 0, ErrJobPreviewUnavailable
+		}
+		n := strconv.Itoa(a.Count)
+		res[m.ResourceName] = n
+	}
+	return res, duration, nil
 }

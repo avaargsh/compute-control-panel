@@ -66,6 +66,7 @@ type KueueJobAdapter struct {
 	resourceClaimTemplateName string
 	boundedBatch              *BoundedBatchCandidate
 	boundedRouteReader        *KueueV1Beta2QueueCandidate
+	boundedEffectCheck        func(context.Context, Request) error
 }
 
 // NewKueueJobAdapter binds CREATE and Inspect to one namespace and an HTTPS
@@ -589,6 +590,11 @@ func (a *KueueJobAdapter) postJob(ctx context.Context, req Request, name string)
 	if err != nil {
 		return kubeMeta{}, err
 	}
+	if a.boundedEffectCheck != nil {
+		if err := a.boundedEffectCheck(ctx, req); err != nil {
+			return kubeMeta{}, err
+		}
+	}
 	status, raw, err := a.exchange(ctx, http.MethodPost, a.jobsPath(), body)
 	if err != nil {
 		return kubeMeta{}, err
@@ -839,6 +845,11 @@ func (a *KueueJobAdapter) deleteJob(ctx context.Context, req Request, name, uid 
 	body, err := json.Marshal(options)
 	if err != nil {
 		return Acknowledgement{}, ErrInvalidRequest
+	}
+	if a.boundedEffectCheck != nil {
+		if err := a.boundedEffectCheck(ctx, req); err != nil {
+			return Acknowledgement{}, err
+		}
 	}
 	status, raw, err := a.exchange(ctx, http.MethodDelete, a.jobPath(name), body)
 	if err != nil {

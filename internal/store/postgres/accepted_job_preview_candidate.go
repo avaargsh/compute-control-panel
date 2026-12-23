@@ -65,13 +65,11 @@ func (r *Repository) prepareAcceptedBatch(ctx context.Context, tenantID, eventID
 	if historical && o.Status == operation.Pending {
 		return provider.BoundedBatchCandidate{}, operation.ErrStale
 	}
-	var caller AcceptedCaller
-	var subject, digest sql.NullString
-	if err := tx.QueryRowContext(ctx, `SELECT accepted_caller_subject, accepted_request_digest FROM public.compute_operations WHERE tenant_id=$1 AND compute_operation_id=$2`, tenantID, o.ID).Scan(&subject, &digest); err != nil {
+	caller, err := readAcceptedCallerTx(ctx, tx, tenantID, o.ID)
+	if err != nil {
 		return provider.BoundedBatchCandidate{}, err
 	}
-	caller = AcceptedCaller{Subject: subject.String, RequestDigest: digest.String}
-	if !subject.Valid || !digest.Valid || caller.Subject == "" || caller.validate() != nil || caller.RequestDigest != a.Workload.RequestDigest {
+	if caller.RequestDigest != a.Workload.RequestDigest {
 		return provider.BoundedBatchCandidate{}, ErrAcceptedCallerMissing
 	}
 	var batch provider.BoundedBatchCandidate

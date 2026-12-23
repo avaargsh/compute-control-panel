@@ -273,3 +273,19 @@ func NewServiceAccountBoundedBatchJobAdapterCandidate(apiURL, caPath, tokenPath 
 	}
 	return a, nil
 }
+
+// NewFencedServiceAccountBoundedBatchJobAdapterCandidate installs an
+// independently supplied effect check immediately before the actual HTTP
+// POST/DELETE, after queue observation or DELETE intent persistence.
+// This is still not atomic with external Kubernetes admission.
+func NewFencedServiceAccountBoundedBatchJobAdapterCandidate(apiURL, caPath, tokenPath string, bindings KueueJobBindingStore, batch BoundedBatchCandidate, routeReader *KueueV1Beta2QueueCandidate, check func(context.Context, Request) error) (*KueueJobAdapter, error) {
+	if check == nil {
+		return nil, ErrInvalidRequest
+	}
+	a, err := NewServiceAccountBoundedBatchJobAdapterCandidate(apiURL, caPath, tokenPath, bindings, batch, routeReader)
+	if err != nil {
+		return nil, err
+	}
+	a.boundedEffectCheck = check
+	return a, nil
+}

@@ -75,15 +75,9 @@ func (r *Repository) readAcceptedCallerEvidence(ctx context.Context, tenantID, e
 	default:
 		return acceptedCallerEvidence{}, operation.ErrInvalid
 	}
-	var subject, digest sql.NullString
-	err = tx.QueryRowContext(ctx, `SELECT accepted_caller_subject,accepted_request_digest
- FROM public.compute_operations WHERE tenant_id=$1 AND compute_operation_id=$2`, tenantID, o.ID).Scan(&subject, &digest)
+	c, err := readAcceptedCallerTx(ctx, tx, tenantID, o.ID)
 	if err != nil {
 		return acceptedCallerEvidence{}, err
-	}
-	c := AcceptedCaller{Subject: subject.String, RequestDigest: digest.String}
-	if !subject.Valid || !digest.Valid || c == (AcceptedCaller{}) || c.validate() != nil {
-		return acceptedCallerEvidence{}, ErrAcceptedCallerMissing
 	}
 	if kind == operation.Create {
 		if c.RequestDigest != expected {
@@ -124,4 +118,18 @@ func (r *Repository) readAcceptedCallerEvidence(ctx context.Context, tenantID, e
 		return acceptedCallerEvidence{}, err
 	}
 	return acceptedCallerEvidence{caller: c, operation: o, scope: scope}, nil
+}
+
+// readAcceptedCallerTx returns only the immutable recorded identity, not
+// current permission or authority. Callers must bind it to expected digest.
+func readAcceptedCallerTx(ctx context.Context, tx *sql.Tx, tenantID, operationID string) (AcceptedCaller, error) {
+	var subject, digest sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT accepted_caller_subject,accepted_request_digest FROM public.compute_operations WHERE tenant_id=$1 AND compute_operation_id=$2`, tenantID, operationID).Scan(&subject, &digest); err != nil {
+		return AcceptedCaller{}, err
+	}
+	c := AcceptedCaller{Subject: subject.String, RequestDigest: digest.String}
+	if !subject.Valid || !digest.Valid || c == (AcceptedCaller{}) || c.validate() != nil {
+		return AcceptedCaller{}, ErrAcceptedCallerMissing
+	}
+	return c, nil
 }
