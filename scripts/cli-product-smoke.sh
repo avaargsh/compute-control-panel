@@ -63,7 +63,8 @@ for guide in docs/product/LIVE-CONSOLE-LOCAL-QUICKSTART.md \
   cmp "$guide" "$bundle/$guide"
   grep -F "  ./$guide" "$bundle/SHA256SUMS"
 done
-test "$(find "$bundle/docs" -type f | wc -l)" -eq 3
+# All four explicitly enumerated guides, including native batch operations.
+test "$(find "$bundle/docs" -type f | wc -l)" -eq 4
 for file in charts/ccp-console-reader/Chart.yaml \
   charts/ccp-console-reader/values.yaml \
   charts/ccp-console-reader/README.md \

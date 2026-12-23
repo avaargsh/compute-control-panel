@@ -6,9 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"strings"
+	"time"
 
 	"github.com/avaargsh/compute-control-panel/internal/operation"
+	"github.com/avaargsh/compute-control-panel/internal/provider"
 	"github.com/avaargsh/compute-control-panel/internal/store/postgres"
 )
 
@@ -22,10 +25,17 @@ type WorkloadReadRepository interface {
 	GetWorkloadDetails(context.Context, string, string) (postgres.WorkloadDetails, error)
 }
 
+// WorkloadReadObserver is opt-in for the native operator path. It must
+// read only the already-authorized durable task and expose bounded status.
+type WorkloadReadObserver interface {
+	ObserveWorkload(context.Context, postgres.WorkloadDetails) (provider.NativeWorkloadObservation, error)
+}
+
 type WorkloadReadDependencies struct {
 	Authenticator WorkloadAuthenticator
 	Authorizer    WorkloadReadAuthorizer
 	Repository    WorkloadReadRepository
+	Observer      WorkloadReadObserver
 }
 
 type WorkloadReadHandler struct {
@@ -33,10 +43,11 @@ type WorkloadReadHandler struct {
 }
 
 type workloadReadResponse struct {
-	Workload         workloadReadWorkloadResponse     `json:"workload"`
-	Allocations      []workloadReadAllocationResponse `json:"allocations"`
-	Operations       []workloadReadOperationResponse  `json:"operations"`
-	HistoryTruncated bool                             `json:"history_truncated"`
+	Workload          workloadReadWorkloadResponse        `json:"workload"`
+	Allocations       []workloadReadAllocationResponse    `json:"allocations"`
+	Operations        []workloadReadOperationResponse     `json:"operations"`
+	HistoryTruncated  bool                                `json:"history_truncated"`
+	NativeObservation *provider.NativeWorkloadObservation `json:"native_observation,omitempty"`
 }
 
 type workloadReadWorkloadResponse struct {
@@ -73,7 +84,7 @@ type workloadReadOperationResponse struct {
 }
 
 func NewWorkloadReadHandler(deps WorkloadReadDependencies) (http.Handler, error) {
-	if deps.Authenticator == nil || deps.Authorizer == nil || deps.Repository == nil {
+	if deps.Authenticator == nil || deps.Authorizer == nil || deps.Repository == nil || (deps.Observer != nil && missingProviderManagementDependency(deps.Observer)) {
 		return nil, errors.New("workload read handler requires authentication, authorization and repository dependencies")
 	}
 	return &WorkloadReadHandler{deps: deps}, nil
@@ -152,6 +163,53 @@ func (h *WorkloadReadHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	var observed *provider.NativeWorkloadObservation
+	if h.deps.Observer != nil {
+		// Validate every durable child before starting a live external read.
+		if !workloadReadChildrenMatch(details, principal.TenantID, workloadID) {
+			writeWorkloadAPIError(w, http.StatusInternalServerError, "WORKLOAD_READ_FAILED", "The Workload state could not be read")
+			return
+		}
+		// Keep the comparison snapshot independent of repository/observer
+		// aliases, including changes to an operation without Workload version.
+		details = cloneWorkloadDetails(details)
+		snapshot := cloneWorkloadDetails(details)
+		observationCtx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		value, err := h.deps.Observer.ObserveWorkload(observationCtx, snapshot)
+		timedOut := observationCtx.Err() != nil
+		cancel()
+		if err != nil || timedOut || !value.Valid() {
+			value = provider.UnknownNativeWorkloadObservation()
+		}
+
+		// Live reads are separate from the journal transaction. Resolve the
+		// identity directory again, check current scope and re-read the exact
+		// durable snapshot. Discard an observation if state changed mid-read.
+		fresh, err := h.deps.Authenticator.Authenticate(r.Context(), r)
+		if err != nil || !validWorkloadPrincipal(fresh) || fresh.Subject != principal.Subject ||
+			fresh.TenantID != principal.TenantID || fresh.Service != principal.Service {
+			writeWorkloadAPIError(w, http.StatusUnauthorized, "UNAUTHENTICATED", "A valid service identity is required")
+			return
+		}
+		current, err := h.deps.Repository.GetWorkloadDetails(r.Context(), fresh.TenantID, workloadID)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && (current.Workload.TenantID != fresh.TenantID || current.Workload.WorkloadID != workloadID || !projectAllowed(fresh, current.Workload.ProjectID))) {
+			writeWorkloadAPIError(w, http.StatusNotFound, "WORKLOAD_NOT_FOUND", "The requested Workload was not found")
+			return
+		}
+		if err != nil || !workloadReadChildrenMatch(current, fresh.TenantID, workloadID) {
+			writeWorkloadAPIError(w, http.StatusInternalServerError, "WORKLOAD_READ_FAILED", "The Workload state could not be read")
+			return
+		}
+		if h.deps.Authorizer.AuthorizeRead(r.Context(), fresh, current.Workload) != nil {
+			writeWorkloadAPIError(w, http.StatusForbidden, "WORKLOAD_READ_DENIED", "The requested Workload is not authorized for this service")
+			return
+		}
+		if !reflect.DeepEqual(details, current) {
+			value = provider.UnknownNativeWorkloadObservation()
+		}
+		details, principal, observed = current, fresh, &value
+	}
+
 	allocations := make([]workloadReadAllocationResponse, 0, len(details.Allocations))
 	for _, allocation := range details.Allocations {
 		if allocation.TenantID != principal.TenantID || allocation.WorkloadID != workloadID {
@@ -202,13 +260,38 @@ func (h *WorkloadReadHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 			CreatedAt:          details.Workload.CreatedAt.UTC().Format("2006-01-02T15:04:05.999999999Z07:00"),
 			UpdatedAt:          details.Workload.UpdatedAt.UTC().Format("2006-01-02T15:04:05.999999999Z07:00"),
 		},
-		Allocations:      allocations,
-		Operations:       operations,
-		HistoryTruncated: details.HistoryTruncated,
+		Allocations:       allocations,
+		Operations:        operations,
+		HistoryTruncated:  details.HistoryTruncated,
+		NativeObservation: observed,
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(response)
+}
+
+func cloneWorkloadDetails(d postgres.WorkloadDetails) postgres.WorkloadDetails {
+	if d.Allocations != nil {
+		d.Allocations = append(make([]postgres.Allocation, 0, len(d.Allocations)), d.Allocations...)
+	}
+	if d.Operations != nil {
+		d.Operations = append(make([]operation.Operation, 0, len(d.Operations)), d.Operations...)
+	}
+	return d
+}
+
+func workloadReadChildrenMatch(details postgres.WorkloadDetails, tenantID, workloadID string) bool {
+	for _, a := range details.Allocations {
+		if a.TenantID != tenantID || a.WorkloadID != workloadID {
+			return false
+		}
+	}
+	for _, o := range details.Operations {
+		if o.TenantID != tenantID || o.WorkloadID != workloadID {
+			return false
+		}
+	}
+	return true
 }
 
 func workloadIDFromReadPath(path string) (string, bool) {

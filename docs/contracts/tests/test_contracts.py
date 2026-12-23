@@ -334,6 +334,24 @@ class ContractSchemasTest(unittest.TestCase):
         with self.assertRaises(ValidationError):
             details.validate({"workload_id": "workload-001"})
 
+        observation = details.schema["properties"]["native_observation"]
+        v = Draft202012Validator(observation, format_checker=FormatChecker())
+        for value in (
+            {"state":"UNKNOWN","source":"UNKNOWN"},
+            {"state":"JOB_DELETION_CONFIRMED","source":"JOURNAL"},
+            {"state":"WAITING_FOR_QUOTA","source":"KUBERNETES","observed_at":OBSERVED_AT},
+        ):
+            v.validate(value)
+        for value in (
+            {"state":"RELEASED","source":"JOURNAL"},
+            {"state":"KUEUE_ADMITTED","source":"KUBERNETES"},
+            {"state":"KUEUE_ADMITTED","source":"KUBERNETES","observed_at":"not-a-time"},
+            {"state":"RUNNING","source":"KUBERNETES","observed_at":OBSERVED_AT},
+            {"state":"UNKNOWN","source":"UNKNOWN","provider_uid":"private"},
+        ):
+            with self.assertRaises(ValidationError):
+                v.validate(value)
+
         self.assertIn("ServiceMTLS", document["components"]["securitySchemes"])
         self.assertEqual(document["components"]["securitySchemes"]["ServiceMTLS"]["type"], "mutualTLS")
         for route, method in (

@@ -145,8 +145,7 @@ objects or observed CEL warnings, and issues bounded positive and negative
 **server dry-runs** before readiness. No real Job is created by startup.
 See [Kubernetes ValidatingAdmissionPolicy](https://kubernetes.io/docs/reference/access-authn-authz/validating-admission-policy/)
 and [Kubernetes CEL](https://kubernetes.io/docs/reference/using-api/cel/).
-A separate full Kueue controller/Pod/physical device acceptance is required
-before claiming product readiness beyond this developer preview.
+The isolated actual Kueue controller fixture covers quota admission and release; actual Pod/root runtime and physical device acceptance remain separate before claiming product readiness beyond this developer preview.
 
 ## 3. Start and operate
 
@@ -170,7 +169,14 @@ curl --cacert /path/operator-ca.crt --cert /path/operator.crt --key /path/operat
 ```
 
 Use the returned workload_id and status_url; GET with the same mTLS identity
-to inspect the operation and allocation phases. For cancellation, issue
+to inspect the operation and allocation phases and the native-only
+`native_observation` object:
+- `WAITING_FOR_QUOTA`, `KUEUE_ADMISSION_PENDING`, `KUEUE_ADMITTED_PENDING_START`, `KUEUE_ADMITTED`, `POD_PLACED`, `POD_RUNNING` and `JOB_SUSPENDED` are bounded live observations. `POD_RUNNING` requires the exact re-read Pod to report Kubernetes phase Running; it is not an application health or device-assignment claim.
+- `JOB_SUCCEEDED` / `JOB_FAILED` reflect native Kubernetes Job terminal conditions; `KUEUE_EVICTED` reports native eviction/preemption. None attests device allocation.
+- `CREATE_UNCONFIRMED`, `DELETE_UNCONFIRMED`, `JOB_DELETION_CONFIRMED` come from the durable journal, not live quota release. `UNKNOWN` means no current trustworthy observation.
+- Read errors, stale identity or version, or inconsistent owner/UID/queue/quantity are never promoted to readiness. The identity and journal snapshot are checked again after bounded HTTPS observation. A revoked identity/grant is denied; no stale observation is disclosed.
+
+For cancellation, issue
 DELETE to the status URL with a *different*, stable Idempotency-Key. Native
 authorization is rechecked at claim/start and immediately before actual
 provider mutation. Missing admission before claim leaves CREATE PENDING;

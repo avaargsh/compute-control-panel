@@ -386,6 +386,7 @@ func runNativeBatch(ctx context.Context, path string, logger *slog.Logger) error
 	if err != nil {
 		return errNativeConfig
 	}
+	deps.Read.Observer = dispatcher
 	cert, err := nativeFile(c.ServerCertFile, 1<<20)
 	if err != nil {
 		return errNativeTLS
