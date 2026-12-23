@@ -3,12 +3,14 @@ package httpapi
 import (
 	"maps"
 	"slices"
+
+	"github.com/avaargsh/compute-control-panel/internal/workloadintent"
 )
 
 // Dependency calls receive detached views of the validated intent. Passing a
 // struct by value alone would alias its nested pointers, slices and maps,
 // allowing later selection or acceptance to diverge from the original digest.
-func cloneWorkloadCreateIntent(request WorkloadCreateRequest) WorkloadCreateRequest {
+func cloneWorkloadCreateIntent(request workloadintent.WorkloadCreateRequest) workloadintent.WorkloadCreateRequest {
 	request.ComputeProfileRef = copyWorkloadIntentValue(request.ComputeProfileRef)
 	request.Resources = copyWorkloadIntentValue(request.Resources)
 	if request.Resources != nil {

@@ -6,18 +6,20 @@ import (
 	"testing"
 
 	"github.com/avaargsh/compute-control-panel/internal/operation"
+	"github.com/avaargsh/compute-control-panel/internal/store/postgres"
+	"github.com/avaargsh/compute-control-panel/internal/workloadintent"
 )
 
 func TestProtectedComputeCreateCandidateBindsOriginalIntent(t *testing.T) {
 	principal, _, _, _ := newAcceptanceFixture()
 	body := strings.Replace(validCreateBody(), `"compute_profile_ref":`,
 		`"authorization":{"guard_operation_id":"guard-001","permit_ref":"permit-001","action_hash":"sha256:`+strings.Repeat("a", 64)+`","audience":"compute-control-panel"}, "compute_profile_ref":`, 1)
-	request, _, digest, err := decodeWorkloadCreate([]byte(body))
+	request, _, digest, err := postgres.DecodeWorkloadCreate([]byte(body))
 	if err != nil {
 		t.Fatal(err)
 	}
 	base := context.Background()
-	key := stableOperationIdempotencyKey(principal.TenantID, "request-001")
+	key := postgres.CreateOperationIdempotencyKey(principal.TenantID, "request-001")
 	ctx := withWorkloadAuthorizationCorrelation(base, key)
 	got, err := newProtectedComputeCreateCandidate(ctx, principal, request, digest)
 	if err != nil || got.tenant != principal.TenantID || got.subject != principal.Subject ||
@@ -27,31 +29,33 @@ func TestProtectedComputeCreateCandidateBindsOriginalIntent(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name string
-		edit func(*WorkloadPrincipal, *WorkloadCreateRequest, *string, *context.Context)
+		edit func(*WorkloadPrincipal, *workloadintent.WorkloadCreateRequest, *string, *context.Context)
 	}{
-		{"missing correlation", func(_ *WorkloadPrincipal, _ *WorkloadCreateRequest, _ *string, c *context.Context) { *c = base }},
-		{"wrong operation correlation", func(_ *WorkloadPrincipal, _ *WorkloadCreateRequest, _ *string, c *context.Context) {
+		{"missing correlation", func(_ *WorkloadPrincipal, _ *workloadintent.WorkloadCreateRequest, _ *string, c *context.Context) {
+			*c = base
+		}},
+		{"wrong operation correlation", func(_ *WorkloadPrincipal, _ *workloadintent.WorkloadCreateRequest, _ *string, c *context.Context) {
 			*c = withWorkloadAuthorizationCorrelation(base, stableDeleteOperationIdempotencyKey(principal.TenantID, "request-001"))
 		}},
-		{"malformed correlation", func(_ *WorkloadPrincipal, _ *WorkloadCreateRequest, _ *string, c *context.Context) {
+		{"malformed correlation", func(_ *WorkloadPrincipal, _ *workloadintent.WorkloadCreateRequest, _ *string, c *context.Context) {
 			*c = withWorkloadAuthorizationCorrelation(base, "workload-create:bad")
 		}},
-		{"project grant", func(p *WorkloadPrincipal, _ *WorkloadCreateRequest, _ *string, _ *context.Context) {
+		{"project grant", func(p *WorkloadPrincipal, _ *workloadintent.WorkloadCreateRequest, _ *string, _ *context.Context) {
 			p.ProjectIDs = nil
 		}},
-		{"owner service", func(p *WorkloadPrincipal, _ *WorkloadCreateRequest, _ *string, _ *context.Context) {
+		{"owner service", func(p *WorkloadPrincipal, _ *workloadintent.WorkloadCreateRequest, _ *string, _ *context.Context) {
 			p.Service = "sandbox-provider"
 		}},
-		{"changed digest", func(_ *WorkloadPrincipal, _ *WorkloadCreateRequest, d *string, _ *context.Context) {
+		{"changed digest", func(_ *WorkloadPrincipal, _ *workloadintent.WorkloadCreateRequest, d *string, _ *context.Context) {
 			*d = "sha256:" + strings.Repeat("0", 64)
 		}},
-		{"changed profile", func(_ *WorkloadPrincipal, r *WorkloadCreateRequest, _ *string, _ *context.Context) {
+		{"changed profile", func(_ *WorkloadPrincipal, r *workloadintent.WorkloadCreateRequest, _ *string, _ *context.Context) {
 			r.ComputeProfileRef.Revision = "9"
 		}},
-		{"missing permit", func(_ *WorkloadPrincipal, r *WorkloadCreateRequest, _ *string, _ *context.Context) {
+		{"missing permit", func(_ *WorkloadPrincipal, r *workloadintent.WorkloadCreateRequest, _ *string, _ *context.Context) {
 			r.Authorization = nil
 		}},
-		{"wrong audience", func(_ *WorkloadPrincipal, r *WorkloadCreateRequest, _ *string, _ *context.Context) {
+		{"wrong audience", func(_ *WorkloadPrincipal, r *workloadintent.WorkloadCreateRequest, _ *string, _ *context.Context) {
 			r.Authorization.Audience = "other"
 		}},
 	} {
@@ -72,10 +76,10 @@ func TestProtectedComputeCreateCandidateBindsOriginalIntent(t *testing.T) {
 func TestProtectedComputeDeleteCandidateBindsDurableTarget(t *testing.T) {
 	principal, _, _ := newDeleteFixture()
 	request := WorkloadDeleteRequest{
-		APIVersion: workloadCreateAPIVersion, TenantID: principal.TenantID, ProjectID: "project-001",
-		OwnerRef:   WorkloadOwnerRef{Service: "agent-runtime", ResourceType: "run", ResourceID: "run-001"},
+		APIVersion: workloadintent.APIVersion, TenantID: principal.TenantID, ProjectID: "project-001",
+		OwnerRef:   workloadintent.WorkloadOwnerRef{Service: "agent-runtime", ResourceType: "run", ResourceID: "run-001"},
 		WorkloadID: "workload-stable", DesiredGeneration: 2, Kind: operation.Delete,
-		Authorization: &WorkloadAuthorizationRequest{GuardOperationID: "guard-001", PermitRef: "permit-001",
+		Authorization: &workloadintent.WorkloadAuthorizationRequest{GuardOperationID: "guard-001", PermitRef: "permit-001",
 			ActionHash: "sha256:" + strings.Repeat("a", 64), Audience: "compute-control-panel"},
 	}
 	digest, err := deleteRequestDigest(request)

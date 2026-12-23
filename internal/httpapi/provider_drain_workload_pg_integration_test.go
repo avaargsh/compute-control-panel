@@ -18,6 +18,7 @@ import (
 
 	"github.com/avaargsh/compute-control-panel/internal/pgtest"
 	"github.com/avaargsh/compute-control-panel/internal/store/postgres"
+	"github.com/avaargsh/compute-control-panel/internal/workloadintent"
 )
 
 // The fixture deliberately holds a stale selection across a committed Drain.
@@ -30,7 +31,7 @@ type providerDrainRaceSelector struct {
 	calls     atomic.Int32
 }
 
-func (s *providerDrainRaceSelector) SelectProvider(ctx context.Context, _ WorkloadPrincipal, _ WorkloadCreateRequest) (WorkloadProviderSelection, error) {
+func (s *providerDrainRaceSelector) SelectProvider(ctx context.Context, _ WorkloadPrincipal, _ workloadintent.WorkloadCreateRequest) (WorkloadProviderSelection, error) {
 	if s.calls.Add(1) == 3 {
 		close(s.selected)
 		select {

@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/avaargsh/compute-control-panel/internal/operation"
+	"github.com/avaargsh/compute-control-panel/internal/store/postgres"
+	"github.com/avaargsh/compute-control-panel/internal/workloadintent"
 )
 
 // TestProtectedComputeInteropProducer exports synthetic acceptance inputs for
@@ -16,18 +18,18 @@ func TestProtectedComputeInteropProducer(t *testing.T) {
 	principal, _, _, _ := newAcceptanceFixture()
 	body := strings.Replace(validCreateBody(), `"compute_profile_ref":`,
 		`"authorization":{"guard_operation_id":"guard-001","permit_ref":"fixture-only","action_hash":"sha256:`+strings.Repeat("a", 64)+`","audience":"compute-control-panel"}, "compute_profile_ref":`, 1)
-	request, _, digest, err := decodeWorkloadCreate([]byte(body))
+	request, _, digest, err := postgres.DecodeWorkloadCreate([]byte(body))
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	createKey := stableOperationIdempotencyKey(principal.TenantID, "interop-create")
+	createKey := postgres.CreateOperationIdempotencyKey(principal.TenantID, "interop-create")
 	create, err := newProtectedComputeCreateCandidate(withWorkloadAuthorizationCorrelation(ctx, createKey), principal, request, digest)
 	if err != nil {
 		t.Fatal(err)
 	}
 	delRequest := WorkloadDeleteRequest{
-		APIVersion: workloadCreateAPIVersion, TenantID: principal.TenantID, ProjectID: request.ProjectID,
+		APIVersion: workloadintent.APIVersion, TenantID: principal.TenantID, ProjectID: request.ProjectID,
 		OwnerRef: request.OwnerRef, WorkloadID: "workload-stable", DesiredGeneration: 2, Kind: operation.Delete,
 		Authorization: request.Authorization,
 	}

@@ -3,9 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -16,22 +14,12 @@ import (
 
 	"github.com/avaargsh/compute-control-panel/internal/operation"
 	"github.com/avaargsh/compute-control-panel/internal/store/postgres"
+	"github.com/avaargsh/compute-control-panel/internal/workloadintent"
 )
 
 const maxWorkloadDeleteBody = 16 << 10
 
-// WorkloadDeleteRequest is assembled by the server. Only Authorization
-// may be supplied by the client; other fields come from durable state.
-type WorkloadDeleteRequest struct {
-	APIVersion        string                        `json:"api_version"`
-	TenantID          string                        `json:"tenant_id"`
-	ProjectID         string                        `json:"project_id"`
-	OwnerRef          WorkloadOwnerRef              `json:"owner_ref"`
-	WorkloadID        string                        `json:"workload_id"`
-	DesiredGeneration uint64                        `json:"desired_generation"`
-	Kind              operation.Kind                `json:"operation_kind"`
-	Authorization     *WorkloadAuthorizationRequest `json:"authorization,omitempty"`
-}
+type WorkloadDeleteRequest = workloadintent.WorkloadDeleteRequest
 
 type WorkloadDeleteAuthorizer interface {
 	// Enforce owner policy and any required Guard Permit for the canonical
@@ -68,7 +56,7 @@ func NewWorkloadDeleteHandler(deps WorkloadDeleteDependencies) (http.Handler, er
 }
 
 type workloadDeleteBody struct {
-	Authorization *WorkloadAuthorizationRequest `json:"authorization,omitempty"`
+	Authorization *workloadintent.WorkloadAuthorizationRequest `json:"authorization,omitempty"`
 }
 
 func readWorkloadDeleteBody(w http.ResponseWriter, r *http.Request) (workloadDeleteBody, error) {
@@ -82,10 +70,10 @@ func readWorkloadDeleteBody(w http.ResponseWriter, r *http.Request) (workloadDel
 	if len(bytes.TrimSpace(body)) == 0 {
 		return workloadDeleteBody{}, nil
 	}
-	if err := validateWorkloadJSONTokens(body); err != nil {
+	if err := workloadintent.ValidateJSONTokens(body); err != nil {
 		return workloadDeleteBody{}, err
 	}
-	if err := validateExactWorkloadAuthorizationKeys(body); err != nil {
+	if err := workloadintent.ValidateExactAuthorizationKeys(body); err != nil {
 		return workloadDeleteBody{}, err
 	}
 	var request workloadDeleteBody
@@ -94,41 +82,22 @@ func readWorkloadDeleteBody(w http.ResponseWriter, r *http.Request) (workloadDel
 	if err := decoder.Decode(&request); err != nil {
 		return workloadDeleteBody{}, err
 	}
-	if err := validateWorkloadAuthorization(request.Authorization); err != nil {
+	if err := workloadintent.ValidateAuthorization(request.Authorization); err != nil {
 		return workloadDeleteBody{}, err
 	}
 	return request, nil
 }
 
 func deleteRequestDigest(request WorkloadDeleteRequest) (string, error) {
-	request.Authorization = nil
-	normalized, err := json.Marshal(request)
-	if err != nil {
-		return "", err
-	}
-	return postgres.DigestRequest(normalized)
+	return postgres.DeleteRequestIntentDigest(request)
 }
 
 func deleteProviderDigest(requestDigest string, create operation.Operation) (string, error) {
-	wire, err := json.Marshal(struct {
-		RequestDigest     string         `json:"request_digest"`
-		Generation        uint64         `json:"generation"`
-		Kind              operation.Kind `json:"operation_kind"`
-		CreateID          string         `json:"create_operation_id"`
-		ProviderID        string         `json:"provider_id"`
-		TargetResourceID  string         `json:"target_resource_id"`
-		TargetResourceUID string         `json:"target_resource_uid"`
-	}{requestDigest, create.Generation + 1, operation.Delete, create.ID, create.ProviderID,
-		create.ProviderResourceID, create.ProviderResourceUID})
-	if err != nil {
-		return "", err
-	}
-	return postgres.DigestRequest(wire)
+	return postgres.DeleteOperationIntentDigest(requestDigest, create)
 }
 
 func stableDeleteOperationIdempotencyKey(tenantID, requestKey string) string {
-	sum := sha256.Sum256([]byte(tenantID + "\x00" + requestKey + "\x00DELETE"))
-	return "workload-delete:" + hex.EncodeToString(sum[:])
+	return postgres.DeleteOperationIdempotencyKey(tenantID, requestKey)
 }
 
 func (h *workloadDeleteHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -166,7 +135,7 @@ func (h *workloadDeleteHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 		writeWorkloadAPIError(w, http.StatusInternalServerError, "WORKLOAD_READ_FAILED", "The Workload state could not be read")
 		return
 	}
-	owner := WorkloadOwnerRef{Service: target.Scope.OwnerService, ResourceType: target.Scope.OwnerResourceType, ResourceID: target.Scope.OwnerResourceID}
+	owner := workloadintent.WorkloadOwnerRef{Service: target.Scope.OwnerService, ResourceType: target.Scope.OwnerResourceType, ResourceID: target.Scope.OwnerResourceID}
 	if target.TenantID != principal.TenantID || target.WorkloadID != workloadID ||
 		!projectAllowed(principal, target.Scope.ProjectID) || !ownerMatchesPrincipal(principal, owner) {
 		writeWorkloadDeleteNotFound(w)
@@ -177,7 +146,7 @@ func (h *workloadDeleteHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 		return
 	}
 	request := WorkloadDeleteRequest{
-		APIVersion: workloadCreateAPIVersion, TenantID: principal.TenantID, ProjectID: target.Scope.ProjectID,
+		APIVersion: workloadintent.APIVersion, TenantID: principal.TenantID, ProjectID: target.Scope.ProjectID,
 		OwnerRef: owner, WorkloadID: workloadID, DesiredGeneration: uint64(target.SourceGeneration + 1),
 		Kind: operation.Delete, Authorization: body.Authorization,
 	}
@@ -205,6 +174,8 @@ func (h *workloadDeleteHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 		writeWorkloadDeleteFailure(w)
 		return
 	}
+	params.Caller = postgres.AcceptedCaller{Subject: principal.Subject, RequestDigest: digest}
+	params.RequestKey = key
 	got, _, err := h.deps.Repository.AcceptWorkloadDelete(r.Context(), params)
 	switch {
 	case errors.Is(err, postgres.ErrDeleteScopeChanged), errors.Is(err, sql.ErrNoRows):

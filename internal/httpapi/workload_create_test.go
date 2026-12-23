@@ -13,6 +13,7 @@ import (
 
 	"github.com/avaargsh/compute-control-panel/internal/operation"
 	"github.com/avaargsh/compute-control-panel/internal/store/postgres"
+	"github.com/avaargsh/compute-control-panel/internal/workloadintent"
 )
 
 type testPrincipalAuthenticator struct {
@@ -27,12 +28,12 @@ func (a testPrincipalAuthenticator) Authenticate(context.Context, *http.Request)
 type testWorkloadAuthorizer struct {
 	err         error
 	calls       int
-	lastRequest WorkloadCreateRequest
+	lastRequest workloadintent.WorkloadCreateRequest
 	lastDigest  string
 	correlation string
 }
 
-func (a *testWorkloadAuthorizer) AuthorizeCreate(ctx context.Context, _ WorkloadPrincipal, request WorkloadCreateRequest, digest string) error {
+func (a *testWorkloadAuthorizer) AuthorizeCreate(ctx context.Context, _ WorkloadPrincipal, request workloadintent.WorkloadCreateRequest, digest string) error {
 	a.calls++
 	a.lastRequest = request
 	a.lastDigest = digest
@@ -44,10 +45,10 @@ type testProviderSelector struct {
 	selection   WorkloadProviderSelection
 	err         error
 	calls       int
-	lastRequest WorkloadCreateRequest
+	lastRequest workloadintent.WorkloadCreateRequest
 }
 
-func (s *testProviderSelector) SelectProvider(_ context.Context, _ WorkloadPrincipal, request WorkloadCreateRequest) (WorkloadProviderSelection, error) {
+func (s *testProviderSelector) SelectProvider(_ context.Context, _ WorkloadPrincipal, request workloadintent.WorkloadCreateRequest) (WorkloadProviderSelection, error) {
 	s.calls++
 	s.lastRequest = request
 	return s.selection, s.err
@@ -260,10 +261,10 @@ func TestCreateWorkloadPersistsAuthorizedAtomicAcceptance(t *testing.T) {
 }
 
 func TestValidWorkloadDigestRequiresCanonicalLowercaseHex(t *testing.T) {
-	if !validWorkloadDigest("sha256:" + strings.Repeat("a", 64)) {
+	if !workloadintent.ValidDigest("sha256:" + strings.Repeat("a", 64)) {
 		t.Fatal("lowercase SHA-256 digest should be accepted")
 	}
-	if validWorkloadDigest("sha256:" + strings.Repeat("A", 64)) {
+	if workloadintent.ValidDigest("sha256:" + strings.Repeat("A", 64)) {
 		t.Fatal("uppercase SHA-256 digest must be rejected as non-canonical")
 	}
 }
@@ -274,11 +275,11 @@ func TestDecodeWorkloadCreateExcludesGuardPermitFromPersistedIntent(t *testing.T
 	bodyA := strings.Replace(base, `"compute_profile_ref":`, permitA+`"compute_profile_ref":`, 1)
 	bodyB := strings.Replace(base, `"compute_profile_ref":`, permitB+`"compute_profile_ref":`, 1)
 
-	requestA, normalizedA, digestA, err := decodeWorkloadCreate([]byte(bodyA))
+	requestA, normalizedA, digestA, err := postgres.DecodeWorkloadCreate([]byte(bodyA))
 	if err != nil {
 		t.Fatalf("decode Permit A: %v", err)
 	}
-	requestB, normalizedB, digestB, err := decodeWorkloadCreate([]byte(bodyB))
+	requestB, normalizedB, digestB, err := postgres.DecodeWorkloadCreate([]byte(bodyB))
 	if err != nil {
 		t.Fatalf("decode Permit B: %v", err)
 	}
@@ -512,7 +513,7 @@ func TestWorkloadCreatePinnedConsumerShapeFixtures(t *testing.T) {
 	}
 	for _, tc := range suite.Cases {
 		t.Run(tc.Name, func(t *testing.T) {
-			var request WorkloadCreateRequest
+			var request workloadintent.WorkloadCreateRequest
 			if err := json.Unmarshal(tc.Body, &request); err != nil {
 				t.Fatalf("fixture must be syntactically decodable JSON: %v", err)
 			}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/avaargsh/compute-control-panel/internal/operation"
 	"github.com/avaargsh/compute-control-panel/internal/store/postgres"
+	"github.com/avaargsh/compute-control-panel/internal/workloadintent"
 )
 
 // protectedComputeCandidate is a local, non-wire proposal for an adapter
@@ -17,17 +18,17 @@ import (
 // exact CCP intent and stable correlation before any protected effect.
 type protectedComputeCandidate struct {
 	tenant, subject, project string
-	owner                    WorkloadOwnerRef
+	owner                    workloadintent.WorkloadOwnerRef
 	kind                     operation.Kind
 	requestDigest            string
 	correlation              string
-	guardReference           WorkloadAuthorizationRequest
+	guardReference           workloadintent.WorkloadAuthorizationRequest
 }
 
 var errInvalidProtectedComputeCandidate = errors.New("invalid protected compute candidate")
 
-func newProtectedComputeCreateCandidate(ctx context.Context, principal WorkloadPrincipal, request WorkloadCreateRequest, digest string) (protectedComputeCandidate, error) {
-	if err := validateWorkloadCreateRequest(request); err != nil {
+func newProtectedComputeCreateCandidate(ctx context.Context, principal WorkloadPrincipal, request workloadintent.WorkloadCreateRequest, digest string) (protectedComputeCandidate, error) {
+	if err := workloadintent.ValidateCreate(request); err != nil {
 		return protectedComputeCandidate{}, errInvalidProtectedComputeCandidate
 	}
 	intent := request
@@ -44,7 +45,7 @@ func newProtectedComputeCreateCandidate(ctx context.Context, principal WorkloadP
 }
 
 func newProtectedComputeDeleteCandidate(ctx context.Context, principal WorkloadPrincipal, request WorkloadDeleteRequest, digest string) (protectedComputeCandidate, error) {
-	if request.APIVersion != workloadCreateAPIVersion || request.TenantID != principal.TenantID ||
+	if request.APIVersion != workloadintent.APIVersion || request.TenantID != principal.TenantID ||
 		request.Kind != operation.Delete || strings.TrimSpace(request.WorkloadID) == "" || request.DesiredGeneration < 2 {
 		return protectedComputeCandidate{}, errInvalidProtectedComputeCandidate
 	}
@@ -55,11 +56,11 @@ func newProtectedComputeDeleteCandidate(ctx context.Context, principal WorkloadP
 	return newProtectedComputeCandidate(ctx, principal, request.ProjectID, request.OwnerRef, operation.Delete, digest, request.Authorization)
 }
 
-func newProtectedComputeCandidate(ctx context.Context, principal WorkloadPrincipal, project string, owner WorkloadOwnerRef, kind operation.Kind, digest string, ref *WorkloadAuthorizationRequest) (protectedComputeCandidate, error) {
+func newProtectedComputeCandidate(ctx context.Context, principal WorkloadPrincipal, project string, owner workloadintent.WorkloadOwnerRef, kind operation.Kind, digest string, ref *workloadintent.WorkloadAuthorizationRequest) (protectedComputeCandidate, error) {
 	if ctx == nil || ctx.Err() != nil || !validWorkloadPrincipal(principal) ||
 		strings.TrimSpace(project) == "" || strings.TrimSpace(owner.ResourceID) == "" ||
 		!projectAllowed(principal, project) || !ownerMatchesPrincipal(principal, owner) ||
-		!validWorkloadDigest(digest) || ref == nil || validateWorkloadAuthorization(ref) != nil {
+		!workloadintent.ValidDigest(digest) || ref == nil || workloadintent.ValidateAuthorization(ref) != nil {
 		return protectedComputeCandidate{}, errInvalidProtectedComputeCandidate
 	}
 	var prefix string
@@ -73,7 +74,7 @@ func newProtectedComputeCandidate(ctx context.Context, principal WorkloadPrincip
 	}
 	correlation, ok := WorkloadAuthorizationCorrelation(ctx)
 	if !ok || !strings.HasPrefix(correlation, prefix) ||
-		!validWorkloadDigest("sha256:"+strings.TrimPrefix(correlation, prefix)) {
+		!workloadintent.ValidDigest("sha256:"+strings.TrimPrefix(correlation, prefix)) {
 		return protectedComputeCandidate{}, errInvalidProtectedComputeCandidate
 	}
 	return protectedComputeCandidate{

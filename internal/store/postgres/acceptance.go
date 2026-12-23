@@ -27,6 +27,7 @@ var ErrProviderDraining = errors.New("Provider is draining or ineligible for new
 var ErrProviderNotRegistered = errors.New("Provider is not registered for Workload acceptance")
 
 type AcceptWorkloadParams struct {
+	Caller           AcceptedCaller // verified ingress identity; empty only for non-protected internal fixtures
 	Workload         CreateWorkloadParams
 	AllocationID     string
 	ProviderID       string
@@ -112,6 +113,16 @@ func validateAcceptWorkload(p AcceptWorkloadParams) error {
 		return operation.ErrInvalid
 	}
 	o := p.Operation
+	if err := p.Caller.validate(); err != nil {
+		return err
+	}
+	if p.Caller != (AcceptedCaller{}) {
+		expected, err := CreateOperationIntentDigest(p.Caller.RequestDigest)
+		if err != nil || p.Caller.RequestDigest != p.Workload.RequestDigest ||
+			expected != o.RequestDigest || o.IdempotencyKey != CreateOperationIdempotencyKey(p.Workload.TenantID, p.Workload.IdempotencyKey) {
+			return operation.ErrInvalid
+		}
+	}
 	if err := o.Validate(); err != nil {
 		return err
 	}
@@ -213,12 +224,13 @@ func (r *Repository) AcceptWorkload(ctx context.Context, p AcceptWorkloadParams)
 	insertOperation := "INSERT INTO public.compute_operations (" +
 		"compute_operation_id, tenant_id, workload_id, allocation_id, provider_id, " +
 		"operation_kind, desired_generation, provider_request_digest, idempotency_key, " +
-		"version, fence_token, status, target_resource_id, target_resource_uid" +
-		") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,1,0,'PENDING',$10,$11) RETURNING " + operationColumns
+		"version, fence_token, status, target_resource_id, target_resource_uid, accepted_caller_subject, accepted_request_digest" +
+		") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,1,0,'PENDING',$10,$11,$12,$13) RETURNING " + operationColumns
 	createdOperation, err := scanOperation(tx.QueryRowContext(ctx, insertOperation,
 		o.ID, o.TenantID, o.WorkloadID, allocation.AllocationID, o.ProviderID,
 		o.Kind, int64(o.Generation), o.RequestDigest, o.IdempotencyKey,
 		nullableString(o.TargetResourceID), nullableString(o.TargetResourceUID),
+		nullableString(p.Caller.Subject), nullableString(p.Caller.RequestDigest),
 	))
 	if err != nil {
 		return WorkloadAcceptance{}, false, fmt.Errorf("insert initial ComputeOperation: %w", err)

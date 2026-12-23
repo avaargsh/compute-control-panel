@@ -20,6 +20,7 @@ import (
 
 	"github.com/avaargsh/compute-control-panel/internal/hostidentity"
 	"github.com/avaargsh/compute-control-panel/internal/store/postgres"
+	"github.com/avaargsh/compute-control-panel/internal/workloadintent"
 )
 
 const (
@@ -136,7 +137,7 @@ func readHostIngressBody(w http.ResponseWriter, r *http.Request, dst any, fields
 	if r.Body != nil {
 		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxHostSessionBody))
 		if err == nil && len(raw) > 0 && utf8.Valid(raw) &&
-			validateWorkloadJSONTokens(raw) == nil &&
+			workloadintent.ValidateJSONTokens(raw) == nil &&
 			exactHostIngressJSONFields(raw, fields...) &&
 			json.Unmarshal(raw, dst) == nil {
 			return true

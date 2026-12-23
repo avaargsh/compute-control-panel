@@ -99,6 +99,8 @@ func (r *Repository) GetWorkloadDeleteTarget(ctx context.Context, tenantID, work
 // AcceptWorkloadDeleteParams is an internal, authorized intent, not an HTTP
 // request body. The exact target and provider must match the durable CREATE.
 type AcceptWorkloadDeleteParams struct {
+	RequestKey        string // transient ingress key, never stored; pins protected DELETE correlation
+	Caller            AcceptedCaller
 	Scope             WorkloadDeleteScope
 	Operation         operation.Operation
 	CreateOperationID string
@@ -136,6 +138,15 @@ func validateDeleteIntent(q DeleteAcceptanceLookup) error {
 }
 
 func validateAcceptWorkloadDelete(p AcceptWorkloadDeleteParams) error {
+	if err := p.Caller.validate(); err != nil {
+		return err
+	}
+	if p.Caller != (AcceptedCaller{}) {
+		if strings.TrimSpace(p.RequestKey) == "" || strings.TrimSpace(p.RequestKey) != p.RequestKey || strings.ContainsRune(p.RequestKey, 0) ||
+			p.Operation.IdempotencyKey != DeleteOperationIdempotencyKey(p.Operation.TenantID, p.RequestKey) {
+			return operation.ErrInvalid
+		}
+	}
 	if err := validateDeleteIntent(DeleteAcceptanceLookup{
 		Scope: p.Scope, Operation: p.Operation, CreateOperationID: p.CreateOperationID,
 	}); err != nil {
@@ -290,6 +301,13 @@ func (r *Repository) AcceptWorkloadDelete(ctx context.Context, p AcceptWorkloadD
 		create.ProviderResourceUID != o.TargetResourceUID {
 		return operation.Operation{}, false, operation.ErrObservation
 	}
+	if p.Caller != (AcceptedCaller{}) {
+		requestDigest, requestErr := scopedDeleteRequestDigest(scope, o)
+		digest, err := DeleteOperationIntentDigest(p.Caller.RequestDigest, create)
+		if requestErr != nil || requestDigest != p.Caller.RequestDigest || err != nil || digest != o.RequestDigest {
+			return operation.Operation{}, false, operation.ErrInvalid
+		}
+	}
 	// The source must come from the normal composite acceptance path, not
 	// the non-dispatchable low-level CreateOperation primitive.
 	var acceptedSource bool
@@ -328,11 +346,12 @@ func (r *Repository) AcceptWorkloadDelete(ctx context.Context, p AcceptWorkloadD
 	const insert = `INSERT INTO public.compute_operations (
 		compute_operation_id,tenant_id,workload_id,provider_id,operation_kind,
 		desired_generation,provider_request_digest,idempotency_key,version,fence_token,
-		status,target_resource_id,target_resource_uid)
-		VALUES($1,$2,$3,$4,'DELETE',$5,$6,$7,1,0,'PENDING',$8,$9)
+		status,target_resource_id,target_resource_uid,accepted_caller_subject,accepted_request_digest)
+		VALUES($1,$2,$3,$4,'DELETE',$5,$6,$7,1,0,'PENDING',$8,$9,$10,$11)
 		ON CONFLICT(tenant_id,idempotency_key) DO NOTHING RETURNING ` + operationColumns
 	got, err := scanOperation(tx.QueryRowContext(ctx, insert, o.ID, o.TenantID, o.WorkloadID,
-		o.ProviderID, int64(o.Generation), o.RequestDigest, o.IdempotencyKey, o.TargetResourceID, o.TargetResourceUID))
+		o.ProviderID, int64(o.Generation), o.RequestDigest, o.IdempotencyKey, o.TargetResourceID, o.TargetResourceUID,
+		nullableString(p.Caller.Subject), nullableString(p.Caller.RequestDigest)))
 	if errors.Is(err, sql.ErrNoRows) {
 		// Another Workload used this tenant's key concurrently. Same-Workload
 		// retries were serialized above; this transaction must not advance it.

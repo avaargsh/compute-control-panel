@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/avaargsh/compute-control-panel/internal/provider"
+	"github.com/avaargsh/compute-control-panel/internal/workloadintent"
 )
 
 const (
@@ -231,7 +232,7 @@ func readDRASignedEnvelope(w http.ResponseWriter, r *http.Request) (provider.Sig
 		return reject()
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxDRAReceiptBody))
-	if err != nil || len(raw) == 0 || validateWorkloadJSONTokens(raw) != nil {
+	if err != nil || len(raw) == 0 || workloadintent.ValidateJSONTokens(raw) != nil {
 		return reject()
 	}
 	var fields map[string]json.RawMessage

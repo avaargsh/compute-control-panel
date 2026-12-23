@@ -12,6 +12,7 @@ import (
 
 	"github.com/avaargsh/compute-control-panel/internal/operation"
 	"github.com/avaargsh/compute-control-panel/internal/store/postgres"
+	"github.com/avaargsh/compute-control-panel/internal/workloadintent"
 )
 
 type testWorkloadDeleteAuthorizer struct {
@@ -110,7 +111,7 @@ func TestWorkloadDeleteUsesDurableScopeAndReauthorizesReplay(t *testing.T) {
 	}
 	if a.calls != 1 || r.reads != 1 || r.writes != 1 || r.lastTenant != principal.TenantID || r.lastWorkload != "workload-stable" ||
 		a.last.OwnerRef.ResourceID != "run-001" || a.last.ProjectID != "project-001" || a.last.Kind != operation.Delete || a.last.DesiredGeneration != 2 ||
-		a.last.Authorization.PermitRef != "permit-first" || !validWorkloadDigest(a.digest) {
+		a.last.Authorization.PermitRef != "permit-first" || !workloadintent.ValidDigest(a.digest) {
 		t.Fatalf("auth scope %+v digest=%s", a.last, a.digest)
 	}
 	p := r.params
@@ -120,7 +121,7 @@ func TestWorkloadDeleteUsesDurableScopeAndReauthorizesReplay(t *testing.T) {
 	if p.Scope != r.target.Scope || p.CreateOperationID != r.target.Create.ID || p.Operation.TargetResourceUID != "uid-001" ||
 		p.Operation.TargetResourceID != "tenant-a/job-001" || p.Operation.ProviderID != "provider-001" || p.Operation.AllocationID != "" ||
 		p.Operation.Generation != 2 || p.Operation.Kind != operation.Delete || p.Operation.Status != operation.Pending ||
-		p.Operation.IdempotencyKey == stableOperationIdempotencyKey(principal.TenantID, "delete-key") {
+		p.Operation.IdempotencyKey == postgres.CreateOperationIdempotencyKey(principal.TenantID, "delete-key") {
 		t.Fatalf("provider params %+v", p)
 	}
 	if strings.Contains(first.Body.String(), "uid-001") || strings.Contains(first.Body.String(), "permit-first") || strings.Contains(first.Body.String(), "provider-001") {
