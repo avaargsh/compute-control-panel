@@ -33,6 +33,7 @@ type BoundedBatchCandidate struct {
 	job                      kueueBatchJob
 	body                     []byte
 	route                    KueueQueueRoutePin
+	flavorPlacement          string
 	allowCreate, allowDelete bool
 }
 
@@ -64,7 +65,8 @@ func prepareBoundedBatchCandidate(req Request, intent workloadintent.WorkloadCre
 	if json.Unmarshal(body, &job) != nil {
 		return BoundedBatchCandidate{}, ErrJobPreviewUnavailable
 	}
-	return BoundedBatchCandidate{request: req, job: job, body: body, route: policy.Route, allowCreate: !historical, allowDelete: historical && createSucceeded}, nil
+	placement, _ := flavorPlacementLabels(policy.FlavorNodeLabels) // validated by renderBoundedBatchJob
+	return BoundedBatchCandidate{request: req, job: job, body: body, route: policy.Route, flavorPlacement: placement, allowCreate: !historical, allowDelete: historical && createSucceeded}, nil
 }
 
 // NewBoundedBatchJobAdapterCandidate reuses the existing UID-fenced Job
@@ -92,7 +94,7 @@ func NewBoundedBatchJobAdapterCandidate(apiURL string, client *http.Client, bind
 		return nil, ErrInvalidKueueObservation
 	}
 	return &KueueJobAdapter{namespace: job.Metadata.Namespace, apiURL: reader.apiURL, client: reader.client, reader: reader, bindings: bindings,
-		queueName: job.Metadata.Labels["kueue.x-k8s.io/queue-name"], boundedBatch: &BoundedBatchCandidate{request: batch.request, job: job, body: body, route: batch.route, allowCreate: batch.allowCreate, allowDelete: batch.allowDelete}, boundedRouteReader: routeReader}, nil
+		queueName: job.Metadata.Labels["kueue.x-k8s.io/queue-name"], boundedBatch: &BoundedBatchCandidate{request: batch.request, job: job, body: body, route: batch.route, flavorPlacement: batch.flavorPlacement, allowCreate: batch.allowCreate, allowDelete: batch.allowDelete}, boundedRouteReader: routeReader}, nil
 }
 
 // Request returns the immutable durable CREATE identity for the prepared Job.
@@ -103,7 +105,7 @@ func (a *KueueJobAdapter) verifyBatchRoute(ctx context.Context) error {
 		return nil
 	}
 	got, err := a.boundedRouteReader.ReadRouteCandidate(ctx, a.boundedBatch.route)
-	if err != nil || !previewRouteMatches(a.boundedBatch.route, got) {
+	if err != nil || !previewRouteMatches(a.boundedBatch.route, got, a.boundedBatch.flavorPlacement) {
 		return ErrJobPreviewUnavailable
 	}
 	return nil

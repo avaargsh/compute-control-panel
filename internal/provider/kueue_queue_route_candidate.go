@@ -2,7 +2,10 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"regexp"
+	"strings"
 	"time"
 )
 
@@ -31,6 +34,9 @@ type KueueQueueRouteObservation struct {
 	APIVersion                                                         string
 	ClusterAnchor, Namespace, LocalQueue, ClusterQueue, ResourceFlavor KubernetesResourceRef
 	ReadStartedAt, ReadCompletedAt                                     time.Time
+	// Canonical node-label placement or "unsupported" for a Flavor shape
+	// the bounded native class cannot execute. Empty means no node labels.
+	FlavorPlacement string
 }
 
 type kueueRouteNamespace struct {
@@ -100,7 +106,13 @@ func (r *KubernetesObservationReader) observeQueueRoute(ctx context.Context, pin
 		if err != nil {
 			return reject()
 		}
-		var local, cluster, flavor kueueQueueObject
+		var local, cluster kueueQueueObject
+		var flavor struct {
+			APIVersion string          `json:"apiVersion"`
+			Kind       string          `json:"kind"`
+			Metadata   kubeMeta        `json:"metadata"`
+			Spec       json.RawMessage `json:"spec"`
+		}
 		localPath := fmt.Sprintf("/apis/%s/namespaces/%s/localqueues/%s", apiVersion, pin.Namespace, pin.LocalQueueName)
 		clusterPath := fmt.Sprintf("/apis/%s/clusterqueues/%s", apiVersion, pin.ClusterQueueName)
 		if r.read(ctx, localPath, &local) != nil || r.read(ctx, clusterPath, &cluster) != nil ||
@@ -131,7 +143,7 @@ func (r *KubernetesObservationReader) observeQueueRoute(ctx context.Context, pin
 			!validPinnedQueueUID(fr.ResourceVersion) {
 			return reject()
 		}
-		return KueueQueueRouteObservation{APIVersion: apiVersion, ClusterAnchor: anchor, Namespace: ns, LocalQueue: lq, ClusterQueue: cq, ResourceFlavor: fr}, nil
+		return KueueQueueRouteObservation{APIVersion: apiVersion, ClusterAnchor: anchor, Namespace: ns, LocalQueue: lq, ClusterQueue: cq, ResourceFlavor: fr, FlavorPlacement: boundedFlavorPlacement(flavor.Spec)}, nil
 	}
 	first, err := sweep()
 	if err != nil {
@@ -145,4 +157,59 @@ func (r *KubernetesObservationReader) observeQueueRoute(ctx context.Context, pin
 	}
 	first.ReadStartedAt, first.ReadCompletedAt = started, time.Now().UTC()
 	return first, nil
+}
+
+// The bounded v0.1 class supports the ordinary label-selected resource
+// flavor (at most eight labels). Taints, injected tolerations, TAS and
+// unknown future placement fields are not silently treated as label-only.
+var kueueLabelPart = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?$`)
+
+func flavorPlacementLabels(labels map[string]string) (string, bool) {
+	if len(labels) == 0 {
+		return "", true
+	}
+	if len(labels) > 8 {
+		return "", false
+	}
+	for k, v := range labels {
+		prefix, name, qualified := strings.Cut(k, "/")
+		if !qualified {
+			name = prefix
+		} else if !validResourceSliceName(prefix) {
+			return "", false
+		}
+		if !kueueLabelPart.MatchString(name) || (v != "" && !kueueLabelPart.MatchString(v)) {
+			return "", false
+		}
+	}
+	b, err := json.Marshal(labels)
+	return string(b), err == nil
+}
+
+func boundedFlavorPlacement(raw json.RawMessage) string {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || fields == nil {
+		return "unsupported"
+	}
+	var labels map[string]string
+	for k, v := range fields {
+		switch k {
+		case "nodeLabels":
+			if json.Unmarshal(v, &labels) != nil || labels == nil {
+				return "unsupported"
+			}
+		case "nodeTaints", "tolerations":
+			var a []json.RawMessage
+			if json.Unmarshal(v, &a) != nil || a == nil || len(a) != 0 {
+				return "unsupported"
+			}
+		default:
+			return "unsupported"
+		}
+	}
+	placement, ok := flavorPlacementLabels(labels)
+	if !ok {
+		return "unsupported"
+	}
+	return placement
 }

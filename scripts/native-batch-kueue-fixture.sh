@@ -23,7 +23,7 @@ kueue_observe(){
     k -n ccp-route-test get workloads -o json >"$CCP_BATCH_EVIDENCE/$prefix-workloads.json"
     k get clusterqueue ccp-route-cq -o json >"$CCP_BATCH_EVIDENCE/$prefix-queue.json"
     if python - "$CCP_BATCH_EVIDENCE" "$prefix" "$count" "$admitted" "$finished" <<'PY'
-import json,pathlib,sys
+import json,os,pathlib,sys
 d,p=pathlib.Path(sys.argv[1]),sys.argv[2]
 count,admitted,finished=map(int,sys.argv[3:])
 j=json.load(open(d/(p+'-jobs.json')))['items']
@@ -50,6 +50,18 @@ for item in allocated:
 ready=ready and all(any(c['type']=='Finished' and c['status']=='True' and c['reason']=='OwnerNotFound' for c in i['status']['conditions']) for i in ended)
 cpu=[r['total'] for f in q.get('flavorsReservation',[]) for r in f['resources'] if r['name']=='cpu']
 ready=ready and cpu==(['125m'] if admitted else ['0'])
+if os.environ.get("CCP_KUEUE_GPU_FIXTURE")=="1":
+    gpu=[r['total'] for f in q.get('flavorsReservation',[]) for r in f['resources'] if r['name']=='preview.ccp.example/gpu']
+    ready=ready and gpu==(['1'] if admitted else ['0'])
+    ready=ready and all(i['spec']['template']['spec'].get('nodeSelector')=={'preview.ccp.example/gpu-model':'a100'} for i in active)
+    ready=ready and all(i['status']['admission']['podSetAssignments'][0]['resourceUsage']['preview.ccp.example/gpu']=='1' for i in allocated)
+    ready=ready and all(i['status']['admission']['podSetAssignments'][0]['flavors']['preview.ccp.example/gpu']=='ccp-route-flavor' for i in allocated)
+    waiting=[i for i in live if not cond(i,'Admitted')]
+    ready=ready and all(any(c['type']=='QuotaReserved' and c['status']=='False'
+                           and 'preview.ccp.example/gpu' in c.get('message','')
+                           for c in i.get('status',{}).get('conditions',[])) for i in waiting)
+
+
 raise SystemExit(0 if ready else 1)
 PY
     then return; fi
@@ -59,14 +71,14 @@ PY
   done
 }
 kueue_observe kueue-first-admitted 1 1 0
-echo "Kueue admitted first pinned CCP Job with 125m CPU reservation"
+echo "Kueue admitted first pinned CCP Job with 125m CPU reservation and configured resource quota"
 
 native_curl -X POST -H 'Content-Type: application/json' -H 'Idempotency-Key: service-task-second' --data "${body/process-task/waiting-task}" "$native_url/api/v1/workloads" >"$WORK/native-second.json"
 wid=$(python -c 'import json,sys;print(json.load(open(sys.argv[1]))["workload_id"])' "$WORK/native-second.json")
 secondid=$wid
 wait_status CREATE "$CCP_BATCH_EVIDENCE/kueue-second-created.json"
 kueue_observe kueue-second-waiting 2 1 0
-echo "Second accepted CCP Job remains suspended while first owns the only CPU quota"
+echo "Second accepted CCP Job remains suspended while first owns the only bounded quota"
 
 # Recreate the service process, then cancel the admitted Job (not the
 # waiting Job). The exact CPU quota must move to the waiting workload.
@@ -91,7 +103,7 @@ for n in ('first','second'):
     assert len(x['allocations'])==1 and x['allocations'][0]['phase']=='RELEASING'
     assert {(o['operation_kind'],o['status']) for o in x['operations']}=={('CREATE','SUCCEEDED'),('DELETE','SUCCEEDED')}
 PY
-echo "Actual Kueue queue CPU reservation is zero after both cancellations; physical Allocation release not claimed"
+echo "Actual Kueue queue reservation is zero after both cancellations; physical Allocation release not claimed"
 native_stop
 cp "$WORK/native-service.log" "$CCP_BATCH_EVIDENCE/kueue-service-after-restart.log"
 kill "$kueue_pid"; wait "$kueue_pid"; kueue_pid=

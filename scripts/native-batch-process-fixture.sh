@@ -51,6 +51,8 @@ w=pathlib.Path(sys.argv[1])
 g=dict(Subject="spiffe://cluster.local/ns/compute-control-panel/sa/native-process-operator",TenantID="native-process-ci",ProjectID="native-project-process",ProviderID="native-provider-process",PoolID="native-pool-process",CapabilityDigest="")
 r=dict(ClusterNamespaceUID=os.environ["CCP_REAL_ROUTE_ANCHOR"],Namespace="ccp-route-test",NamespaceUID=os.environ["CCP_REAL_ROUTE_NS"],LocalQueueName="ccp-route-lq",LocalQueueUID=os.environ["CCP_REAL_ROUTE_LQ"],ClusterQueueName="ccp-route-cq",ClusterQueueUID=os.environ["CCP_REAL_ROUTE_CQ"],FlavorName="ccp-route-flavor",FlavorUID=os.environ["CCP_REAL_ROUTE_FLAVOR"])
 c=dict(TenantID=g["TenantID"],ProjectID=g["ProjectID"],ProviderID=g["ProviderID"],PoolID=g["PoolID"],Image=os.environ["CCP_PREVIEW_IMAGE"],ClassID="cpu-process",ClassRevision="v1",ServiceAccount="batch-preview",MaxCPUMilli=1000,MaxMemoryBytes=512*1024*1024,MaxAccelerators=0,MaxDurationSeconds=120,Route=r)
+if os.environ.get("CCP_KUEUE_GPU_FIXTURE")=="1":
+    c.update(ClassID="gpu-process",MaxAccelerators=1,Accelerator=dict(Vendor="nvidia",Model="A100",ResourceName="preview.ccp.example/gpu"),FlavorNodeLabels={"preview.ccp.example/gpu-model":"a100"})
 a=dict(Writer="system:serviceaccount:ccp-route-test:batch-writer",KueueController="system:serviceaccount:kueue-system:kueue-controller-manager",JobController="system:serviceaccount:kube-system:job-controller")
 cfg=dict(listen_address="127.0.0.1:"+sys.argv[2],database="ccp_preview_ci",journal_login="ccp_native_service_journal",directory_login="ccp_native_service_directory",journal_dsn_file=str(w/"native-journal.dsn"),directory_dsn_file=str(w/"native-directory.dsn"),binding_dsn_file=str(w/"native-binding.dsn"),trust_domain="cluster.local",server_cert_file=str(w/"native-server.crt"),server_key_file=str(w/"native-server.key"),client_ca_file=str(w/"native-ca.crt"),api_url=os.environ["CCP_REAL_ROUTE_API"],api_ca_file=str(w/"ca.crt"),route_token_file=str(w/"sa.token"),writer_token_file=str(w/"writer.token"),grant=g,**{"class":c},admission=a)
 (w/"native-config.json").write_text(json.dumps(cfg))
@@ -97,6 +99,10 @@ python - "$CCP_NATIVE_BATCH_CONFIG_FILE" "$WORK/native-job-probe.json" <<'PY'
 import json,sys
 x=json.load(open(sys.argv[1])); c=x["class"]; g=x["grant"];r=c["Route"]
 j={"apiVersion":"batch/v1","kind":"Job","metadata":{"name":"ccp-native-policy-probe","namespace":r["Namespace"],"annotations":{"compute-control-panel.io/batch-class":c["ClassID"],"compute-control-panel.io/batch-class-revision":c["ClassRevision"],"compute-control-panel.io/batch-class-digest":g["CapabilityDigest"]},"labels":{"kueue.x-k8s.io/queue-name":r["LocalQueueName"]}},"spec":{"suspend":True,"parallelism":1,"completions":1,"backoffLimit":0,"activeDeadlineSeconds":30,"template":{"spec":{"serviceAccountName":c["ServiceAccount"],"automountServiceAccountToken":False,"restartPolicy":"Never","containers":[{"name":"ccp-preview","image":c["Image"],"resources":{"requests":{"cpu":"125m","memory":"128Mi"},"limits":{"cpu":"125m","memory":"128Mi"}},"securityContext":{"runAsNonRoot":True,"allowPrivilegeEscalation":False,"capabilities":{"drop":["ALL"]},"seccompProfile":{"type":"RuntimeDefault"}}}]}}}}
+if c.get("Accelerator"):
+    resources=j["spec"]["template"]["spec"]["containers"][0]["resources"]
+    resources["requests"][c["Accelerator"]["ResourceName"]]=resources["limits"][c["Accelerator"]["ResourceName"]]="1"
+    j["spec"]["template"]["spec"]["nodeSelector"]=c["FlavorNodeLabels"]
 json.dump(j,open(sys.argv[2],"w"))
 PY
 for attempt in $(seq 1 10); do
@@ -116,6 +122,21 @@ for attempt in $(seq 1 20); do
   [ "$attempt" != 20 ] || { echo "native policy did not reject over-capacity dry-run"; exit 1; }
   sleep 1
 done
+if [ "${CCP_KUEUE_GPU_FIXTURE:-0}" = 1 ]; then
+  python - "$WORK/native-job-probe.json" "$WORK/native-gpu-wrong-model.json" "$WORK/native-gpu-overcap.json" <<'PY'
+import json,sys,copy
+j=json.load(open(sys.argv[1])); wrong=copy.deepcopy(j)
+wrong["spec"]["template"]["spec"]["nodeSelector"]["preview.ccp.example/gpu-model"]="foreign"
+json.dump(wrong,open(sys.argv[2],"w"))
+r=j["spec"]["template"]["spec"]["containers"][0]["resources"]
+r["requests"]["preview.ccp.example/gpu"]=r["limits"]["preview.ccp.example/gpu"]="2"
+json.dump(j,open(sys.argv[3],"w"))
+PY
+  for name in native-gpu-wrong-model native-gpu-overcap; do
+    if writer create --dry-run=server --validate=strict -f "$WORK/$name.json" >"$CCP_BATCH_EVIDENCE/$name.log" 2>&1; then echo "unsafe GPU placement/quantity admitted" >&2; exit 1; fi
+    grep -q 'native batch class admission denied' "$CCP_BATCH_EVIDENCE/$name.log"
+  done
+fi
 # A writer with mutation authority beyond create/get/delete must be rejected
 # even when class policies exist. Revoke the temporary test-only excess grant
 # before starting the actual process.
@@ -175,6 +196,18 @@ for attempt in $(seq 1 6); do
  sleep 1
 done
 body='{"api_version":"compute.platform/v1","project_id":"native-project-process","owner_ref":{"service":"compute-control-panel","resource_type":"batch-task","resource_id":"process-task"},"resources":{"cpu":"0.125","memory":"128Mi"}}'
+if [ "${CCP_KUEUE_GPU_FIXTURE:-0}" = 1 ]; then
+  body=$(python -c 'import json,sys;x=json.loads(sys.argv[1]); x["resources"]["accelerators"]=[{"vendor":"nvidia","model":"A100","count":1}];print(json.dumps(x,separators=(",",":")))' "$body")
+  for wrong in model count; do
+    bad=$(python -c 'import json,sys;x=json.loads(sys.argv[1]);x["resources"]["accelerators"][0][sys.argv[2]]="H100" if sys.argv[2]=="model" else 2; print(json.dumps(x))' "$body" "$wrong")
+    code=$(curl --silent --show-error --max-time 5 --cacert "$WORK/native-ca.crt" --cert "$WORK/native-client.crt" --key "$WORK/native-client.key" -o "$CCP_BATCH_EVIDENCE/native-gpu-request-$wrong.json" -w '%{http_code}' -X POST -H 'Content-Type: application/json' -H "Idempotency-Key: denied-gpu-$wrong" --data "$bad" "$native_url/api/v1/workloads")
+    [ "$code" = 403 ]
+  done
+  [ "$("$PG/psql" -X -At -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM compute_workloads WHERE tenant_id='native-process-ci'")" = 0 ]
+fi
+if [ "${CCP_KUEUE_GPU_FIXTURE:-0}" = 1 ]; then
+  k patch resourceflavor ccp-route-flavor --type=merge -p='{"spec":{"nodeLabels":{"preview.ccp.example/gpu-model":"foreign"}}}'
+fi
 native_curl -X POST -H 'Content-Type: application/json' -H 'Idempotency-Key: service-task-key' --data "$body" "$native_url/api/v1/workloads" >"$WORK/native-accept.json"
 wid=$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["workload_id"])' "$WORK/native-accept.json")
 wait_status(){
@@ -191,6 +224,18 @@ PY
  done
  cat "$out"; cat "$WORK/native-service.log"; return 1
 }
+if [ "${CCP_KUEUE_GPU_FIXTURE:-0}" = 1 ]; then
+  sleep 3
+  native_curl "$native_url/api/v1/workloads/$wid" >"$CCP_BATCH_EVIDENCE/native-gpu-drift-state.json"
+  k -n ccp-route-test get jobs -o json >"$CCP_BATCH_EVIDENCE/native-gpu-drift-jobs.json"
+  python - "$CCP_BATCH_EVIDENCE" <<'PY'
+import json,pathlib,sys
+d=pathlib.Path(sys.argv[1]); x=json.load(open(d/"native-gpu-drift-state.json"))
+assert len(x["operations"])==1 and x["operations"][0]["status"]=="PENDING" and x["operations"][0]["version"]==1
+assert not json.load(open(d/"native-gpu-drift-jobs.json"))["items"]
+PY
+  k patch resourceflavor ccp-route-flavor --type=merge -p='{"spec":{"nodeLabels":{"preview.ccp.example/gpu-model":"a100"}}}'
+fi
 wait_status CREATE "$WORK/native-created.json"
 k -n ccp-route-test get jobs -o json >"$WORK/native-job.json"
 python - "$WORK/native-job.json" "$WORK/native-invalid-job.json" <<'PY'
@@ -253,6 +298,15 @@ if controller create --dry-run=server --validate=strict -f "$WORK/native-invalid
   echo "mutated Pod admitted" >&2; exit 1
 fi
 grep -q 'native batch class admission denied' "$WORK/native-pod-denial.log"
+if [ "${CCP_KUEUE_GPU_FIXTURE:-0}" = 1 ]; then
+  python - "$WORK/native-pod-probe.json" "$WORK/native-gpu-wrong-pod.json" <<'PY'
+import json,sys
+p=json.load(open(sys.argv[1])); p["spec"]["nodeSelector"]["preview.ccp.example/gpu-model"]="foreign"
+json.dump(p,open(sys.argv[2],"w"))
+PY
+  if controller create --dry-run=server --validate=strict -f "$WORK/native-gpu-wrong-pod.json" >"$CCP_BATCH_EVIDENCE/native-gpu-wrong-pod.log" 2>&1; then echo "unsafe GPU Pod admitted" >&2; exit 1; fi
+  grep -q 'native batch class admission denied' "$CCP_BATCH_EVIDENCE/native-gpu-wrong-pod.log"
+fi
 if [ -n "${kueue_test_bin:-}" ]; then
   # Kueue runs this additional lifecycle against the same isolated API,
   # PostgreSQL and real native process. Do not execute the API-only path.

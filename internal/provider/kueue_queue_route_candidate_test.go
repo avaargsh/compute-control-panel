@@ -23,7 +23,7 @@ func TestKueueQueueRouteCandidatePinnedTLS(t *testing.T) {
 			for _, scenario := range []string{"exact_rotation", "wrong_cluster_anchor", "namespace_replaced", "namespace_terminating",
 				"local_replaced", "cluster_replaced", "wrong_route", "wrong_kind", "wrong_api_version", "queue_deleting",
 				"missing_resource_version", "changed_second_sweep", "anchor_changed_second_sweep", "forbidden",
-				"not_found", "redirect", "wrong_token", "invalid_pin", "canceled", "flavor_replaced", "wrong_flavor", "multiple_flavors", "multiple_groups", "flavor_drift", "flavor_deleting", "no_resource_groups"} {
+				"not_found", "redirect", "wrong_token", "invalid_pin", "canceled", "flavor_replaced", "wrong_flavor", "multiple_flavors", "multiple_groups", "flavor_drift", "flavor_placement_drift", "flavor_deleting", "no_resource_groups"} {
 				t.Run(scenario, func(t *testing.T) {
 					var reads, redirects atomic.Int32
 					var token atomic.Value
@@ -121,6 +121,11 @@ func TestKueueQueueRouteCandidatePinnedTLS(t *testing.T) {
 						case "/apis/" + apiVersion + "/resourceflavors/flavor-a":
 							obj["apiVersion"], obj["kind"] = apiVersion, "ResourceFlavor"
 							meta["name"], meta["uid"] = "flavor-a", "flavor-uid"
+							obj["spec"] = map[string]any{"nodeLabels": map[string]string{"gpu-model": "A100"}}
+							if scenario == "flavor_placement_drift" && n > 5 {
+								obj["spec"] = map[string]any{"nodeLabels": map[string]string{"gpu-model": "H100"}}
+							}
+
 							if scenario == "flavor_replaced" {
 								meta["uid"] = "foreign-uid"
 							}
@@ -176,7 +181,7 @@ func TestKueueQueueRouteCandidatePinnedTLS(t *testing.T) {
 						if err != nil || got.APIVersion != apiVersion || got.ClusterAnchor.UID != pin.ClusterNamespaceUID ||
 							got.Namespace.UID != pin.NamespaceUID || got.LocalQueue.UID != pin.LocalQueueUID ||
 							got.ClusterQueue.UID != pin.ClusterQueueUID || got.ResourceFlavor.UID != pin.FlavorUID || got.ReadStartedAt.IsZero() ||
-							got.ReadCompletedAt.Before(got.ReadStartedAt) || reads.Load() != 10 {
+							got.ReadCompletedAt.Before(got.ReadStartedAt) || got.FlavorPlacement != `{"gpu-model":"A100"}` || reads.Load() != 10 {
 							t.Fatalf("unexpected fixture route: %+v err=%v reads=%d", got, err, reads.Load())
 						}
 						if err := os.WriteFile(path, []byte("test-token-b"), 0600); err != nil {
@@ -199,5 +204,26 @@ func TestKueueQueueRouteCandidatePinnedTLS(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestBoundedFlavorPlacement(t *testing.T) {
+	for _, tt := range []struct{ raw, want string }{
+		{`{}`, ""},
+		{`{"nodeLabels":{},"nodeTaints":[],"tolerations":[]}`, ""},
+		{`{"nodeLabels":{"preview.ccp.example/gpu-model":"NVIDIA-A100","another":"x"}}`, `{"another":"x","preview.ccp.example/gpu-model":"NVIDIA-A100"}`},
+		{`{"nodeLabels":{"bad label":"x"}}`, "unsupported"},
+		{`{"nodeLabels":{"model":"x/y"}}`, "unsupported"},
+		{`{"nodeTaints":[{"key":"gpu","effect":"NoSchedule"}]}`, "unsupported"},
+		{`{"tolerations":[{"operator":"Exists"}]}`, "unsupported"},
+		{`{"topologyName":"gpu-topology"}`, "unsupported"},
+		{`{"unexpected":{}}`, "unsupported"},
+		{`null`, "unsupported"},
+		{"", "unsupported"},
+		{`{"nodeLabels":null}`, "unsupported"},
+	} {
+		if got := boundedFlavorPlacement(json.RawMessage(tt.raw)); got != tt.want {
+			t.Fatalf("flavor %s: got %q, want %q", tt.raw, got, tt.want)
+		}
 	}
 }

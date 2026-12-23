@@ -18,6 +18,10 @@ SHA
 # Optional actual Kueue controller integration (no kubelet or physical node).
 # Use the upstream vendored module at the exact reviewed release commit.
 kueue_test_bin=
+if [ "${CCP_KUEUE_GPU_FIXTURE:-0}" = 1 ] && [ -z "${CCP_KUEUE_TEST_SOURCE:-}" ]; then
+  echo 'GPU fixture requires actual Kueue controller source' >&2
+  exit 1
+fi
 if [ -n "${CCP_KUEUE_TEST_SOURCE:-}" ]; then
   [[ "${CCP_NATIVE_PROCESS_ONLY:-0}" == 1 ]] || { echo 'Kueue controller mode requires CCP_NATIVE_PROCESS_ONLY=1' >&2; exit 1; }
   [[ "$CCP_KUEUE_TEST_SOURCE" = /* ]]
@@ -233,7 +237,13 @@ spec:
   clusterQueue: ccp-route-cq
 YAML
 if [ -n "$kueue_test_bin" ]; then
-  k patch clusterqueue ccp-route-cq --type=json -p='[{"op":"replace","path":"/spec/resourceGroups/0/flavors/0/resources/0/nominalQuota","value":"125m"}]'
+  if [ "${CCP_KUEUE_GPU_FIXTURE:-0}" = 1 ]; then
+    # Synthetic extended resource; CPU and memory are deliberately plentiful.
+    k patch clusterqueue ccp-route-cq --type=json -p='[{"op":"replace","path":"/spec/resourceGroups/0/flavors/0/resources/2/nominalQuota","value":"1"}]'
+    k patch resourceflavor ccp-route-flavor --type=merge -p='{"spec":{"nodeLabels":{"preview.ccp.example/gpu-model":"a100"}}}'
+  else
+    k patch clusterqueue ccp-route-cq --type=json -p='[{"op":"replace","path":"/spec/resourceGroups/0/flavors/0/resources/0/nominalQuota","value":"125m"}]'
+  fi
 fi
 k -n ccp-route-test create token route-reader --duration=10m >"$WORK/sa.token"
 # Capture administrative pins separately. Token stays in disposable path.
