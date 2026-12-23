@@ -58,7 +58,8 @@ test ! -e "$bundle/migrations/tests"
 test ! -e "$bundle/.git"
 # The installed README must not require a source checkout for the Live guide.
 for guide in docs/product/LIVE-CONSOLE-LOCAL-QUICKSTART.md \
-  docs/product/DEMO-CONSOLE-QUICKSTART.md docs/security/CONSOLE-SESSION-V0.md; do
+  docs/product/DEMO-CONSOLE-QUICKSTART.md docs/security/CONSOLE-SESSION-V0.md \
+  docs/operations/NATIVE-BATCH-DEVELOPMENT.md; do
   cmp "$guide" "$bundle/$guide"
   grep -F "  ./$guide" "$bundle/SHA256SUMS"
 done

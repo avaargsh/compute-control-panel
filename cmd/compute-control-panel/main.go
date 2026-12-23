@@ -68,8 +68,8 @@ func main() {
 		return
 	}
 	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
-		fmt.Println("Usage: compute-control-panel [--version | --check-pool-database | --observe-nvidia | --observe-node-nvidia | --observe-node-gpu | --observe-metax | --observe-node-metax]")
-		fmt.Println("With no arguments, start the metadata/health listener.")
+		fmt.Println("Usage: compute-control-panel [--version | --serve-native-batch | --render-native-batch-admission | --native-batch-class-digest | --check-pool-database | --observe-nvidia | --observe-node-nvidia | --observe-node-gpu | --observe-metax | --observe-node-metax]")
+		fmt.Println("With no arguments, start the metadata/health listener.\n--serve-native-batch explicitly starts the loopback development mTLS API and native worker.\n--render-native-batch-admission emits required Kubernetes admission manifests; --native-batch-class-digest prints the immutable class digest.\nAll three use CCP_NATIVE_BATCH_CONFIG_FILE; credentials remain in separate files.")
 		fmt.Println("--check-pool-database validates candidate Pool database credentials and exits without listening.")
 		fmt.Println("Configure CCP_POOL_IDENTITY_DSN_FILE, CCP_POOL_READER_DSN_FILE, CCP_POOL_IDENTITY_LOGIN,")
 		fmt.Println("CCP_POOL_READER_LOGIN, CCP_POOL_DATABASE and CCP_POOL_HOST_ROUTES (required or not-required).")
@@ -91,17 +91,35 @@ func main() {
 	metaXStatus := len(args) == 2 && args[0] == "--observe-node-metax" && args[1] == "--status"
 	observeNodeMetaX := (len(args) == 1 && args[0] == "--observe-node-metax") || metaXStatus
 	checkPool := len(args) == 1 && args[0] == "--check-pool-database"
+	nativeBatch := len(args) == 1 && (args[0] == "--serve-native-batch" || args[0] == "--render-native-batch-admission" || args[0] == "--native-batch-class-digest")
 	htmlReport := len(args) == 2 && args[1] == "--html"
 	capabilityReport := len(args) == 2 && args[0] == "--observe-node-nvidia" && args[1] == "--capabilities"
 	observeNVIDIA := (len(args) == 1 || htmlReport) && args[0] == "--observe-nvidia"
 	observeNodeNVIDIA := (len(args) == 1 || htmlReport) && args[0] == "--observe-node-nvidia"
 	observeNodeGPU := (len(args) == 1 || htmlReport) && args[0] == "--observe-node-gpu"
-	if len(args) != 0 && !checkPool && !observeNVIDIA && !observeNodeNVIDIA && !observeNodeGPU && !capabilityReport && !observeMetaX && !observeNodeMetaX {
+	if len(args) != 0 && !nativeBatch && !checkPool && !observeNVIDIA && !observeNodeNVIDIA && !observeNodeGPU && !capabilityReport && !observeMetaX && !observeNodeMetaX {
 		slog.Error("unsupported arguments; use --help")
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if nativeBatch {
+		path := os.Getenv("CCP_NATIVE_BATCH_CONFIG_FILE")
+		var err error
+		switch args[0] {
+		case "--serve-native-batch":
+			err = runNativeBatch(ctx, path, slog.Default())
+		case "--render-native-batch-admission":
+			err = renderNativeBatchAdmission(path, os.Stdout)
+		case "--native-batch-class-digest":
+			err = nativeBatchClassDigest(path, os.Stdout)
+		}
+		if err != nil {
+			slog.Error("native batch command failed", "reason", nativeBatchFailureCode(err))
+			os.Exit(1)
+		}
+		return
+	}
 	if observeNodeMetaX {
 		if err := runNodeMetaXCapabilityObservation(ctx, os.Stdout, metaXStatus); err != nil {
 			logGPUObservationFailure("Node MetaX capability observation failed", err)

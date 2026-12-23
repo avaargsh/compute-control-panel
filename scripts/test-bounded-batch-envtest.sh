@@ -28,7 +28,9 @@ read -r API ETCD PEER <<<"$PORTS"
 epid=$!
 apid=
 pg_started=false
+native_pid=
 cleanup(){
+  if [ -n "${native_pid:-}" ]; then kill "$native_pid" 2>/dev/null || true; wait "$native_pid" 2>/dev/null || true; fi
   if $pg_started; then "$PG/pg_ctl" -D "$WORK/pg-data" -m fast -w stop || true; fi
   if [ -n "$apid" ]; then kill "$apid" 2>/dev/null || true; fi
   kill "$epid" 2>/dev/null || true
@@ -234,10 +236,8 @@ done
 for role in ccp_host_session_writer ccp_kueue_job_binding ccp_dra_receipt_ingest; do
   "$PG/psql" -X -v ON_ERROR_STOP=1 -c "CREATE ROLE $role LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
 done
-for migration in migrations/[0-9][0-9][0-9][0-9]_*.sql; do
-  echo "applying $migration"
-  "$PG/psql" -X -1 -v ON_ERROR_STOP=1 -f "$migration" >"$WORK/migration.log"
-done
+DATABASE_URL="postgres://agent@127.0.0.1:$PGPORT/postgres?sslmode=disable" MIGRATIONS_DIR="$CHECKOUT/migrations" "$GO" run ./cmd/migrate >"$WORK/migration.log" 2>&1
+"$PG/psql" -X -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM schema_migrations"
 "$PG/createdb" --template=postgres ccp_preview_ci
 export CCP_PREVIEW_CI_DSN="postgres://agent@127.0.0.1:$PGPORT/ccp_preview_ci?sslmode=disable"
 # Official pause index digest verified separately. No image is pulled/run.
@@ -253,6 +253,7 @@ writer get --raw /apis/kueue.x-k8s.io/v1beta2/namespaces/ccp-route-test/workload
 writer get --raw /api/v1/namespaces/ccp-route-test/pods
 k get nodes -o json | python -c 'import sys,json; assert not json.load(sys.stdin)["items"]'
 export CCP_BATCH_BINDING_DSN="postgres://ccp_kueue_job_binding@127.0.0.1:$PGPORT/ccp_preview_ci?sslmode=disable"
+if [ "${CCP_NATIVE_PROCESS_ONLY:-0}" != 1 ]; then
 "$GO" test -race -count=1 -v -run '^TestBoundedBatchJobRealDependencies$' ./internal/store/postgres | tee "$WORK/batch-test.log"
 grep -q '^--- PASS: TestBoundedBatchJobRealDependencies' "$WORK/batch-test.log"
 "$GO" test -race -count=1 -v -run '^TestNativeBatchRealMTLSLifecycle$' ./internal/httpapi | tee "$WORK/native-batch-test.log"
@@ -260,6 +261,11 @@ grep -q '^--- PASS: TestNativeBatchRealMTLSLifecycle' "$WORK/native-batch-test.l
 
 DATABASE_URL="$CCP_PREVIEW_CI_DSN" "$GO" test -race -count=1 -v -run '^Test(AcceptedCreateWakeupCandidatePostgres|CreateWakeupTransactionFenceCandidatePostgres|AcceptedCreateCallerCandidateConcurrentPG|AcceptedDeleteCallerCandidatePG|AcceptWorkloadDeleteAtomicAndReconcilesWithoutRelease)$' ./internal/store/postgres | tee "$WORK/wakeup-regression.log"
 grep -q '^--- PASS: TestCreateWakeupTransactionFenceCandidatePostgres' "$WORK/wakeup-regression.log"
+fi
+mkdir -p "$CCP_BATCH_EVIDENCE"
+export CCP_NATIVE_TEST_ISOLATED=yes
+source "$CHECKOUT/scripts/native-batch-process-fixture.sh"
+unset CCP_NATIVE_TEST_ISOLATED
 k get nodes -o json >"$WORK/nodes-after.json"
 k -n ccp-route-test get pods -o json >"$WORK/pods-after.json"
 k -n ccp-route-test get jobs -o json >"$WORK/jobs-after.json"
@@ -271,4 +277,7 @@ for name in ['nodes','pods','jobs']:
 print("no nodes, no Pods, no remaining Jobs")
 PYTEST
 mkdir -p "$CCP_BATCH_EVIDENCE"
-cp "$WORK/batch-test.log" "$WORK/native-batch-test.log" "$WORK/wakeup-regression.log" "$WORK/nodes-after.json" "$WORK/pods-after.json" "$WORK/jobs-after.json" "$CCP_BATCH_EVIDENCE/"
+cp "$WORK/nodes-after.json" "$WORK/pods-after.json" "$WORK/jobs-after.json" "$CCP_BATCH_EVIDENCE/"
+if [ "${CCP_NATIVE_PROCESS_ONLY:-0}" != 1 ]; then
+  cp "$WORK/batch-test.log" "$WORK/native-batch-test.log" "$WORK/wakeup-regression.log" "$CCP_BATCH_EVIDENCE/"
+fi

@@ -33,7 +33,7 @@ class ReleaseBundleTest(unittest.TestCase):
         self.write("scripts/collect-candidate-sbom.py", "import pathlib, sys\npathlib.Path(sys.argv[-1]).write_text('fixture SBOM only\\n')\n")
         self.write(".gitignore", "bin/\ndist/\n")
         self.write("scripts/save-gpu-observation.sh", "fixture\n")
-        for name in ("docs/operations/CANDIDATE-BUNDLE.md", "docs/product/LIVE-CONSOLE-LOCAL-QUICKSTART.md", "docs/product/DEMO-CONSOLE-QUICKSTART.md", "docs/security/CONSOLE-SESSION-V0.md", "native/nvml_probe/main.c", "native/nvml_probe/README.md", "migrations/0001_core.sql", "LICENSE", "NOTICE"):
+        for name in ("docs/operations/CANDIDATE-BUNDLE.md", "docs/product/LIVE-CONSOLE-LOCAL-QUICKSTART.md", "docs/product/DEMO-CONSOLE-QUICKSTART.md", "docs/security/CONSOLE-SESSION-V0.md", "docs/operations/NATIVE-BATCH-DEVELOPMENT.md", "native/nvml_probe/main.c", "native/nvml_probe/README.md", "migrations/0001_core.sql", "LICENSE", "NOTICE"):
             self.write(name, "fixture only\n")
         for name in verify.CHART_FILES:
             self.write(name, "fixture chart only\n")
