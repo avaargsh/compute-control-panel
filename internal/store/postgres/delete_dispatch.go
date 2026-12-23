@@ -72,14 +72,23 @@ func verifyAcceptedDeleteDispatch(ctx context.Context, tx *sql.Tx, current opera
 	if o.ID != current.ID || o.Version != current.Version || !sameOperationIntent(o, current) {
 		return ErrAcceptanceIncomplete
 	}
+	return checkAcceptedDeleteProjection(ctx, tx, current, allocationID, true)
+}
+
+// Use the same projection predicate for a read-only candidate and the
+// locked effect-time gate; a snapshot cannot replace the locked gate.
+func checkAcceptedDeleteProjection(ctx context.Context, tx *sql.Tx, current operation.Operation, allocationID string, lock bool) error {
 	var id string
-	err = tx.QueryRowContext(ctx, `SELECT a.allocation_id
+	query := `SELECT a.allocation_id
 		FROM public.compute_workloads w JOIN public.compute_allocations a
 		ON a.tenant_id=w.tenant_id AND a.workload_id=w.workload_id AND a.allocation_id=w.latest_allocation_id
 		WHERE w.tenant_id=$1 AND w.workload_id=$2 AND w.desired_generation=$3
 		AND w.desired_state='DELETE_REQUESTED' AND w.observed_phase='RELEASING'
-		AND a.allocation_id=$4 AND a.provider_id=$5 AND a.desired_generation=$6 AND a.phase='RELEASING'
-		FOR SHARE OF w,a`, current.TenantID, current.WorkloadID, int64(current.Generation),
+		AND a.allocation_id=$4 AND a.provider_id=$5 AND a.desired_generation=$6 AND a.phase='RELEASING'`
+	if lock {
+		query += " FOR SHARE OF w,a"
+	}
+	err := tx.QueryRowContext(ctx, query, current.TenantID, current.WorkloadID, int64(current.Generation),
 		allocationID, current.ProviderID, int64(current.Generation-1)).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return operation.ErrStale

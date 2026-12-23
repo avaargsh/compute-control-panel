@@ -30,6 +30,8 @@ type WorkloadMTLSDependencies struct {
 	Delete           WorkloadDeleteDependencies
 	// List is opt-in; nil retains the existing collection POST-only API.
 	List *WorkloadListDependencies
+	// Optional local candidate, isolated by exact Guard identity and tenant.
+	ProtectedComputeBindingCandidate *ProtectedComputeBindingCandidateOptions
 }
 
 // NewWorkloadMTLSServer prepares an explicitly configured HTTPS server, not
@@ -86,6 +88,19 @@ func NewWorkloadMTLSServer(ready *atomic.Bool, deps WorkloadMTLSDependencies, op
 		api.ServeHTTP(w, r)
 	})
 	mux := http.NewServeMux()
+	if deps.ProtectedComputeBindingCandidate != nil {
+		binding, err := NewProtectedComputeBindingCandidateHandler(*deps.ProtectedComputeBindingCandidate)
+		if err != nil {
+			return nil, err
+		}
+		mux.Handle(ProtectedComputeBindingCandidatePath, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !ready.Load() {
+				writeWorkloadAPIError(w, http.StatusServiceUnavailable, "AUTHORITY_UNAVAILABLE", "Workload API is not ready")
+				return
+			}
+			binding.ServeHTTP(w, r)
+		}))
+	}
 	mux.Handle("/api/v1/workloads", admit)
 	mux.Handle(workloadReadRoutePrefix, admit)
 	mux.Handle("/", Handler(ready))

@@ -5,17 +5,20 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/avaargsh/compute-control-panel/internal/store/postgres"
+	"github.com/avaargsh/compute-control-panel/internal/workloadintent"
 )
 
-type workloadIntentTestAuthorizer func(context.Context, WorkloadPrincipal, WorkloadCreateRequest, string) error
+type workloadIntentTestAuthorizer func(context.Context, WorkloadPrincipal, workloadintent.WorkloadCreateRequest, string) error
 
-func (f workloadIntentTestAuthorizer) AuthorizeCreate(ctx context.Context, p WorkloadPrincipal, r WorkloadCreateRequest, digest string) error {
+func (f workloadIntentTestAuthorizer) AuthorizeCreate(ctx context.Context, p WorkloadPrincipal, r workloadintent.WorkloadCreateRequest, digest string) error {
 	return f(ctx, p, r, digest)
 }
 
-type workloadIntentTestSelector func(context.Context, WorkloadPrincipal, WorkloadCreateRequest) (WorkloadProviderSelection, error)
+type workloadIntentTestSelector func(context.Context, WorkloadPrincipal, workloadintent.WorkloadCreateRequest) (WorkloadProviderSelection, error)
 
-func (f workloadIntentTestSelector) SelectProvider(ctx context.Context, p WorkloadPrincipal, r WorkloadCreateRequest) (WorkloadProviderSelection, error) {
+func (f workloadIntentTestSelector) SelectProvider(ctx context.Context, p WorkloadPrincipal, r workloadintent.WorkloadCreateRequest) (WorkloadProviderSelection, error) {
 	return f(ctx, p, r)
 }
 
@@ -23,11 +26,11 @@ func TestWorkloadCreateAuthorizationAndSelectionCannotMutateAcceptedIntent(t *te
 	principal, _, selector, repo := newAcceptanceFixture()
 	body := strings.Replace(validCreateBody(), `"compute_profile_ref":`,
 		`"authorization":{"guard_operation_id":"guard-001","permit_ref":"original","action_hash":"sha256:`+strings.Repeat("a", 64)+`","audience":"compute-control-panel"}, "compute_profile_ref":`, 1)
-	_, expectedBody, expectedDigest, err := decodeWorkloadCreate([]byte(body))
+	_, expectedBody, expectedDigest, err := postgres.DecodeWorkloadCreate([]byte(body))
 	if err != nil {
 		t.Fatal(err)
 	}
-	auth := workloadIntentTestAuthorizer(func(_ context.Context, p WorkloadPrincipal, r WorkloadCreateRequest, digest string) error {
+	auth := workloadIntentTestAuthorizer(func(_ context.Context, p WorkloadPrincipal, r workloadintent.WorkloadCreateRequest, digest string) error {
 		if digest != expectedDigest || r.Authorization == nil || r.Authorization.PermitRef != "original" {
 			t.Fatal("authorizer did not receive original intent")
 		}
@@ -37,7 +40,7 @@ func TestWorkloadCreateAuthorizationAndSelectionCannotMutateAcceptedIntent(t *te
 		r.Authorization.PermitRef = "auth-mutated"
 		return nil
 	})
-	selectProvider := workloadIntentTestSelector(func(_ context.Context, p WorkloadPrincipal, r WorkloadCreateRequest) (WorkloadProviderSelection, error) {
+	selectProvider := workloadIntentTestSelector(func(_ context.Context, p WorkloadPrincipal, r workloadintent.WorkloadCreateRequest) (WorkloadProviderSelection, error) {
 		if p.ProjectIDs[0] != "project-001" || r.ComputeProfileRef.Revision != "3" ||
 			r.Constraints.PoolSelector["capability"] != "gpu.h100" || r.Authorization != nil {
 			t.Fatal("selection received mutated or confidential authorization state")

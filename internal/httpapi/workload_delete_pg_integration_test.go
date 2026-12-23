@@ -447,6 +447,19 @@ func TestWorkloadDeleteRestrictedPostgres(t *testing.T) {
 		remove.ProviderID != providerID || remove.AllocationID != "" || remove.TargetResourceID != resourceID || remove.TargetResourceUID != resourceUID {
 		t.Fatalf("incorrect durable DELETE target: %v", err)
 	}
+	// Read the first caller only from protected internal persistence, not the
+	// returned HTTP payload or the current TLS connection.
+	var deleteEvent string
+	if err := admin.QueryRowContext(ctx, `SELECT event_id FROM public.compute_outbox_events WHERE tenant_id=$1 AND aggregate_id=$2 AND event_type='compute.operation.pending.v1'`, tenant, receipt.ComputeOperationID).Scan(&deleteEvent); err != nil {
+		t.Fatal(err)
+	}
+	caller, err := adminRepo.ReadAcceptedCallerCandidate(ctx, tenant, deleteEvent, operation.Delete)
+	if err != nil || caller.Subject != subject {
+		t.Fatalf("DELETE persisted first caller: %+v %v", caller, err)
+	}
+	if caller.RequestDigest == remove.RequestDigest || strings.Contains(string(deleted), subject) || strings.Contains(string(replay), subject) {
+		t.Fatal("wrong digest domain or provenance exposed in HTTP")
+	}
 	var creates, workloadCount, allocationCount int
 	if err := admin.QueryRowContext(ctx, `SELECT
 		(SELECT count(*) FROM public.compute_operations WHERE tenant_id=$1 AND operation_kind='CREATE'),

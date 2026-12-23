@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/avaargsh/compute-control-panel/internal/store/postgres"
+	"github.com/avaargsh/compute-control-panel/internal/workloadintent"
 )
 
 const (
@@ -139,7 +140,7 @@ func validProviderManageLabel(value string) bool {
 
 func readProviderManagementJSON(w http.ResponseWriter, r *http.Request, dst any, allowedFields ...string) bool {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxProviderManagementBody))
-	if err != nil || len(body) == 0 || validateWorkloadJSONTokens(body) != nil {
+	if err != nil || len(body) == 0 || workloadintent.ValidateJSONTokens(body) != nil {
 		writeWorkloadAPIError(w, http.StatusBadRequest, "INVALID_PROVIDER_REQUEST", "Invalid, ambiguous or oversized Provider JSON")
 		return false
 	}
@@ -185,7 +186,7 @@ func (h *providerManagementHandler) register(w http.ResponseWriter, r *http.Requ
 	}
 	if !validProviderManageID(request.ProviderID) || !validProviderManageLabel(request.ClusterScope) ||
 		!validProviderManageLabel(request.AdapterSource) || !validProviderManageLabel(request.AdapterVersion) ||
-		!validWorkloadDigest(request.CapabilityDigest) {
+		!workloadintent.ValidDigest(request.CapabilityDigest) {
 		writeWorkloadAPIError(w, http.StatusBadRequest, "INVALID_PROVIDER_REQUEST", "Invalid Provider registration identity or immutable fingerprint")
 		return
 	}

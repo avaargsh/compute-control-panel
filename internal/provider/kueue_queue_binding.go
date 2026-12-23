@@ -32,8 +32,14 @@ type kueueQueueObject struct {
 	Kind       string   `json:"kind"`
 	Metadata   kubeMeta `json:"metadata"`
 	Spec       struct {
-		QueueName    string `json:"queueName"`
-		ClusterQueue string `json:"clusterQueue"`
+		QueueName      string `json:"queueName"`
+		ClusterQueue   string `json:"clusterQueue"`
+		ResourceGroups []struct {
+			CoveredResources []string `json:"coveredResources"`
+			Flavors          []struct {
+				Name string `json:"name"`
+			} `json:"flavors"`
+		} `json:"resourceGroups"`
 	} `json:"spec"`
 }
 
@@ -111,17 +117,8 @@ func (r *KubernetesObservationReader) observeQueueBinding(
 	}) || wl.Spec.QueueName != q.LocalQueueName {
 		return reject()
 	}
-	localRef := refFromKube(local.Metadata)
-	if !validKubernetesRef(localRef) || localRef.Namespace != q.Job.Namespace ||
-		localRef.Name != q.LocalQueueName || localRef.UID != q.LocalQueueUID ||
-		local.Spec.ClusterQueue != q.ClusterQueueName {
-		return reject()
-	}
-	clusterRef := refFromKube(cluster.Metadata)
-	if clusterRef.Namespace != "" || clusterRef.Name != q.ClusterQueueName ||
-		clusterRef.UID != q.ClusterQueueUID || clusterRef.ResourceVersion == "" ||
-		clusterRef.ResourceVersion != strings.TrimSpace(clusterRef.ResourceVersion) ||
-		strings.ContainsRune(clusterRef.ResourceVersion, 0) {
+	localRef, clusterRef, err := validateKueueQueuePair(q.Job.Namespace, q.LocalQueueName, q.LocalQueueUID, q.ClusterQueueName, q.ClusterQueueUID, local, cluster)
+	if err != nil {
 		return reject()
 	}
 	// Re-list exact resources to fence name reuse, altered queue mappings, or
@@ -156,4 +153,23 @@ func (r *KubernetesObservationReader) observeQueueBinding(
 	return KueueQueueBindingEvidence{
 		Job: jobEvidence, Stage: stage, LocalQueue: localRef, ClusterQueue: clusterRef,
 	}, nil
+}
+
+// validateKueueQueuePair is the existing UID/name/namespace mapping predicate,
+// shared by the post-Job observer and the unmounted pre-Job route observation.
+func validateKueueQueuePair(namespace, localName, localUID, clusterName, clusterUID string, local, cluster kueueQueueObject) (KubernetesResourceRef, KubernetesResourceRef, error) {
+	localRef := refFromKube(local.Metadata)
+	if !validKubernetesRef(localRef) || localRef.Namespace != namespace ||
+		localRef.Name != localName || localRef.UID != localUID ||
+		local.Spec.ClusterQueue != clusterName {
+		return KubernetesResourceRef{}, KubernetesResourceRef{}, ErrInvalidKueueObservation
+	}
+	clusterRef := refFromKube(cluster.Metadata)
+	if clusterRef.Namespace != "" || clusterRef.Name != clusterName ||
+		clusterRef.UID != clusterUID || clusterRef.ResourceVersion == "" ||
+		clusterRef.ResourceVersion != strings.TrimSpace(clusterRef.ResourceVersion) ||
+		strings.ContainsRune(clusterRef.ResourceVersion, 0) {
+		return KubernetesResourceRef{}, KubernetesResourceRef{}, ErrInvalidKueueObservation
+	}
+	return localRef, clusterRef, nil
 }

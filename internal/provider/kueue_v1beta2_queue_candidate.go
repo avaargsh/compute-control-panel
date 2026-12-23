@@ -97,3 +97,11 @@ func (c *KueueV1Beta2QueueCandidate) ReadReleaseSnapshot(
 	}
 	return KueueV1Beta2ReleaseSnapshotCandidate{APIVersion: KueueAPIV1Beta2, Snapshot: got}, nil
 }
+
+// ReadRouteCandidate proves only the pinned pre-Job route at this API version.
+func (c *KueueV1Beta2QueueCandidate) ReadRouteCandidate(ctx context.Context, pin KueueQueueRoutePin) (KueueQueueRouteObservation, error) {
+	if c == nil || c.reader == nil || c.reader.kueueAPIVersion != KueueAPIV1Beta2 {
+		return KueueQueueRouteObservation{}, ErrInvalidKueueObservation
+	}
+	return c.reader.observeQueueRoute(ctx, pin)
+}

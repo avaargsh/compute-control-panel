@@ -3,18 +3,20 @@ package httpapi
 import (
 	"reflect"
 	"testing"
+
+	"github.com/avaargsh/compute-control-panel/internal/workloadintent"
 )
 
 func TestWorkloadIntentCopiesDetachMutableFields(t *testing.T) {
 	storage, duration := "1Gi", 60
-	request := WorkloadCreateRequest{
-		ComputeProfileRef: &WorkloadComputeProfileRef{ID: "profile", Revision: "3"},
-		Resources: &WorkloadResourcesRequest{
+	request := workloadintent.WorkloadCreateRequest{
+		ComputeProfileRef: &workloadintent.WorkloadComputeProfileRef{ID: "profile", Revision: "3"},
+		Resources: &workloadintent.WorkloadResourcesRequest{
 			CPU: "2", Memory: "8Gi", Storage: &storage,
-			Accelerators: []WorkloadAcceleratorRequest{{Vendor: "nvidia", Model: "H100", Count: 1}},
+			Accelerators: []workloadintent.WorkloadAcceleratorRequest{{Vendor: "nvidia", Model: "H100", Count: 1}},
 		},
-		Constraints:   &WorkloadConstraintsRequest{PoolSelector: map[string]string{"pool": "original"}, MaxDurationSeconds: &duration},
-		Authorization: &WorkloadAuthorizationRequest{PermitRef: "original"},
+		Constraints:   &workloadintent.WorkloadConstraintsRequest{PoolSelector: map[string]string{"pool": "original"}, MaxDurationSeconds: &duration},
+		Authorization: &workloadintent.WorkloadAuthorizationRequest{PermitRef: "original"},
 	}
 	// A synthetic struct exercises both optional branches; real HTTP requests
 	// still require exactly one profile or resources object.
@@ -35,7 +37,7 @@ func TestWorkloadIntentCopiesDetachMutableFields(t *testing.T) {
 		request.Authorization.PermitRef != "original" {
 		t.Fatal("dependency copy mutated the original authorized intent")
 	}
-	if got := cloneWorkloadCreateIntent(WorkloadCreateRequest{}); !reflect.DeepEqual(got, WorkloadCreateRequest{}) {
+	if got := cloneWorkloadCreateIntent(workloadintent.WorkloadCreateRequest{}); !reflect.DeepEqual(got, workloadintent.WorkloadCreateRequest{}) {
 		t.Fatal("copy changed absent optional values")
 	}
 	principal := WorkloadPrincipal{ProjectIDs: []string{"project"}}
