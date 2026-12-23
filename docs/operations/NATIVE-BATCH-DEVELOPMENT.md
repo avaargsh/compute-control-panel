@@ -18,8 +18,8 @@ admission policy.
 The repeatable Linux amd64 acceptance harness is
 `bash scripts/test-bounded-batch-envtest.sh`; see the source checkout’s docs/architecture/KUBERNETES-KUEUE-BOUNDARY.md for
 its verified test assets. It starts only disposable, loopback-bound
-PostgreSQL and Kubernetes API servers. No actual kubelet or Kueue manager is
-started by that harness. After verifying and extracting the revision-addressed
+PostgreSQL and Kubernetes API servers. No kubelet or physical node is started. By default the harness runs no Kueue
+manager; its optional real-controller mode is documented in the source checkout. After verifying and extracting the revision-addressed
 candidate bundle, run the same harness from the matching source checkout
 with CCP_NATIVE_PROCESS_ONLY=1 and CCP_NATIVE_EXTRACTED_BINARY set to the
 absolute path of its extracted bin/compute-control-panel. The harness

@@ -3,6 +3,7 @@ package provider
 import (
 	"bytes"
 	"context"
+	"crypto/sha1" // Kueue v0.21 non-security workload name suffix
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -175,7 +176,9 @@ func quantityCanonical(key, qty string) string {
 // exactBoundedBatchJob compares the COMPLETE Job spec, not a partial typed
 // projection that discards env, volumes, init containers, security fields or
 // arbitrary webhook mutations. Normalize only documented API-server defaults
-// and quantity formatting; Kueue may change suspension after acknowledgment.
+// and quantity formatting plus the four exact Kueue v0.21 pod-template
+// metadata fields observed on admission. They are not admission evidence.
+// Kueue may change suspension after acknowledgment.
 // Unknown changes are conflict/UNKNOWN, never proof of success.
 func (b *BoundedBatchCandidate) exactBoundedBatchJob(raw []byte, initial bool) bool {
 	got, ok := jsonObject(raw)
@@ -218,6 +221,24 @@ func (b *BoundedBatchCandidate) exactBoundedBatchJob(raw []byte, initial bool) b
 		"batch.kubernetes.io/controller-uid": uid, "controller-uid": uid,
 		"batch.kubernetes.io/job-name": b.job.Metadata.Name, "job-name": b.job.Metadata.Name,
 	}}
+	// Kueue v0.21 adds a deterministic workload annotation and three
+	// queue/podset labels to the admitted Job template. Do not discard arbitrary
+	// metadata: compare the complete original template or this exact variant.
+	// The SHA-1 suffix matches upstream jobframework's stable identifier; it
+	// is only a name, not a security digest or proof of reservation.
+	if !initial {
+		gotTemplateMeta := mapValue(mapValue(gotSpec, "template"), "metadata")
+		if gotTemplateMeta != nil && !reflect.DeepEqual(template["metadata"], gotTemplateMeta) {
+			hash := sha1.Sum([]byte("Job\nbatch\n" + b.job.Metadata.Name + "\n" + uid))
+			name := "job-" + b.job.Metadata.Name + "-" + fmt.Sprintf("%x", hash)[:5]
+			m := mapValue(template, "metadata")
+			m["annotations"] = map[string]any{"kueue.x-k8s.io/workload": name}
+			labels := mapValue(m, "labels")
+			labels["kueue.x-k8s.io/cluster-queue-name"] = b.route.ClusterQueueName
+			labels["kueue.x-k8s.io/local-queue-name"] = b.route.LocalQueueName
+			labels["kueue.x-k8s.io/podset"] = "main"
+		}
+	}
 	pod := mapValue(template, "spec")
 	pod["dnsPolicy"] = "ClusterFirst"
 	pod["schedulerName"] = "default-scheduler"
