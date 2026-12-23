@@ -109,8 +109,13 @@ import json,sys
 j=json.load(open(sys.argv[1]));r=j["spec"]["template"]["spec"]["containers"][0]["resources"];r["requests"]["cpu"]=r["limits"]["cpu"]="2"
 json.dump(j,open(sys.argv[2],"w"))
 PY
-if writer create --dry-run=server --validate=strict -f "$WORK/native-job-overcap.json" >"$WORK/native-job-overcap.log" 2>&1; then echo "over-capacity Job admitted" >&2; exit 1; fi
-grep -q 'native batch class admission denied' "$WORK/native-job-overcap.log"
+# A valid dry-run alone cannot establish that the admission cache has
+# loaded. No real workload request until the negative dry-run is denied.
+for attempt in $(seq 1 20); do
+  if ! writer create --dry-run=server --validate=strict -f "$WORK/native-job-overcap.json" >"$WORK/native-job-overcap.log" 2>&1 && grep -q 'native batch class admission denied' "$WORK/native-job-overcap.log"; then break; fi
+  [ "$attempt" != 20 ] || { echo "native policy did not reject over-capacity dry-run"; exit 1; }
+  sleep 1
+done
 # A writer with mutation authority beyond create/get/delete must be rejected
 # even when class policies exist. Revoke the temporary test-only excess grant
 # before starting the actual process.
@@ -248,6 +253,12 @@ if controller create --dry-run=server --validate=strict -f "$WORK/native-invalid
   echo "mutated Pod admitted" >&2; exit 1
 fi
 grep -q 'native batch class admission denied' "$WORK/native-pod-denial.log"
+if [ -n "${kueue_test_bin:-}" ]; then
+  # Kueue runs this additional lifecycle against the same isolated API,
+  # PostgreSQL and real native process. Do not execute the API-only path.
+  source "$CHECKOUT/scripts/native-batch-kueue-fixture.sh"
+  return
+fi
 # Restart the REAL service process. The next request uses the durable state,
 # and the automatic worker resolves and deletes the exact original Job.
 native_stop; mv "$WORK/native-service.log" "$WORK/native-service-first.log"; native_start; native_ready

@@ -1,8 +1,10 @@
 package provider
 
 import (
+	"crypto/sha1"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -73,5 +75,37 @@ func TestBoundedBatchRejectsUnsafeReadback(t *testing.T) {
 	unsuspended := strings.Replace(server, `"suspend":true`, `"suspend":false`, 1)
 	if b.exactBoundedBatchJob([]byte(unsuspended), true) || !b.exactBoundedBatchJob([]byte(unsuspended), false) {
 		t.Fatal("initial suspension vs later Kueue transition")
+	}
+	// Kueue 0.21 adds exactly four fields on admission; keep full spec
+	// comparison and reject any drift in queues, deterministic workload name,
+	// podset, or unrelated metadata. Metadata is not proof of admission.
+	obj, _ := jsonObject([]byte(unsuspended))
+	m := mapValue(mapValue(mapValue(obj, "spec"), "template"), "metadata")
+	h := sha1.Sum([]byte("Job\nbatch\n" + b.job.Metadata.Name + "\nuid1"))
+	workload := "job-" + b.job.Metadata.Name + "-" + fmt.Sprintf("%x", h)[:5]
+	m["annotations"] = map[string]any{"kueue.x-k8s.io/workload": workload}
+	l := mapValue(m, "labels")
+	l["kueue.x-k8s.io/cluster-queue-name"] = "cluster-a"
+	l["kueue.x-k8s.io/local-queue-name"] = "local-a"
+	l["kueue.x-k8s.io/podset"] = "main"
+	admitted, _ := json.Marshal(obj)
+	if !b.exactBoundedBatchJob(admitted, false) || b.exactBoundedBatchJob(admitted, true) {
+		t.Fatal("exact Kueue admitted template rejected or initial allowed")
+	}
+	for _, tc := range []struct{ name, from, to string }{
+		{"different workload", workload, "job-incorrect"},
+		{"different clusterqueue", `"cluster-a"`, `"cluster-other"`},
+		{"different localqueue", `"kueue.x-k8s.io/local-queue-name":"local-a"`, `"kueue.x-k8s.io/local-queue-name":"other"`},
+		{"different podset", `"kueue.x-k8s.io/podset":"main"`, `"kueue.x-k8s.io/podset":"other"`},
+		{"untrusted annotation", `"kueue.x-k8s.io/workload":`, `"other":"x","kueue.x-k8s.io/workload":`},
+		{"untrusted label", `"kueue.x-k8s.io/podset":`, `"other":"x","kueue.x-k8s.io/podset":`},
+		{"injected environment", `"imagePullPolicy":"IfNotPresent"`, `"env":[{"name":"X","value":"Y"}],"imagePullPolicy":"IfNotPresent"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := strings.Replace(string(admitted), tc.from, tc.to, 1)
+			if got == string(admitted) || !json.Valid([]byte(got)) || b.exactBoundedBatchJob([]byte(got), false) {
+				t.Fatal("drift accepted or invalid test mutation")
+			}
+		})
 	}
 }

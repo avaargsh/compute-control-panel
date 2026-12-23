@@ -15,6 +15,22 @@ fdf4d4d00257afb816e9c440594d155afa548fd54fa2a3eebb057b815d32203a  localqueues.ya
 f5c3ee56a832660294eb5ca06506674f1feed0a81046a9d81e5e155994d67a23  workloads.yaml
 SHA
 )
+# Optional actual Kueue controller integration (no kubelet or physical node).
+# Use the upstream vendored module at the exact reviewed release commit.
+kueue_test_bin=
+if [ -n "${CCP_KUEUE_TEST_SOURCE:-}" ]; then
+  [[ "${CCP_NATIVE_PROCESS_ONLY:-0}" == 1 ]] || { echo 'Kueue controller mode requires CCP_NATIVE_PROCESS_ONLY=1' >&2; exit 1; }
+  [[ "$CCP_KUEUE_TEST_SOURCE" = /* ]]
+  [[ "$(git -C "$CCP_KUEUE_TEST_SOURCE" rev-parse HEAD)" == 4a96ab96c2a68a43d735d70bf75d2d7f38f47b17 ]]
+  [[ -z "$(git -C "$CCP_KUEUE_TEST_SOURCE" status --porcelain --untracked-files=all)" ]]
+  # This is a test-only build; no changes to upstream files or CCP's go.mod.
+  kueue_build_dir=$(mktemp -d "$ROOT/kueue-build.XXXXXX")
+  kueue_test_bin="$kueue_build_dir/controller"
+  (
+    cd "$CCP_KUEUE_TEST_SOURCE"
+    GOTOOLCHAIN=local "${CCP_GO_BIN:?set Go 1.27.5 binary}" build -mod=vendor -p 4 -o "$kueue_test_bin" "$CHECKOUT/scripts/testdata/native-kueue-controller.go"
+  ) || { rm -rf "$kueue_build_dir"; exit 1; }
+fi
 WORK=$(mktemp -d "$ROOT/controlplane.XXXXXX")
 PORTS=$(python - <<'PY'
 import socket
@@ -29,7 +45,9 @@ epid=$!
 apid=
 pg_started=false
 native_pid=
+kueue_pid=
 cleanup(){
+  if [ -n "${kueue_pid:-}" ]; then kill "$kueue_pid" 2>/dev/null || true; wait "$kueue_pid" 2>/dev/null || true; fi
   if [ -n "${native_pid:-}" ]; then kill "$native_pid" 2>/dev/null || true; wait "$native_pid" 2>/dev/null || true; fi
   if $pg_started; then "$PG/pg_ctl" -D "$WORK/pg-data" -m fast -w stop || true; fi
   if [ -n "$apid" ]; then kill "$apid" 2>/dev/null || true; fi
@@ -42,6 +60,7 @@ cleanup(){
   kill -KILL "$epid" 2>/dev/null || true
   wait "$apid" "$epid" 2>/dev/null || true
   rm -rf "$WORK"
+  if [ -n "${kueue_build_dir:-}" ]; then rm -rf "$kueue_build_dir"; fi
 }
 trap cleanup EXIT
 cd "$WORK"
@@ -67,6 +86,16 @@ done
 k get --raw /readyz
 k version
 for resource in clusterqueues localqueues resourceflavors workloads; do k create -f "$ROOT/$resource.yaml"; done
+if [ -n "$kueue_test_bin" ]; then
+  for resource in admissionchecks cohorts workloadpriorityclasses topologies; do
+    k create -f "$CCP_KUEUE_TEST_SOURCE/config/components/crd/bases/kueue.x-k8s.io_${resource}.yaml"
+    for attempt in $(seq 1 45); do
+      if [ "$(k get "crd/$resource.kueue.x-k8s.io" -o jsonpath='{.status.conditions[?(@.type=="Established")].status}')" = True ]; then break; fi
+      [ "$attempt" != 45 ] || exit 1
+      sleep 1
+    done
+  done
+fi
 for resource in clusterqueues localqueues resourceflavors workloads; do k wait --for=condition=Established "crd/$resource.kueue.x-k8s.io" --timeout=45s; done
 k create namespace ccp-route-test
 k label namespace ccp-route-test pod-security.kubernetes.io/enforce=restricted
@@ -203,6 +232,9 @@ metadata:
 spec:
   clusterQueue: ccp-route-cq
 YAML
+if [ -n "$kueue_test_bin" ]; then
+  k patch clusterqueue ccp-route-cq --type=json -p='[{"op":"replace","path":"/spec/resourceGroups/0/flavors/0/resources/0/nominalQuota","value":"125m"}]'
+fi
 k -n ccp-route-test create token route-reader --duration=10m >"$WORK/sa.token"
 # Capture administrative pins separately. Token stays in disposable path.
 export CCP_REAL_ROUTE_API="https://127.0.0.1:$API" CCP_REAL_ROUTE_CA="$WORK/ca.crt" CCP_REAL_ROUTE_TOKEN="$WORK/sa.token"
