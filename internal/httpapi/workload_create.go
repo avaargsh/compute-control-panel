@@ -37,6 +37,8 @@ type WorkloadCreateAuthorizer interface {
 	// AuthorizeCreate must enforce service policy and, for protected Agent-originated
 	// actions, verify the Guard Permit against audience and the normalized request
 	// digest. It is called before provider selection or repository mutation.
+	// WorkloadAuthorizationCorrelation(ctx) exposes the stable CCP acceptance
+	// correlation for a future recovery-aware Guard adapter.
 	AuthorizeCreate(context.Context, WorkloadPrincipal, WorkloadCreateRequest, string) error
 }
 
@@ -198,7 +200,8 @@ func (h *WorkloadCreateHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 
 	// Authorization (including Guard Permit/action digest binding) precedes
 	// either replay lookup or provider resolution.
-	if err := h.deps.Authorizer.AuthorizeCreate(r.Context(), principal, request, requestDigest); err != nil {
+	authCtx := withWorkloadAuthorizationCorrelation(r.Context(), stableOperationIdempotencyKey(principal.TenantID, idempotencyKey))
+	if err := h.deps.Authorizer.AuthorizeCreate(authCtx, cloneWorkloadIntentPrincipal(principal), cloneWorkloadCreateIntent(request), requestDigest); err != nil {
 		writeWorkloadAPIError(w, http.StatusForbidden, "WORKLOAD_CREATE_DENIED", "The requested Workload is not authorized")
 		return
 	}
@@ -224,9 +227,9 @@ func (h *WorkloadCreateHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 
 	// Authorization references are consumed by the Authorizer only. Do not
 	// pass PermitRef/Guard metadata into Provider capacity-selection code.
-	providerRequest := request
+	providerRequest := cloneWorkloadCreateIntent(request)
 	providerRequest.Authorization = nil
-	selection, err := h.deps.ProviderSelector.SelectProvider(r.Context(), principal, providerRequest)
+	selection, err := h.deps.ProviderSelector.SelectProvider(r.Context(), cloneWorkloadIntentPrincipal(principal), providerRequest)
 	if err != nil || strings.TrimSpace(selection.ProviderID) == "" || strings.TrimSpace(selection.PoolID) == "" {
 		writeWorkloadAPIError(w, http.StatusServiceUnavailable, "NO_ELIGIBLE_PROVIDER", "No eligible Provider and Pool are currently available")
 		return
@@ -237,6 +240,10 @@ func (h *WorkloadCreateHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 		switch {
 		case errors.Is(err, postgres.ErrIdempotencyConflict):
 			writeWorkloadAPIError(w, http.StatusConflict, "IDEMPOTENCY_KEY_REUSED", "The Idempotency-Key is already bound to a different Workload request")
+		case errors.Is(err, postgres.ErrProviderDraining), errors.Is(err, postgres.ErrProviderNotRegistered):
+			// Selection is advisory until acceptance locks the Provider row.
+			// Missing registration or a concurrent Drain is ordinary unavailability.
+			writeWorkloadAPIError(w, http.StatusServiceUnavailable, "NO_ELIGIBLE_PROVIDER", "No eligible Provider and Pool are currently available")
 		case errors.Is(err, postgres.ErrInvalidRequest), errors.Is(err, operation.ErrInvalid):
 			writeWorkloadAPIError(w, http.StatusUnprocessableEntity, "INVALID_WORKLOAD_REQUEST", "The Workload request failed domain validation")
 		default:
@@ -391,7 +398,41 @@ func (h *WorkloadCreateHandler) accept(
 	return h.deps.Repository.AcceptWorkload(ctx, params)
 }
 
+// validateExactWorkloadAuthorizationKeys rejects case aliases that encoding/json
+// otherwise accepts, even with DisallowUnknownFields. The token validator
+// remains responsible for duplicate exact keys and nulls before decoding.
+func validateExactWorkloadAuthorizationKeys(body []byte) error {
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal(body, &root); err != nil {
+		return err
+	}
+	for key := range root {
+		if key != "authorization" && strings.EqualFold(key, "authorization") {
+			return errors.New("noncanonical authorization field")
+		}
+	}
+	raw, ok := root["authorization"]
+	if !ok {
+		return nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	for key := range fields {
+		switch key {
+		case "guard_operation_id", "permit_ref", "action_hash", "audience":
+		default:
+			return errors.New("unknown or noncanonical delegated authorization field")
+		}
+	}
+	return nil
+}
+
 func decodeWorkloadCreate(body []byte) (WorkloadCreateRequest, []byte, string, error) {
+	if err := validateExactWorkloadAuthorizationKeys(body); err != nil {
+		return WorkloadCreateRequest{}, nil, "", err
+	}
 	var request WorkloadCreateRequest
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
@@ -468,7 +509,11 @@ func validateWorkloadCreateRequest(request WorkloadCreateRequest) error {
 			}
 		}
 	}
-	if auth := request.Authorization; auth != nil {
+	return validateWorkloadAuthorization(request.Authorization)
+}
+
+func validateWorkloadAuthorization(auth *WorkloadAuthorizationRequest) error {
+	if auth != nil {
 		if strings.TrimSpace(auth.GuardOperationID) == "" || utf8.RuneCountInString(auth.GuardOperationID) > 256 ||
 			strings.TrimSpace(auth.PermitRef) == "" || utf8.RuneCountInString(auth.PermitRef) > 256 ||
 			!validWorkloadDigest(auth.ActionHash) ||

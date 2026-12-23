@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/avaargsh/compute-control-panel/internal/hostidentity"
@@ -14,13 +15,27 @@ type hostObserverQuery interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
+// missingHostObserverQuery rejects typed nil connections before invoking SQL.
+func missingHostObserverQuery(query hostObserverQuery) bool {
+	if query == nil {
+		return true
+	}
+	v := reflect.ValueOf(query)
+	switch v.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+		return v.IsNil()
+	default:
+		return false
+	}
+}
+
 // readRestrictedHostHeartbeat invokes only the candidate observer entrypoint.
 // The trusted service must independently authorize tenant/binding and provision
 // an execute-only connection. No raw-table or administrator fallback exists.
 // This remains unmounted until the candidate becomes a numbered migration.
 func readRestrictedHostHeartbeat(ctx context.Context, query hostObserverQuery, tenant string, binding hostidentity.Binding, maxAge time.Duration) (hostHeartbeatObservation, error) {
 	var zero hostHeartbeatObservation
-	if ctx == nil || query == nil || !validHostSessionIdentity(tenant, 256) ||
+	if ctx == nil || missingHostObserverQuery(query) || !validHostSessionIdentity(tenant, 256) ||
 		!validHostSessionBinding(binding) || maxAge <= 0 {
 		return zero, ErrHostSessionInvalid
 	}

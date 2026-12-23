@@ -19,6 +19,7 @@ func acceptanceFixture(t *testing.T, tenantID, workloadKey, operationKey, operat
 	request := json.RawMessage("{\"api_version\":\"compute.platform/v1\",\"project_id\":\"project-int-1\",\"resources\":{\"gpu_count\":1}}")
 	workloadID := "workload-accept-" + randomSuffix(t)
 	allocationID := "allocation-accept-" + randomSuffix(t)
+	providerID := "provider-accept-" + randomSuffix(t)
 	return AcceptWorkloadParams{
 		Workload: createParams(
 			tenantID,
@@ -29,14 +30,14 @@ func acceptanceFixture(t *testing.T, tenantID, workloadKey, operationKey, operat
 			"event-workload-accept-"+randomSuffix(t),
 		),
 		AllocationID: allocationID,
-		ProviderID:   "provider-fake-1",
+		ProviderID:   providerID,
 		PoolID:       "pool-h100",
 		Operation: operation.Operation{
 			ID:             "operation-accept-" + randomSuffix(t),
 			TenantID:       tenantID,
 			WorkloadID:     workloadID,
 			AllocationID:   allocationID,
-			ProviderID:     "provider-fake-1",
+			ProviderID:     providerID,
 			IdempotencyKey: operationKey,
 			RequestDigest:  "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 			Generation:     1,
@@ -48,6 +49,23 @@ func acceptanceFixture(t *testing.T, tenantID, workloadKey, operationKey, operat
 	}
 }
 
+// A test Provider is a registry record, not a claim about real GPU readiness.
+func registerAcceptanceProvider(t *testing.T, repo *Repository, ctx context.Context, providerID string) {
+	t.Helper()
+	p := providerRegistrationFixture(t)
+	p.ProviderID = providerID
+	if _, created, err := repo.RegisterProvider(ctx, p); err != nil || !created {
+		t.Fatalf("register acceptance fixture: created=%t err=%v", created, err)
+	}
+}
+
+func registeredAcceptanceFixture(t *testing.T, repo *Repository, ctx context.Context, tenantID, workloadKey, operationKey, operationEventID string) AcceptWorkloadParams {
+	t.Helper()
+	p := acceptanceFixture(t, tenantID, workloadKey, operationKey, operationEventID)
+	registerAcceptanceProvider(t, repo, ctx, p.ProviderID)
+	return p
+}
+
 func TestAcceptWorkloadCommitsWorkloadAllocationOperationAndEventsAtomically(t *testing.T) {
 	db := openIntegrationDB(t)
 	repo, err := NewRepository(db)
@@ -57,7 +75,7 @@ func TestAcceptWorkloadCommitsWorkloadAllocationOperationAndEventsAtomically(t *
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	params := acceptanceFixture(t, "tenant-accept-"+randomSuffix(t),
+	params := registeredAcceptanceFixture(t, repo, ctx, "tenant-accept-"+randomSuffix(t),
 		"workload-key-"+randomSuffix(t), "operation-key-"+randomSuffix(t),
 		"event-operation-"+randomSuffix(t))
 	accepted, created, err := repo.AcceptWorkload(ctx, params)
@@ -155,7 +173,7 @@ func TestGetWorkloadDetailsReturnsTenantScopedConsistentHistory(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	params := acceptanceFixture(t,
+	params := registeredAcceptanceFixture(t, repo, ctx,
 		"tenant-read-details-"+randomSuffix(t),
 		"workload-read-key-"+randomSuffix(t),
 		"operation-read-key-"+randomSuffix(t),
@@ -194,7 +212,7 @@ func TestAcceptWorkloadReplayReturnsStableIdentitiesAndEvents(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	params := acceptanceFixture(t, "tenant-accept-replay-"+randomSuffix(t),
+	params := registeredAcceptanceFixture(t, repo, ctx, "tenant-accept-replay-"+randomSuffix(t),
 		"workload-key-"+randomSuffix(t), "operation-key-"+randomSuffix(t),
 		"event-operation-"+randomSuffix(t))
 	first, created, err := repo.AcceptWorkload(ctx, params)
@@ -282,6 +300,9 @@ func TestAcceptWorkloadConcurrentReplayHasOneWinner(t *testing.T) {
 	var wg sync.WaitGroup
 	wg.Add(workers)
 	for i := 0; i < workers; i++ {
+		registerAcceptanceProvider(t, repo, ctx, fmt.Sprintf("%s-%d", base.ProviderID, i))
+	}
+	for i := 0; i < workers; i++ {
 		i := i
 		go func() {
 			defer wg.Done()
@@ -293,7 +314,7 @@ func TestAcceptWorkloadConcurrentReplayHasOneWinner(t *testing.T) {
 			params.Operation.WorkloadID = params.Workload.WorkloadID
 			params.Operation.AllocationID = params.AllocationID
 			params.OperationEventID = fmt.Sprintf("candidate-operation-event-%d-%s", i, randomSuffix(t))
-			params.ProviderID = fmt.Sprintf("provider-candidate-%d", i)
+			params.ProviderID = fmt.Sprintf("%s-%d", base.ProviderID, i)
 			params.PoolID = fmt.Sprintf("pool-candidate-%d", i)
 			params.Operation.ProviderID = params.ProviderID
 			results[i], created[i], errs[i] = repo.AcceptWorkload(ctx, params)
@@ -330,13 +351,13 @@ func TestAcceptWorkloadOutboxFailureRollsBackAllAcceptanceRows(t *testing.T) {
 
 	tenant := "tenant-accept-rollback-" + randomSuffix(t)
 	collisionEventID := "event-collision-" + randomSuffix(t)
-	first := acceptanceFixture(t, tenant,
+	first := registeredAcceptanceFixture(t, repo, ctx, tenant,
 		"workload-key-"+randomSuffix(t), "operation-key-"+randomSuffix(t), collisionEventID)
 	if _, created, err := repo.AcceptWorkload(ctx, first); err != nil || !created {
 		t.Fatalf("seed acceptance: created=%t err=%v", created, err)
 	}
 
-	second := acceptanceFixture(t, tenant,
+	second := registeredAcceptanceFixture(t, repo, ctx, tenant,
 		"workload-key-"+randomSuffix(t), "operation-key-"+randomSuffix(t), collisionEventID)
 	_, created, err := repo.AcceptWorkload(ctx, second)
 	if err == nil || created {
@@ -372,7 +393,7 @@ func TestOperationAllocationForeignKeyRejectsProviderAndGenerationMismatch(t *te
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	params := acceptanceFixture(t, "tenant-allocation-fk-"+randomSuffix(t),
+	params := registeredAcceptanceFixture(t, repo, ctx, "tenant-allocation-fk-"+randomSuffix(t),
 		"workload-key-"+randomSuffix(t), "operation-key-"+randomSuffix(t),
 		"event-operation-"+randomSuffix(t))
 	accepted, created, err := repo.AcceptWorkload(ctx, params)
@@ -473,4 +494,74 @@ func TestAcceptWorkloadRejectsPartialExistingAcceptance(t *testing.T) {
 	if !errors.Is(err, ErrAcceptanceIncomplete) {
 		t.Fatalf("partial historical acceptance error = %v, want ErrAcceptanceIncomplete", err)
 	}
+}
+
+// Historical CREATE recovery must attest both complete causal events, not
+// merely matching identifiers. An existing operation is not a retry grant.
+func TestCreateAcceptanceRecoveryRejectsCorruptCausalEvidence(t *testing.T) {
+	db := openIntegrationDB(t)
+	repo, _ := NewRepository(db)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	for _, tc := range []struct {
+		name     string
+		workload bool
+		update   string
+	}{
+		{"workload digest", true, `payload=jsonb_set(payload,'{request_digest}','"different"')`},
+		{"workload generation", true, `payload=jsonb_set(payload,'{desired_generation}','2')`},
+		{"operation digest", false, `payload=jsonb_set(payload,'{request_digest}','"different"')`},
+		{"operation provider", false, `payload=jsonb_set(payload,'{provider_id}','"different"')`},
+		{"operation kind", false, `payload=jsonb_set(payload,'{operation_kind}','"DELETE"')`},
+		{"operation generation", false, `payload=jsonb_set(payload,'{desired_generation}','2')`},
+		{"causation", false, `causation_id=NULL`},
+		{"correlation", false, `correlation_id='different-correlation'`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := registeredAcceptanceFixture(t, repo, ctx, "tenant-create-recovery-"+randomSuffix(t),
+				"workload-key-"+randomSuffix(t), "operation-key-"+randomSuffix(t),
+				"event-operation-"+randomSuffix(t))
+			first, created, err := repo.AcceptWorkload(ctx, p)
+			if err != nil || !created {
+				t.Fatalf("accept: %v %v", created, err)
+			}
+			lookup := AcceptanceLookup{
+				TenantID:                p.Workload.TenantID,
+				IdempotencyKey:          p.Workload.IdempotencyKey,
+				RequestDigest:           p.Workload.RequestDigest,
+				ProjectID:               p.Workload.ProjectID,
+				OwnerService:            p.Workload.OwnerService,
+				OwnerResourceType:       p.Workload.OwnerResourceType,
+				OwnerResourceID:         p.Workload.OwnerResourceID,
+				ComputeProfileID:        p.Workload.ComputeProfileID,
+				ComputeProfileRevision:  p.Workload.ComputeProfileRevision,
+				OperationIdempotencyKey: p.Operation.IdempotencyKey,
+				OperationRequestDigest:  p.Operation.RequestDigest,
+			}
+			restarted, _ := NewRepository(db)
+			got, found, err := restarted.GetAcceptanceByIdempotency(ctx, lookup)
+			if err != nil || !found || got.Operation.ID != first.Operation.ID {
+				t.Fatalf("exact recovery: %v %v", found, err)
+			}
+			eventID := first.OperationEventID
+			if tc.workload {
+				eventID = first.WorkloadEventID
+			}
+			if _, err := db.ExecContext(ctx, "UPDATE public.compute_outbox_events SET "+tc.update+" WHERE event_id=$1", eventID); err != nil {
+				t.Fatal(err)
+			}
+			if _, found, err := restarted.GetAcceptanceByIdempotency(ctx, lookup); found || !errors.Is(err, ErrAcceptanceIncomplete) {
+				t.Fatalf("corrupt CREATE recovered: %v %v", found, err)
+			}
+			if _, created, err := restarted.AcceptWorkload(ctx, p); created || !errors.Is(err, ErrAcceptanceIncomplete) {
+				t.Fatalf("corrupt CREATE replayed: %v %v", created, err)
+			}
+			var count int
+			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM public.compute_operations
+				WHERE tenant_id=$1 AND idempotency_key=$2`, p.Workload.TenantID, p.Operation.IdempotencyKey).Scan(&count); err != nil || count != 1 {
+				t.Fatalf("duplicate acceptance: %d %v", count, err)
+			}
+		})
+	}
+	t.Log("CCP_CREATE_CAUSAL_RECOVERY_CANDIDATE_PASS postgres=real effect=false permit=false")
 }

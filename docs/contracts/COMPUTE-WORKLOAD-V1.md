@@ -113,7 +113,7 @@ DELETE /api/v1/workloads/{workload_id}
 Idempotency-Key: compute-delete-<stable-opaque-id>
 ```
 
-DELETE records desired_state=DELETE_REQUESTED and returns 202. It does not report RELEASED because the API or Kubernetes accepted a deletion request. The caller waits for authoritative provider absence and applicable Kueue reservation release.
+DELETE requires authenticated service identity, a current Project grant, matching durable owner scope and injected owner/Guard authorization even on replay. The only optional body property is `authorization` (same shape as CREATE); Tenant, Project, Provider, Allocation, generation and target UID are resolved server-side. The staged handler persists a new generation and `desired_state=DELETE_REQUESTED`, marks the Workload and historical Allocation `RELEASING`, and returns 202 with `workload_id`, `desired_generation`, `desired_state`, `compute_operation_id` and `status_url`. Exact authorized retries reuse the receipt; changed intent conflicts. The handler is not mounted by default. It does not report RELEASED because the API or Kubernetes accepted a deletion request. The caller waits for authoritative provider absence and applicable Kueue reservation release.
 
 ## 4. Allocation reference
 
@@ -167,6 +167,12 @@ Errors use the platform envelope with code, message, retryable, correlation_id a
 - Same Compute Idempotency-Key + same request digest returns the same Workload/operation. Same key + different digest returns 409.
 - A provider retry reuses compute_operation_id, provider idempotency token and provider_request_digest. A changed target, payload or desired generation is a new operation only after prior ambiguity is resolved or safely fenced.
 
+### Protected compute adapter candidate (not a wire contract)
+
+The staged CCP internal candidate constructors revalidate the canonical CREATE or server-resolved DELETE intent against the supplied normalized request digest, the authenticated principal's project and owner scope, and the existing operation-scoped acceptance correlation. The Guard reference is copied as an unverified reference, not persisted with desired state and not used to derive the CCP digest.
+
+These constructors are not wired to an authorizer and do not grant or verify a Permit. They do not prove the correlation came from a trusted remote service. A future adapter must bind the entire resolved intent and original stable correlation to Guard's independently resolved ActionRequest and current authority. Guard owns the ActionHash; CCP owns its normalized request digest. A prefix conversion or historical claim lookup cannot authorize execution. The wire format, owner ratification, actual mTLS adapter, dual-ledger recovery, and effect-time checks remain blocked.
+
 ## 7. Event envelope
 
 Events use the platform envelope and at-least-once delivery:
@@ -196,12 +202,14 @@ Initial event types:
 | Event | Meaning |
 |---|---|
 | compute.workload.accepted.v1 | Workload, initial PENDING Allocation, bound CREATE ComputeOperation and acceptance intent durably committed |
+| compute.workload.delete_requested.v1 | New DELETE generation and RELEASING projections durably accepted; release not proven |
 | compute.workload.rejected.v1 | Request rejected before any provider dispatch |
 | compute.allocation.bound.v1 | Provider resource binding verified |
 | compute.allocation.observation-updated.v1 | New timestamped provider/Kubernetes/Kueue observation |
 | compute.allocation.releasing.v1 | Desired absence accepted; release not proven |
 | compute.allocation.released.v1 | Exact provider resource absence and applicable queue release verified |
-| compute.operation.pending.v1 | Durable CREATE operation intent is eligible for the dispatch worker |\n| compute.operation.unknown.v1 | Provider outcome ambiguous; reconciliation required |
+| compute.operation.pending.v1 | Durable accepted CREATE or DELETE intent is eligible for the dispatch worker, subject to applicable authorization and adapter fences |
+| compute.operation.unknown.v1 | Provider outcome ambiguous; reconciliation required |
 | compute.operation.reconciled.v1 | Compute UNKNOWN resolved with evidence |
 | compute.operation.manual-review.v1 | Automated provider reconciliation is unsafe |
 

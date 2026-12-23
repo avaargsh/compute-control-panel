@@ -1,0 +1,615 @@
+package postgres
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/avaargsh/compute-control-panel/internal/hostidentity"
+	"github.com/avaargsh/compute-control-panel/internal/observation"
+	"github.com/avaargsh/compute-control-panel/internal/operation"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+func TestFacilityShadowRejectsZeroReceipt(t *testing.T) {
+	if j, err := prepareJointShadow(observation.VerifiedFacilityAssessment{}); j != nil || !errors.Is(err, ErrThermalShadowUnproven) {
+		t.Fatalf("zero receipt: %+v %v", j, err)
+	}
+}
+
+// Same signed source-independent fixture for both independent bottlenecks.
+// The disposable PostgreSQL test is mandatory in CI; no hardware is queried.
+func TestFacilityShadowReservationPostgres(t *testing.T) {
+	if os.Getenv("CCP_THERMAL_SHADOW_DB_TEST") != "1" {
+		t.Skip("requires installed candidate schema in disposable database")
+	}
+	db := openIntegrationDB(t)
+	r, err := NewRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"power", "cooling", "thermal-only"} {
+		t.Run(mode, func(t *testing.T) {
+			checkFacilityShadowReservation(t, db, r, mode)
+		})
+	}
+	if t.Failed() {
+		return
+	}
+	t.Log("facility_shadow_decision=PASS postgres=real declared=classified ledger=classified unknown=fail_closed exact_replay=true lock_expiry=unknown no_write=true production_gate=false")
+	t.Log("facility_shadow_manifest=PASS postgres=real late_power=denied late_cooling=denied legacy_cooling=denied accounting=unchanged")
+	t.Log("facility_shadow_recovery=PASS postgres=real scopes=exact lineage=exact malformed_history=denied expired_holds=retained lifecycle_change=retained readonly=true physical_use=false")
+	t.Log("facility_shadow=PASS postgres=real signatures=real power_bottleneck=1 cooling_bottleneck=1 atomic_rollback=true lock_expiry=denied expired_holds=retained replay=immutable thermal_bypass=denied production_gate=false")
+}
+
+func checkFacilityShadowReservation(t *testing.T, db *sql.DB, r *Repository, mode string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	dbNow := func() time.Time {
+		t.Helper()
+		var now time.Time
+		if err := db.QueryRowContext(ctx, "SELECT pg_catalog.clock_timestamp()").Scan(&now); err != nil {
+			t.Fatal(err)
+		}
+		return now
+	}
+	facility := "joint-" + randomSuffix(t)
+	powerCap, coolingCap := int64(30000), int64(30000)
+	if mode == "power" {
+		powerCap = 12000
+	} else if mode == "cooling" {
+		coolingCap = 10500
+	}
+	limits := []observation.PowerBudgetLimit{
+		{Scope: observation.PowerConstraintScope{Kind: observation.PowerConstraintFacility}, EnvelopeWatts: 100000},
+		{Scope: observation.PowerConstraintScope{Kind: observation.PowerConstraintDomain, ID: "shared-feed"}, EnvelopeWatts: powerCap + 1000, CommittedWatts: 1000},
+	}
+	thermalLimits := []observation.ThermalBudgetLimit{
+		{Scope: observation.ThermalConstraintScope{Kind: observation.ThermalConstraintFacility}, EnvelopeWatts: 100000},
+		{Scope: observation.ThermalConstraintScope{Kind: observation.ThermalConstraintCDU, SourceID: "shared-source", CDUID: "shared"}, EnvelopeWatts: coolingCap + 1000, CommittedWatts: 1000},
+	}
+	type plan struct {
+		binding observation.ThermalAllocationBinding
+		host    hostidentity.ObservationScope
+	}
+	plans := make([]plan, 4)
+	var routes []observation.FacilityHostRoute
+	var domains []string
+	for i := range plans {
+		p := registeredAcceptanceFixture(t, r, ctx, "tenant-joint-"+randomSuffix(t), "wk-"+randomSuffix(t), "op-"+randomSuffix(t), "ev-"+randomSuffix(t))
+		got, created, err := r.AcceptWorkload(ctx, p)
+		if err != nil || !created {
+			t.Fatalf("accept fixture %t %v", created, err)
+		}
+		scope := observation.ThermalAllocationScope{TenantID: got.Workload.TenantID, ProjectID: got.Workload.ProjectID, WorkloadID: got.Workload.WorkloadID,
+			AllocationID: got.Allocation.AllocationID, ProviderID: got.Allocation.ProviderID, PoolID: got.Allocation.PoolID}
+		b, err := r.ReadThermalAllocationCandidate(ctx, scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		host := hostidentity.ObservationScope{TenantID: scope.TenantID, ProviderID: scope.ProviderID, HostID: fmt.Sprintf("host-%d", i), ClusterScope: "cluster-a", NodeUID: fmt.Sprintf("node-%d", i)}
+		plans[i] = plan{b, host}
+		rack, domain := fmt.Sprintf("rack-%d", i), fmt.Sprintf("domain-%d", i)
+		domains = append(domains, domain)
+		reader, err := observation.NewRedfishReader(observation.RedfishConfig{Endpoint: fmt.Sprintf("https://joint-bmc-%d.example.invalid", i), SourceID: fmt.Sprintf("bmc-%d", i),
+			ChassisID: "1", Roots: x509.NewCertPool(), Username: "fixture", Password: "fixture", TTL: time.Minute})
+		if err != nil {
+			t.Fatal(err)
+		}
+		routes = append(routes, observation.FacilityHostRoute{Host: host, FacilityID: facility, RackID: rack, PowerDomainIDs: []string{"shared-feed"}, CoolingDomainIDs: []string{domain}, Redfish: reader})
+		limits = append(limits, observation.PowerBudgetLimit{Scope: observation.PowerConstraintScope{Kind: observation.PowerConstraintRack, ID: rack}, EnvelopeWatts: 30000})
+		thermalLimits = append(thermalLimits, observation.ThermalBudgetLimit{Scope: observation.ThermalConstraintScope{Kind: observation.ThermalConstraintDomain, DomainID: domain}, EnvelopeWatts: 30000})
+	}
+	cdu, err := observation.NewCDURedfishReader(observation.CDURedfishConfig{Endpoint: "https://joint-cdu.example.invalid", SourceID: "shared-source", CDUID: "shared", Roots: x509.NewCertPool(), Username: "fixture", Password: "fixture", TTL: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	topology, err := observation.NewFacilityTopology("topology-1", routes, []observation.FacilityCDURoute{{FacilityID: facility, CoolingDomainIDs: domains, Redfish: cdu}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	topologyDigest, err := topology.BudgetTopologyDigest(facility)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := dbNow()
+	key := func(authority, id string) (observation.ThermalSignerPolicy, ed25519.PrivateKey) {
+		t.Helper()
+		pub, private, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return observation.ThermalSignerPolicy{AuthorityID: authority, KeyID: id, PublicKey: pub, ValidFrom: now.Add(-time.Minute), ValidUntil: now.Add(5 * time.Minute), MaxAge: 5 * time.Minute}, private
+	}
+	pbPolicy, pbKey := key("power-owner", "power-key")
+	pdPolicy, pdKey := key("power-profile-owner", "power-demand-key")
+	cbPolicy, cbKey := key("cooling-owner", "cooling-key")
+	cdPolicy, cdKey := key("cooling-profile-owner", "cooling-demand-key")
+	powerBudget := observation.PowerBudgetClaim{KeyID: pbPolicy.KeyID, TopologySHA256: topologyDigest,
+		Snapshot: observation.PowerBudgetSnapshot{TopologyRevision: "topology-1", FacilityID: facility, BudgetRevision: "power-1", AuthorityID: pbPolicy.AuthorityID, EvidenceID: "power-budget",
+			ObservedAt: now.Add(-time.Second), ExpiresAt: now.Add(4 * time.Minute), Limits: limits}}
+	coolingBudget := observation.ThermalBudgetClaim{KeyID: cbPolicy.KeyID,
+		Snapshot: observation.ThermalBudgetSnapshot{TopologyRevision: "topology-1", FacilityID: facility, BudgetRevision: "cooling-1", AuthorityID: cbPolicy.AuthorityID, EvidenceID: "cooling-budget",
+			ObservedAt: now.Add(-time.Second), ExpiresAt: now.Add(4 * time.Minute), Limits: thermalLimits}}
+	longExpiry := now.Add(3 * time.Minute)
+	sign := func(i int, power, heat int64, powerExpires time.Time, pb observation.PowerBudgetClaim) observation.VerifiedFacilityAssessment {
+		t.Helper()
+		cbb, err := observation.ThermalBudgetSigningBytes(coolingBudget)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cd := observation.ThermalDemandClaim{KeyID: cdPolicy.KeyID, Allocation: plans[i].binding, BudgetSHA256: testDigest(cbb),
+			Demand: observation.ThermalDemand{TopologyRevision: "topology-1", FacilityID: facility, DemandRevision: fmt.Sprintf("plan-%d", i), AuthorityID: cdPolicy.AuthorityID, EvidenceID: "heat-profile",
+				ObservedAt: now.Add(-time.Second), ExpiresAt: longExpiry, Hosts: []observation.HostThermalDemand{{Host: plans[i].host, UpperWatts: heat}}}}
+		cdb, err := observation.ThermalDemandSigningBytes(cd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pbb, err := observation.PowerBudgetSigningBytes(pb)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pd := observation.PowerDemandClaim{KeyID: pdPolicy.KeyID, Allocation: plans[i].binding, BudgetSHA256: testDigest(pbb), CoolingBudgetSHA256: testDigest(cbb), CoolingDemandSHA256: testDigest(cdb),
+			Demand: observation.PowerDemand{TopologyRevision: "topology-1", FacilityID: facility, DemandRevision: cd.Demand.DemandRevision, AuthorityID: pdPolicy.AuthorityID, EvidenceID: "power-profile",
+				ObservedAt: now.Add(-time.Second), ExpiresAt: powerExpires, Hosts: []observation.HostPowerDemand{{Host: plans[i].host, UpperWatts: power}}}}
+		pdb, err := observation.PowerDemandSigningBytes(pd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := topology.AssessSignedFacilityBudget(dbNow(),
+			observation.SignedPowerEvidence{Budget: pb, Demand: pd, BudgetSignature: ed25519.Sign(pbKey, pbb), DemandSignature: ed25519.Sign(pdKey, pdb)},
+			observation.PowerEvidencePolicy{TopologySHA256: topologyDigest, BudgetRevision: pb.Snapshot.BudgetRevision, Budget: pbPolicy, Demand: pdPolicy},
+			observation.SignedCoolingEvidence{Budget: coolingBudget, Demand: cd, BudgetSignature: ed25519.Sign(cbKey, cbb), DemandSignature: ed25519.Sign(cdKey, cdb)},
+			observation.ThermalEvidencePolicy{FacilityID: facility, TopologyRevision: "topology-1", BudgetRevision: coolingBudget.Snapshot.BudgetRevision, DemandRevision: cd.Demand.DemandRevision,
+				Allocation: plans[i].binding, Budget: cbPolicy, Demand: cdPolicy})
+		if err != nil {
+			t.Fatalf("signed fixture: %v", err)
+		}
+		return v
+	}
+	deny := func(v observation.VerifiedFacilityAssessment, want error) {
+		t.Helper()
+		if created, err := r.ReserveFacilityShadowCandidate(ctx, v); created || !errors.Is(err, want) {
+			t.Fatalf("joint denial %t %v want %v", created, err, want)
+		}
+	}
+	preview := func(v observation.VerifiedFacilityAssessment, verdict FacilityShadowVerdict, reason FacilityShadowReason, wantErr error) {
+		t.Helper()
+		got, err := r.EvaluateFacilityShadowCandidate(ctx, v)
+		if got.Verdict != verdict || got.Reason != reason || !errors.Is(err, wantErr) {
+			t.Fatalf("preview %+v err=%v; want %s %s %v", got, err, verdict, reason, wantErr)
+		}
+		if verdict == FacilityShadowUnknown {
+			if got != (FacilityShadowDecision{Verdict: verdict, Reason: reason}) {
+				t.Fatalf("UNKNOWN leaked unproven evidence %+v", got)
+			}
+		} else if got.Binding != v.Allocation() || got.Digests != v.Digests() ||
+			got.FacilityID != facility || got.EvaluatedAt.IsZero() || !v.FreshAt(got.EvaluatedAt) ||
+			!got.EvaluatedAt.Before(got.EvidenceExpiresAt) || got.EvidenceExpiresAt.After(v.Assessment().ExpiresAt) {
+			t.Fatalf("preview lost current evidence binding %+v", got)
+		}
+	}
+	counts := func(want int, power, heat int64) {
+		t.Helper()
+		var holds, joint, coolingRows, powerRows int
+		var p, c int64
+		if err := db.QueryRowContext(ctx, `SELECT
+			(SELECT count(*) FROM ccp_thermal_shadow_candidate.reservations WHERE facility_id=$1),
+			(SELECT count(*) FROM ccp_thermal_shadow_candidate.joint_evidence WHERE facility_id=$1),
+			(SELECT count(*) FROM ccp_thermal_shadow_candidate.charges WHERE facility_id=$1),
+			(SELECT count(*) FROM ccp_thermal_shadow_candidate.power_charges WHERE facility_id=$1),
+			(SELECT COALESCE(sum(watts),0) FROM ccp_thermal_shadow_candidate.power_charges WHERE facility_id=$1 AND scope_kind='power-domain'),
+			(SELECT COALESCE(sum(watts),0) FROM ccp_thermal_shadow_candidate.charges WHERE facility_id=$1 AND scope_kind='cdu')`, facility).Scan(&holds, &joint, &coolingRows, &powerRows, &p, &c); err != nil {
+			t.Fatal(err)
+		}
+		if holds != want || joint != want || coolingRows != 3*want || powerRows != 3*want || p != power || c != heat {
+			t.Fatalf("joint accounting holds=%d joint=%d charges=%d/%d watts=%d/%d want %d/%d/%d", holds, joint, powerRows, coolingRows, p, c, want, power, heat)
+		}
+	}
+
+	v0, v1 := sign(0, 8000, 7000, longExpiry, powerBudget), sign(1, 8000, 7000, longExpiry, powerBudget)
+	if v0.Assessment().Outcome != observation.FacilityBudgetWithinDeclared || v1.Assessment().Outcome != observation.FacilityBudgetWithinDeclared {
+		t.Fatal("concurrent demands must independently fit")
+	}
+	deny(v0, ErrThermalShadowUnproven)
+	preview(v0, FacilityShadowUnknown, FacilityShadowEvidenceUnproven, ErrThermalShadowUnproven)
+	preview(observation.VerifiedFacilityAssessment{}, FacilityShadowUnknown, FacilityShadowEvidenceUnproven, ErrThermalShadowUnproven)
+	// Use a separately closed database handle, not the fixture connection.
+	closed := openIntegrationDB(t)
+	closedRepo, err := NewRepository(closed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := closed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := closedRepo.EvaluateFacilityShadowCandidate(ctx, v0); err == nil ||
+		got != (FacilityShadowDecision{Verdict: FacilityShadowUnknown, Reason: FacilityShadowStorageFailure}) {
+		t.Fatalf("storage outage preview %+v %v", got, err)
+	}
+	if got, err := r.InspectFacilityShadowHold(ctx, v0.Allocation().Scope, facility); !errors.Is(err, ErrFacilityShadowInspectUnproven) || !reflect.DeepEqual(got, FacilityShadowHoldStatus{}) {
+		t.Fatalf("missing joint hold %+v %v", got, err)
+	}
+	d := v0.Digests()
+	if mode == "thermal-only" {
+		if _, err := db.ExecContext(ctx, `INSERT INTO ccp_thermal_shadow_candidate.facility_budgets
+			(facility_id,topology_revision,budget_revision,budget_sha256,expires_at) VALUES($1,'topology-1','cooling-1',$2,$3)`, facility, d.CoolingBudgetSHA256, coolingBudget.Snapshot.ExpiresAt); err != nil {
+			t.Fatal(err)
+		}
+		deny(v0, ErrThermalShadowUnproven)
+		preview(v0, FacilityShadowUnknown, FacilityShadowEvidenceUnproven, ErrThermalShadowUnproven)
+		counts(0, 0, 0)
+		if created, err := r.ReserveThermalShadowCandidate(ctx, v0.CoolingEvidence()); !created || err != nil {
+			t.Fatalf("legacy thermal-only hold %t %v", created, err)
+		}
+		legacy, err := r.InspectThermalShadowHold(ctx, v0.Allocation().Scope, facility)
+		if err != nil || !legacy.Held {
+			t.Fatalf("legacy hold read %+v %v", legacy, err)
+		}
+		if got, err := r.InspectFacilityShadowHold(ctx, v0.Allocation().Scope, facility); !errors.Is(err, ErrFacilityShadowInspectUnproven) || !reflect.DeepEqual(got, FacilityShadowHoldStatus{}) {
+			t.Fatalf("thermal-only hold returned as joint %+v %v", got, err)
+		}
+		assertLateFacilityChargeDenied(t, ctx, db, facility, v0.Allocation().Scope.AllocationID, false)
+		if got, err := r.InspectThermalShadowHold(ctx, v0.Allocation().Scope, facility); err != nil || !reflect.DeepEqual(legacy, got) {
+			t.Fatalf("legacy hold after late insertion attempt %+v %v", got, err)
+		}
+		return
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO ccp_thermal_shadow_candidate.facility_budgets
+		(facility_id,topology_revision,budget_revision,budget_sha256,expires_at,joint_topology_sha256,power_budget_revision,power_budget_sha256,power_expires_at)
+		VALUES($1,'topology-1','cooling-1',$2,$3,$4,'power-1',$5,$6)`, facility, d.CoolingBudgetSHA256, coolingBudget.Snapshot.ExpiresAt,
+		d.TopologySHA256, d.PowerBudgetSHA256, powerBudget.Snapshot.ExpiresAt); err != nil {
+		t.Fatal(err)
+	}
+	if created, err := r.ReserveThermalShadowCandidate(ctx, v0.CoolingEvidence()); created || !errors.Is(err, ErrThermalShadowUnproven) {
+		t.Fatalf("thermal-only bypass %t %v", created, err)
+	}
+	changed := powerBudget
+	changed.Snapshot.Limits = slices.Clone(powerBudget.Snapshot.Limits)
+	changed.Snapshot.Limits[0].EnvelopeWatts++
+	deny(sign(0, 8000, 7000, longExpiry, changed), ErrThermalShadowUnproven)
+	deny(sign(2, 30001, 1, longExpiry, powerBudget), ErrThermalShadowExceeded)
+	deny(sign(2, 1, 30001, longExpiry, powerBudget), ErrThermalShadowExceeded)
+	preview(sign(0, 8000, 7000, longExpiry, changed), FacilityShadowUnknown, FacilityShadowEvidenceUnproven, ErrThermalShadowUnproven)
+	preview(sign(2, 30001, 1, longExpiry, powerBudget), FacilityShadowDeny, FacilityShadowDeclaredPower, nil)
+	preview(sign(2, 1, 30001, longExpiry, powerBudget), FacilityShadowDeny, FacilityShadowDeclaredCooling, nil)
+	preview(sign(2, 30001, 30001, longExpiry, powerBudget), FacilityShadowDeny, FacilityShadowDeclaredBoth, nil)
+	preview(v0, FacilityShadowPass, FacilityShadowFits, nil)
+	preview(v1, FacilityShadowPass, FacilityShadowFits, nil) // neither preview has spent capacity
+	counts(0, 0, 0)
+	// Prohibit even rolled-back DML: a SHARE table lock admits the read and
+	// row-lock queries, but blocks INSERT/UPDATE/DELETE. An attempted write
+	// would time out, not produce PASS.
+	func() {
+		guard, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer guard.Rollback()
+		if _, err := guard.ExecContext(ctx, `LOCK TABLE
+			ccp_thermal_shadow_candidate.facility_budgets, ccp_thermal_shadow_candidate.reservations,
+			ccp_thermal_shadow_candidate.charges, ccp_thermal_shadow_candidate.joint_evidence,
+			ccp_thermal_shadow_candidate.power_charges, public.compute_workloads,
+			public.compute_operations, public.compute_allocations IN SHARE MODE`); err != nil {
+			t.Fatal(err)
+		}
+		probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		got, err := r.EvaluateFacilityShadowCandidate(probeCtx, v0)
+		if err != nil || got.Verdict != FacilityShadowPass || got.Reason != FacilityShadowFits {
+			t.Fatalf("preview attempted a write or could not read: %+v %v", got, err)
+		}
+		if err := guard.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	counts(0, 0, 0)
+
+	// Roll back the complete write set. Force the exact power payload DB
+	// constraint to fail after thermal inserts, too; neither side survives.
+	for _, fail := range []bool{false, true} {
+		v := sign(2, 1000, 1000, longExpiry, powerBudget)
+		j, err := prepareJointShadow(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fail {
+			j.evidence.DemandPayload[0] ^= 1
+		}
+		created, err := reserveFacilityShadowTx(ctx, tx, v.CoolingEvidence(), j)
+		if (!fail && (!created || err != nil)) || (fail && (created || err == nil)) {
+			_ = tx.Rollback()
+			t.Fatalf("rollback mode=%t created=%t err=%v", fail, created, err)
+		}
+		if err := tx.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		counts(0, 0, 0)
+	}
+
+	// A predecessor thermal-only writer (or a partial transaction) cannot
+	// bypass the joint mode even at SQL commit. Exact historical fields
+	// come from a verified, still-current thermal receipt.
+	legacy := v0.CoolingEvidence()
+	legacyJoint, err := prepareJointShadow(v0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyTx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Insert the thermal half only, then deliberately test the deferred
+	// constraint. The receipt itself has a current authoritative binding.
+	legacyA, legacyB := legacy.Assessment(), legacy.Allocation()
+	legacyBudget, legacyDemand := legacy.Digests()
+	payload, signature := legacy.DemandEvidence()
+	thermalJSON, err := json.Marshal(legacyA.HostCharges)
+	if err != nil {
+		_ = legacyTx.Rollback()
+		t.Fatal(err)
+	}
+	if _, err := legacyTx.ExecContext(ctx, `INSERT INTO ccp_thermal_shadow_candidate.reservations
+		(allocation_id,tenant_id,workload_id,provider_id,generation,create_operation_id,workload_version,allocation_version,
+		facility_id,topology_revision,budget_revision,budget_sha256,demand_sha256,recorded_at,evidence_expires_at,demand_payload,demand_signature,host_charges)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,pg_catalog.clock_timestamp(),$14,$15,$16,$17::jsonb)`,
+		legacyB.Scope.AllocationID, legacyB.Scope.TenantID, legacyB.Scope.WorkloadID, legacyB.Scope.ProviderID, legacyB.Generation, legacyB.CreateOperationID,
+		legacyB.WorkloadVersion, legacyB.AllocationVersion, facility, legacyA.TopologyRevision, legacyA.BudgetRevision, legacyBudget, legacyDemand,
+		legacyJoint.assessment.ExpiresAt, payload, signature, thermalJSON); err != nil {
+		_ = legacyTx.Rollback()
+		t.Fatalf("thermal-only SQL fixture: %v", err)
+	}
+	if err := legacyTx.Commit(); err == nil || !strings.Contains(err.Error(), "joint shadow hold requires electrical evidence") {
+		t.Fatalf("deferred joint guard did not reject partial commit: %v", err)
+	}
+	counts(0, 0, 0)
+
+	// Inject a missing normalized electrical charge after verification.
+	// Even if an erroneous writer reports success, the deferred database
+	// check rejects commit against the exact persisted host manifest.
+	incomplete, err := prepareJointShadow(v0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	incomplete.assessment.Power.Constraints = incomplete.assessment.Power.Constraints[:2]
+	incompleteTx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created, err := reserveFacilityShadowTx(ctx, incompleteTx, v0.CoolingEvidence(), incomplete); !created || err != nil {
+		_ = incompleteTx.Rollback()
+		t.Fatalf("incomplete charge fixture %t %v", created, err)
+	}
+	if err := incompleteTx.Commit(); err == nil || !strings.Contains(err.Error(), "electrical charge manifest mismatch") {
+		t.Fatalf("deferred charge guard did not reject incomplete commit: %v", err)
+	}
+	counts(0, 0, 0)
+
+	// Exercise expiry of only the electrical evidence while waiting for
+	// the actual facility mutex, using the database clock and observed
+	// PostgreSQL lock wait (not a goroutine timing assumption).
+	if mode == "power" {
+		blocker, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer blocker.Rollback()
+		var locked string
+		var pid int
+		if err := blocker.QueryRowContext(ctx, `SELECT facility_id FROM ccp_thermal_shadow_candidate.facility_budgets WHERE facility_id=$1 FOR UPDATE`, facility).Scan(&locked); err != nil {
+			t.Fatal(err)
+		}
+		if err := blocker.QueryRowContext(ctx, `SELECT pg_catalog.pg_backend_pid()`).Scan(&pid); err != nil {
+			t.Fatal(err)
+		}
+		short := sign(3, 1000, 1000, dbNow().Add(4*time.Second), powerBudget)
+		waited := make(chan error, 1)
+		previewWaited := make(chan error, 1)
+		go func() {
+			got, err := r.EvaluateFacilityShadowCandidate(ctx, short)
+			if got != (FacilityShadowDecision{Verdict: FacilityShadowUnknown, Reason: FacilityShadowEvidenceUnproven}) || !errors.Is(err, ErrThermalShadowUnproven) {
+				previewWaited <- fmt.Errorf("expired preview %+v %v", got, err)
+				return
+			}
+			previewWaited <- nil
+		}()
+		go func() {
+			created, err := r.ReserveFacilityShadowCandidate(ctx, short)
+			if created {
+				err = errors.New("unexpected committed short hold")
+			}
+			waited <- err
+		}()
+		for {
+			var blocked bool
+			if err := db.QueryRowContext(ctx, `SELECT count(*) >= 2 AND COALESCE(bool_or($1=ANY(pg_catalog.pg_blocking_pids(a.pid))),false)
+				FROM pg_catalog.pg_stat_activity a
+				WHERE a.wait_event_type='Lock'
+				AND a.query LIKE '%FROM ccp_thermal_shadow_candidate.facility_budgets%'`, pid).Scan(&blocked); err != nil {
+				t.Fatal(err)
+			}
+			if !dbNow().Before(short.Assessment().ExpiresAt) {
+				t.Fatal("did not observe lock wait while power evidence was fresh")
+			}
+			if blocked {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if _, err := db.ExecContext(ctx, "SELECT pg_catalog.pg_sleep(GREATEST(0,EXTRACT(EPOCH FROM ($1::timestamptz-pg_catalog.clock_timestamp())))+0.05)", short.Assessment().ExpiresAt); err != nil {
+			t.Fatal(err)
+		}
+		if err := blocker.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-waited; !errors.Is(err, ErrThermalShadowUnproven) {
+			t.Fatalf("expired joint receipt after lock wait: %v", err)
+		}
+		if err := <-previewWaited; err != nil {
+			t.Fatal(err)
+		}
+		counts(0, 0, 0)
+	}
+
+	// Independent tenant transactions share a physical feed and CDU.
+	type result struct {
+		idx     int
+		created bool
+		err     error
+	}
+	start, results := make(chan struct{}), make(chan result, 2)
+	for i, v := range []observation.VerifiedFacilityAssessment{v0, v1} {
+		go func() {
+			<-start
+			created, err := r.ReserveFacilityShadowCandidate(ctx, v)
+			results <- result{i, created, err}
+		}()
+	}
+	close(start)
+	winner, loser := -1, -1
+	for range 2 {
+		got := <-results
+		if got.created && got.err == nil {
+			winner = got.idx
+		} else if !got.created && errors.Is(got.err, ErrThermalShadowExceeded) {
+			loser = got.idx
+		} else {
+			t.Fatalf("concurrent result %+v", got)
+		}
+	}
+	if winner < 0 || loser < 0 || winner == loser {
+		t.Fatalf("winner=%d loser=%d", winner, loser)
+	}
+	counts(1, 8000, 7000)
+	win := []observation.VerifiedFacilityAssessment{v0, v1}[winner]
+	lose := []observation.VerifiedFacilityAssessment{v0, v1}[loser]
+	preview(win, FacilityShadowPass, FacilityShadowExactHold, nil)
+	heldReason := FacilityShadowHeldPower
+	if mode == "cooling" {
+		heldReason = FacilityShadowHeldCooling
+	}
+	preview(lose, FacilityShadowDeny, heldReason, nil)
+	preview(sign(winner, 7000, 7000, longExpiry, powerBudget), FacilityShadowUnknown, FacilityShadowEvidenceConflict, ErrIdempotencyConflict)
+	counts(1, 8000, 7000)
+	assertFacilityShadowRead(t, ctx, r, facility, win, false, false, operation.Pending)
+	checkFacilityShadowInspectFaults(t, ctx, db, r, facility, win)
+	assertLateFacilityChargeDenied(t, ctx, db, facility, win.Allocation().Scope.AllocationID, true)
+	assertFacilityShadowRead(t, ctx, r, facility, win, false, false, operation.Pending)
+	counts(1, 8000, 7000)
+	before, err := r.InspectThermalShadowHold(ctx, plans[winner].binding.Scope, facility)
+	if err != nil || !before.Held || before.EvidenceExpired || !reflect.DeepEqual(before.HostCharges, win.Assessment().Cooling.HostCharges) {
+		t.Fatalf("existing thermal projection %+v %v", before, err)
+	}
+	if created, err := r.ReserveFacilityShadowCandidate(ctx, win); created || err != nil {
+		t.Fatalf("exact replay %t %v", created, err)
+	}
+	after, err := r.InspectThermalShadowHold(ctx, plans[winner].binding.Scope, facility)
+	if err != nil || !reflect.DeepEqual(before, after) {
+		t.Fatalf("replay changed hold %+v %v", after, err)
+	}
+	deny(sign(winner, 7000, 7000, longExpiry, powerBudget), ErrIdempotencyConflict)
+	counts(1, 8000, 7000)
+	op, err := r.GetOperation(ctx, plans[winner].binding.Scope.TenantID, plans[winner].binding.CreateOperationID)
+	if err != nil || op.Status != operation.Pending || op.Version != 1 || op.FenceToken != 0 {
+		t.Fatalf("shadow mutated CREATE %+v %v", op, err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE ccp_thermal_shadow_candidate.facility_budgets SET power_expires_at=NULL, power_budget_revision=NULL, power_budget_sha256=NULL, joint_topology_sha256=NULL WHERE facility_id=$1`, facility); err == nil {
+		t.Fatal("joint facility mode change allowed")
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE ccp_thermal_shadow_candidate.power_charges SET watts=1 WHERE allocation_id=$1`, plans[winner].binding.Scope.AllocationID); err == nil {
+		t.Fatal("power charge rewrite allowed")
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM ccp_thermal_shadow_candidate.joint_evidence WHERE allocation_id=$1`, plans[winner].binding.Scope.AllocationID); err == nil {
+		t.Fatal("joint evidence deletion allowed")
+	}
+
+	// Exhaust the binding constraint exactly. Only power evidence expires;
+	// both sets of durable charges remain, and the joint replay is denied.
+	fill := sign(loser, 4000, 3500, dbNow().Add(3*time.Second), powerBudget)
+	if created, err := r.ReserveFacilityShadowCandidate(ctx, fill); !created || err != nil {
+		t.Fatalf("exact remainder %t %v", created, err)
+	}
+	counts(2, 12000, 10500)
+	var expires time.Time
+	if err := db.QueryRowContext(ctx, `SELECT evidence_expires_at FROM ccp_thermal_shadow_candidate.reservations WHERE allocation_id=$1`, plans[loser].binding.Scope.AllocationID).Scan(&expires); err != nil || !expires.Equal(fill.Assessment().ExpiresAt.Truncate(time.Microsecond)) {
+		t.Fatalf("earliest expiry %v %v", expires, err)
+	}
+	if _, err := db.ExecContext(ctx, "SELECT pg_catalog.pg_sleep(GREATEST(0,EXTRACT(EPOCH FROM ($1::timestamptz-pg_catalog.clock_timestamp())))+0.05)", expires); err != nil {
+		t.Fatal(err)
+	}
+	deny(fill, ErrThermalShadowUnproven)
+	preview(fill, FacilityShadowUnknown, FacilityShadowEvidenceUnproven, ErrThermalShadowUnproven)
+	assertFacilityShadowRead(t, ctx, r, facility, fill, true, false, operation.Pending)
+	// A valid existing CREATE lease advances lifecycle, but does not
+	// release either reservation. Read-back remains historical only.
+	bodyWinner := plans[winner].binding
+	leased, err := r.ClaimOperation(ctx, bodyWinner.Scope.TenantID, bodyWinner.CreateOperationID, bodyWinner.CreateVersion, "joint-inspect-worker", time.Minute)
+	if err != nil || leased.Status != operation.Leased {
+		t.Fatalf("advance held CREATE %+v %v", leased, err)
+	}
+	assertFacilityShadowRead(t, ctx, r, facility, win, false, true, operation.Leased)
+	deny(sign(2, 1, 1, longExpiry, powerBudget), ErrThermalShadowExceeded)
+	preview(sign(2, 1, 1, longExpiry, powerBudget), FacilityShadowDeny, heldReason, nil) // expired holds still count
+	counts(2, 12000, 10500)
+
+	stale := sign(3, 1, 1, longExpiry, powerBudget)
+	body := plans[3].binding
+	claimed, err := r.ClaimOperation(ctx, body.Scope.TenantID, body.CreateOperationID, body.CreateVersion, "joint-shadow-worker", time.Minute)
+	if err != nil || claimed.Status != operation.Leased {
+		t.Fatalf("lease %+v %v", claimed, err)
+	}
+	deny(stale, ErrThermalShadowUnproven)
+	preview(stale, FacilityShadowUnknown, FacilityShadowEvidenceUnproven, ErrThermalShadowUnproven)
+	preview(win, FacilityShadowUnknown, FacilityShadowEvidenceUnproven, ErrThermalShadowUnproven)
+	counts(2, 12000, 10500)
+}
+
+// A valid, committed allocation cannot grow its normalized charge manifests
+// by inserting a previously unused scope. Check commit, not only INSERT.
+func assertLateFacilityChargeDenied(t *testing.T, ctx context.Context, db *sql.DB, facility, allocation string, joint bool) {
+	t.Helper()
+	type chargeCase struct{ dimension, query string }
+	cases := []chargeCase{
+		{"cooling", `INSERT INTO ccp_thermal_shadow_candidate.charges
+			(allocation_id,facility_id,scope_kind,domain_id,source_id,cdu_id,watts)
+			VALUES($1,$2,'cooling-domain','late-domain','','',1)`},
+	}
+	if joint {
+		cases = append(cases, chargeCase{"electrical", `INSERT INTO ccp_thermal_shadow_candidate.power_charges
+			(allocation_id,facility_id,scope_kind,scope_id,watts)
+			VALUES($1,$2,'power-domain','late-domain',1)`})
+	}
+	for _, c := range cases {
+		t.Run("late-"+c.dimension, func(t *testing.T) {
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.ExecContext(ctx, c.query, allocation, facility); err != nil {
+				_ = tx.Rollback()
+				t.Fatalf("late %s fixture insert: %v", c.dimension, err)
+			}
+			err = tx.Commit()
+			var pgErr *pgconn.PgError
+			if !errors.As(err, &pgErr) || pgErr.Code != "23514" || !strings.Contains(pgErr.Message, c.dimension+" charge manifest mismatch") {
+				t.Fatalf("late %s charge commit must fail the manifest constraint: %v", c.dimension, err)
+			}
+		})
+	}
+}

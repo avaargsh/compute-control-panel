@@ -3,8 +3,8 @@
   "info": {
     "title": "Compute Control Plane API",
     "version": "1.0.0",
-    "summary": "Proposed provider-neutral API contract; Workload POST/GET handlers implemented but not mounted by default.",
-    "description": "POST /api/v1/workloads and GET /api/v1/workloads/{workload_id} have dependency-injected handlers on main. They are not mounted by the default service entry point, nor production-enabled. The other paths remain proposals. Deployment must provision and enforce verified service mTLS identity, Tenant/Project authorization, Guard policy, DB isolation and Provider selection/Inspect. A 202 means durable Workload acceptance with PENDING Allocation only, never resource readiness."
+    "summary": "Provider-neutral API contract; Workload POST, GET and DELETE handlers implemented but not mounted by default.",
+    "description": "POST /api/v1/workloads and GET/DELETE /api/v1/workloads/{workload_id} have dependency-injected handlers. They are not mounted by the default service entry point or production-enabled. Other paths remain proposals. Deployment must provision verified service mTLS identity, Tenant/Project authorization, Guard policy, DB isolation and Provider selection/Inspect. A 202 means durable intent acceptance, never resource readiness or release."
   },
   "servers": [
     {
@@ -214,7 +214,7 @@
         ],
         "operationId": "requestWorkloadDeletion",
         "summary": "Persist delete intent asynchronously.",
-        "description": "A 202 records DELETE_REQUESTED. It is not proof that provider resources or Kueue reservations have been released. Proposed only; no public HTTP handler is implemented on current main.",
+        "description": "Records a new DELETE_REQUESTED generation and marks the Workload and its historical Allocation RELEASING. The target is resolved from the authenticated Tenant, Project, owner and reconciled CREATE; callers cannot supply provider identities or generations. Exact retries reauthorize and return the same durable receipt. This staged handler is not mounted by default. A 202 is not proof of resource or reservation release.",
         "security": [
           {
             "ServiceMTLS": []
@@ -229,15 +229,26 @@
                   "type": "object",
                   "required": [
                     "workload_id",
+                    "desired_generation",
                     "desired_state",
+                    "compute_operation_id",
                     "status_url"
                   ],
                   "properties": {
                     "workload_id": {
-                      "type": "string"
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "desired_generation": {
+                      "type": "integer",
+                      "minimum": 2
                     },
                     "desired_state": {
                       "const": "DELETE_REQUESTED"
+                    },
+                    "compute_operation_id": {
+                      "type": "string",
+                      "minLength": 1
                     },
                     "status_url": {
                       "type": "string",
@@ -255,14 +266,20 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "description": "The durable intent could not be read or accepted."
           }
         },
-        "x-implementation-status": "proposed",
+        "x-implementation-status": "handler-unmounted",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -275,7 +292,24 @@
               "maxLength": 256
             }
           }
-        ]
+        ],
+        "requestBody": {
+          "required": false,
+          "description": "Empty body or an object containing only optional delegated authorization proof (maximum 16 KiB).",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "authorization": {
+                    "$ref": "./schemas/compute-workload-create-v1.schema.json#/properties/authorization"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/workloads/{workload_id}/allocations": {

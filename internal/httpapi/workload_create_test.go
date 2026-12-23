@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -28,12 +29,14 @@ type testWorkloadAuthorizer struct {
 	calls       int
 	lastRequest WorkloadCreateRequest
 	lastDigest  string
+	correlation string
 }
 
-func (a *testWorkloadAuthorizer) AuthorizeCreate(_ context.Context, _ WorkloadPrincipal, request WorkloadCreateRequest, digest string) error {
+func (a *testWorkloadAuthorizer) AuthorizeCreate(ctx context.Context, _ WorkloadPrincipal, request WorkloadCreateRequest, digest string) error {
 	a.calls++
 	a.lastRequest = request
 	a.lastDigest = digest
+	a.correlation, _ = WorkloadAuthorizationCorrelation(ctx)
 	return a.err
 }
 
@@ -332,6 +335,9 @@ func TestCreateWorkloadIdempotentReplaySkipsProviderSelection(t *testing.T) {
 	if authorizer.calls != 1 {
 		t.Fatalf("authorization must still be rechecked on replay: calls=%d", authorizer.calls)
 	}
+	if authorizer.correlation == "" || authorizer.correlation != repo.lookupParams.OperationIdempotencyKey {
+		t.Fatal("authorizer correlation must match durable acceptance lookup")
+	}
 	if repo.lookupParams.TenantID != principal.TenantID ||
 		repo.lookupParams.IdempotencyKey != "request-001" ||
 		repo.lookupParams.ProjectID != "project-001" ||
@@ -386,6 +392,23 @@ func TestCreateWorkloadMapsIdempotencyConflict(t *testing.T) {
 	recorder := performCreate(handler, validCreateBody(), "request-001")
 	if recorder.Code != http.StatusConflict {
 		t.Fatalf("status = %d, want 409; body=%s", recorder.Code, recorder.Body.String())
+	}
+}
+
+// A selector can race a committed Provider Drain. The authoritative
+// acceptance transaction must report the same unavailable contract as a
+// selection miss, without exposing Provider identifiers or database errors.
+func TestCreateWorkloadMapsProviderDrainRace(t *testing.T) {
+	principal, authorizer, selector, repo := newAcceptanceFixture()
+	repo.err = fmt.Errorf("private provider details: %w", postgres.ErrProviderDraining)
+	handler := newAcceptanceTestHandler(t, testPrincipalAuthenticator{principal: principal}, authorizer, selector, repo)
+	recorder := performCreate(handler, validCreateBody(), "request-001")
+	var response workloadAPIError
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil || recorder.Code != http.StatusServiceUnavailable || response.Code != "NO_ELIGIBLE_PROVIDER" || strings.Contains(recorder.Body.String(), "private provider") {
+		t.Fatalf("expected safe 503, got status=%d body=%s err=%v", recorder.Code, recorder.Body.String(), err)
+	}
+	if selector.calls != 1 || repo.calls != 1 {
+		t.Fatalf("expected one selection and one authoritative acceptance; got %d/%d", selector.calls, repo.calls)
 	}
 }
 

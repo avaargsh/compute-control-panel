@@ -61,6 +61,9 @@ type Manager struct {
 	attempts int
 	retryAt  time.Time
 	lastSeen time.Time
+
+	// Immutable after successful opt-in route construction.
+	hostInventoryScope *hostInventorySessionScope
 }
 
 // NewHandler composes a session-scoped read-only API. The returned handler
@@ -84,6 +87,12 @@ func NewHandlerWithGPUReferences(cfg Config, reader httpapi.ObservationReader, r
 }
 
 func newHandler(cfg Config, reader httpapi.ObservationReader, references *gpuReferenceBinding) (http.Handler, error) {
+	return newHandlerWithHostInventory(cfg, reader, references, nil)
+}
+
+// Only trusted internal composition may supply a Host Inventory mount factory.
+// Public constructors retain the same HTTPS/session boundary.
+func newHandlerWithHostInventory(cfg Config, reader httpapi.ObservationReader, references *gpuReferenceBinding, hostInventory func(*Manager) (http.Handler, error)) (http.Handler, error) {
 	// Interfaces may contain a typed-nil Reader. Such an implementation can
 	// pass a plain nil check and panic only when an authenticated read occurs.
 	readerMissing := reader == nil
@@ -137,6 +146,16 @@ func newHandler(cfg Config, reader httpapi.ObservationReader, references *gpuRef
 			return nil, err
 		}
 		mux.Handle("/api/v1/gpu-references", handler)
+	}
+	if hostInventory != nil {
+		handler, err := hostInventory(m)
+		if err != nil {
+			return nil, err
+		}
+		if handler == nil {
+			return nil, errors.New("console host inventory handler unavailable")
+		}
+		mux.Handle(consoleHostInventoryPath, handler)
 	}
 	mux.HandleFunc("POST /api/v1/console/login", m.login)
 	mux.HandleFunc("POST /api/v1/console/logout", m.logout)
@@ -330,12 +349,18 @@ func (m *Manager) sessionStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(struct {
-		Authenticated bool   `json:"authenticated"`
-		ProjectID     string `json:"project_id"`
-		CSRFToken     string `json:"csrf_token"`
-	}{
+	// Publish only fixed, non-authoritative scope metadata on an authenticated
+	// same-origin read. The evidence route still checks the independent grant.
+	scope := m.hostInventoryScope
+	if origin := r.Header.Get("Origin"); origin != "" && origin != m.cfg.Origin {
+		scope = nil
+	}
+	if site := r.Header.Get("Sec-Fetch-Site"); site == "cross-site" || site == "same-site" {
+		scope = nil
+	}
+	_ = json.NewEncoder(w).Encode(consoleSessionResponse{
 		Authenticated: true, ProjectID: m.cfg.ProjectID, CSRFToken: session.csrf,
+		HostInventoryScope: scope,
 	})
 }
 
