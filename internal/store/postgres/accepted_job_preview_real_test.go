@@ -42,7 +42,7 @@ func TestAcceptedJobPreviewRealDependencies(t *testing.T) {
 	p := newCreateWakeupFixture(t, repo, ctx, nil)
 	previewPolicy := provider.JobPreviewPolicy{
 		TenantID: p.Workload.TenantID, ProjectID: p.Workload.ProjectID, PoolID: p.PoolID, ProviderID: p.ProviderID,
-		Image: os.Getenv("CCP_PREVIEW_IMAGE"),
+		Image: os.Getenv("CCP_PREVIEW_IMAGE"), ClassID: "gpu-batch", ClassRevision: "v1", ServiceAccount: "batch-preview", MaxCPUMilli: 2000, MaxMemoryBytes: 4 << 30, MaxAccelerators: 2, MaxDurationSeconds: 900,
 		Route: provider.KueueQueueRoutePin{ClusterNamespaceUID: os.Getenv("CCP_REAL_ROUTE_ANCHOR"), Namespace: "ccp-route-test", NamespaceUID: os.Getenv("CCP_REAL_ROUTE_NS"),
 			LocalQueueName: "ccp-route-lq", LocalQueueUID: os.Getenv("CCP_REAL_ROUTE_LQ"), ClusterQueueName: "ccp-route-cq", ClusterQueueUID: os.Getenv("CCP_REAL_ROUTE_CQ"),
 			FlavorName: "ccp-route-flavor", FlavorUID: os.Getenv("CCP_REAL_ROUTE_FLAVOR")},
@@ -67,10 +67,14 @@ func TestAcceptedJobPreviewRealDependencies(t *testing.T) {
 	}
 	var obj struct {
 		Spec struct {
-			Suspend  bool
-			Template struct {
+			Suspend               bool
+			BackoffLimit          *int
+			ActiveDeadlineSeconds *int
+			Template              struct {
 				Spec struct {
-					Containers []struct {
+					ServiceAccountName           string
+					AutomountServiceAccountToken *bool
+					Containers                   []struct {
 						Image     string
 						Resources struct{ Requests, Limits map[string]string }
 					}
@@ -81,15 +85,16 @@ func TestAcceptedJobPreviewRealDependencies(t *testing.T) {
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		t.Fatal(err)
 	}
-	if !obj.Spec.Suspend || len(obj.Spec.Template.Spec.Containers) != 1 {
+	if !obj.Spec.Suspend || len(obj.Spec.Template.Spec.Containers) != 1 || obj.Spec.BackoffLimit == nil || *obj.Spec.BackoffLimit != 0 || obj.Spec.ActiveDeadlineSeconds == nil || *obj.Spec.ActiveDeadlineSeconds != 900 ||
+		obj.Spec.Template.Spec.ServiceAccountName != "batch-preview" || obj.Spec.Template.Spec.AutomountServiceAccountToken == nil || *obj.Spec.Template.Spec.AutomountServiceAccountToken {
 		t.Fatal("not inert single-container preview")
 	}
 	c := obj.Spec.Template.Spec.Containers[0]
 	if c.Image != previewPolicy.Image || c.Resources.Requests["cpu"] != "2000m" || c.Resources.Requests["memory"] != "4Gi" ||
-		c.Resources.Requests["preview.ccp.example/gpu"] != "2" || c.Resources.Limits["preview.ccp.example/gpu"] != "2" || len(c.Resources.Limits) != 1 {
+		c.Resources.Requests["preview.ccp.example/gpu"] != "2" || c.Resources.Limits["preview.ccp.example/gpu"] != "2" || len(c.Resources.Limits) != 3 || c.Resources.Limits["cpu"] != "2000m" || c.Resources.Limits["memory"] != "4Gi" {
 		t.Fatalf("lost or changed intent: %+v", c)
 	}
-	for _, name := range []string{"foreign-project", "foreign-pool", "foreign-provider", "no-mapping", "wrong-model", "wrong-resource", "mutable-image", "wrong-queue-pin", "wrong-flavor-observation"} {
+	for _, name := range []string{"foreign-project", "foreign-pool", "foreign-provider", "cpu-cap", "memory-cap", "gpu-cap", "no-mapping", "wrong-model", "wrong-resource", "mutable-image", "wrong-queue-pin", "wrong-flavor-observation"} {
 		t.Run(name, func(t *testing.T) {
 			policy, obs := previewPolicy, route
 			switch name {
@@ -99,6 +104,12 @@ func TestAcceptedJobPreviewRealDependencies(t *testing.T) {
 				policy.PoolID = "foreign"
 			case "foreign-provider":
 				policy.ProviderID = "foreign"
+			case "cpu-cap":
+				policy.MaxCPUMilli = 1999
+			case "memory-cap":
+				policy.MaxMemoryBytes = (4 << 30) - 1
+			case "gpu-cap":
+				policy.MaxAccelerators = 1
 			case "no-mapping":
 				policy.Accelerator = nil
 			case "wrong-model":

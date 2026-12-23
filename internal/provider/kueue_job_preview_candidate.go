@@ -1,6 +1,8 @@
 package provider
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"math"
@@ -22,6 +24,9 @@ type JobPreviewPolicy struct {
 	Image                                   string // immutable administrator-pinned digest
 	Route                                   KueueQueueRoutePin
 	Accelerator                             *JobPreviewAcceleratorMapping
+	ClassID, ClassRevision, ServiceAccount  string
+	MaxCPUMilli, MaxMemoryBytes             int64
+	MaxAccelerators, MaxDurationSeconds     int
 }
 
 type JobPreviewAcceleratorMapping struct {
@@ -37,9 +42,9 @@ func RenderExplicitJobPreviewCandidate(req Request, intent workloadintent.Worklo
 	deny := func() ([]byte, error) { return nil, ErrJobPreviewUnavailable }
 	if req.Validate() != nil || req.Kind != operation.Create || req.DesiredGeneration != 1 || req.TargetResourceID != "" || req.TargetResourceUID != "" ||
 		workloadintent.ValidateCreate(intent) != nil || intent.Authorization != nil || intent.ComputeProfileRef != nil || intent.Resources == nil ||
-		intent.Constraints != nil || intent.Resources.Storage != nil ||
+		intent.Resources.Storage != nil ||
 		req.TenantID != policy.TenantID || intent.ProjectID != policy.ProjectID || req.ProviderID != policy.ProviderID ||
-		poolID == "" || poolID != policy.PoolID || !policy.Route.valid() || !previewImagePinned(policy.Image) ||
+		poolID == "" || poolID != policy.PoolID || !policy.Route.valid() || !validBatchPreviewPolicy(policy) ||
 		!previewRouteMatches(policy.Route, route) {
 		return deny()
 	}
@@ -48,43 +53,99 @@ func RenderExplicitJobPreviewCandidate(req Request, intent workloadintent.Worklo
 	if !ok {
 		return deny()
 	}
-	mem, ok := previewMemory(r.Memory)
-	if !ok {
+	mem, memoryBytes, ok := previewMemoryBytes(r.Memory)
+	cpuMilli, cpuErr := strconv.ParseInt(strings.TrimSuffix(cpu, "m"), 10, 64)
+	if !ok || cpuErr != nil || cpuMilli > policy.MaxCPUMilli || memoryBytes > policy.MaxMemoryBytes {
 		return deny()
 	}
+	duration := policy.MaxDurationSeconds
+	if intent.Constraints != nil {
+		if len(intent.Constraints.PoolSelector) != 0 {
+			return deny()
+		}
+		if v := intent.Constraints.MaxDurationSeconds; v != nil {
+			if *v <= 0 || *v > duration {
+				return deny()
+			}
+			duration = *v
+		}
+	}
 	res := map[string]string{"cpu": cpu, "memory": mem}
-	limits := map[string]string{}
+	limits := map[string]string{"cpu": cpu, "memory": mem}
 	// The v0.1 preview accepts one exact integer extended device-plugin
 	// resource class, not DRA, mixed models, aliases or guessed GPU labels.
-	if len(r.Accelerators) > 1 {
+	if (len(r.Accelerators) == 1) != (policy.Accelerator != nil) || len(r.Accelerators) > 1 {
 		return deny()
 	}
 	if len(r.Accelerators) == 1 {
 		a := r.Accelerators[0]
 		m := policy.Accelerator
-		if m == nil || a.Vendor != m.Vendor || a.Model != m.Model || !validPluginRosterResource(m.ResourceName) || a.Count <= 0 || int64(a.Count) > math.MaxInt32 {
+		if m == nil || a.Vendor != m.Vendor || a.Model != m.Model || !validPluginRosterResource(m.ResourceName) || a.Count <= 0 || a.Count > policy.MaxAccelerators || int64(a.Count) > math.MaxInt32 {
 			return deny()
 		}
 		n := strconv.Itoa(a.Count)
 		res[m.ResourceName], limits[m.ResourceName] = n, n
 	}
+	annotations := kueueJobAnnotations(req)
+	annotations["compute-control-panel.io/batch-class"] = policy.ClassID
+	annotations["compute-control-panel.io/batch-class-revision"] = policy.ClassRevision
+	classDigest, err := jobPreviewPolicyDigest(policy)
+	if err != nil {
+		return deny()
+	}
+	annotations["compute-control-panel.io/batch-class-digest"] = classDigest
+	backoff := 0 // V0.1 does not silently retry an opaque batch effect.
+	deadline := int64(duration)
+	disabled, enabled := false, true
 	job := kueueBatchJob{
 		APIVersion: "batch/v1", Kind: "Job",
 		Metadata: kueueBatchJobMeta{
 			Name: kueueCreateJobName(req.TenantID, req.OperationID), Namespace: policy.Route.Namespace,
-			Annotations: kueueJobAnnotations(req),
+			Annotations: annotations,
 			Labels:      map[string]string{"kueue.x-k8s.io/queue-name": policy.Route.LocalQueueName},
 		},
 		Spec: kueueBatchJobSpec{Suspend: true, Parallelism: 1, Completions: 1,
-			Template: kueueBatchPodTemplate{Spec: kueueBatchPodSpec{RestartPolicy: "Never", Containers: []kueueBatchContainer{
-				{Name: "ccp-preview", Image: policy.Image, Resources: &kueueBatchResources{Requests: res, Limits: limits}},
-			}}}},
+			BackoffLimit: &backoff, ActiveDeadlineSeconds: &deadline,
+			Template: kueueBatchPodTemplate{Spec: kueueBatchPodSpec{RestartPolicy: "Never",
+				ServiceAccountName: policy.ServiceAccount, AutomountServiceAccountToken: &disabled,
+				Containers: []kueueBatchContainer{
+					{Name: "ccp-preview", Image: policy.Image, Resources: &kueueBatchResources{Requests: res, Limits: limits},
+						SecurityContext: &kueueBatchContainerSecurity{RunAsNonRoot: &enabled, AllowPrivilegeEscalation: &disabled,
+							Capabilities: &kueueBatchCapabilities{Drop: []string{"ALL"}}, SeccompProfile: &kueueBatchSeccomp{Type: "RuntimeDefault"}}},
+				},
+			}}},
 	}
 	body, err := json.Marshal(job)
 	if err != nil {
 		return deny()
 	}
 	return body, nil
+}
+
+// The content digest distinguishes changed operator data even if a class
+// name and revision are mistakenly reused. It is an observation, not a grant.
+func jobPreviewPolicyDigest(p JobPreviewPolicy) (string, error) {
+	wire, err := json.Marshal(p)
+	if err != nil {
+		return "", ErrJobPreviewUnavailable
+	}
+	sum := sha256.Sum256(wire)
+	return "sha256:" + hex.EncodeToString(sum[:]), nil
+}
+
+// A trusted class pins the exact image, route, execution identity and hard
+// resource/time bounds. CPU-only classes cannot silently become GPU classes.
+func validBatchPreviewPolicy(p JobPreviewPolicy) bool {
+	if !validKubeName(p.ClassID) || !validKubeName(p.ClassRevision) || !validKubeName(p.ServiceAccount) ||
+		!previewImagePinned(p.Image) || p.MaxCPUMilli <= 0 || p.MaxCPUMilli > math.MaxInt32 ||
+		p.MaxMemoryBytes <= 0 || p.MaxDurationSeconds <= 0 || p.MaxDurationSeconds > 86400 {
+		return false
+	}
+	if p.Accelerator == nil {
+		return p.MaxAccelerators == 0
+	}
+	return p.MaxAccelerators > 0 && int64(p.MaxAccelerators) <= math.MaxInt32 &&
+		p.Accelerator.Vendor != "" && p.Accelerator.Model != "" && validPluginRosterResource(p.Accelerator.ResourceName)
 }
 
 // Only an explicit registry image digest is emitted. The Kubernetes API
@@ -147,16 +208,20 @@ func previewCPU(v string) (string, bool) {
 // Whole binary memory only, with overflow check. This deliberately rejects
 // ambiguous/unitless, fractional and unsupported v1 preview spellings.
 func previewMemory(v string) (string, bool) {
+	q, _, ok := previewMemoryBytes(v)
+	return q, ok
+}
+func previewMemoryBytes(v string) (string, int64, bool) {
 	if len(v) < 3 || len(v) > 22 {
-		return "", false
+		return "", 0, false
 	}
 	nstr, unit := v[:len(v)-2], v[len(v)-2:]
 	if !previewDigits(nstr) {
-		return "", false
+		return "", 0, false
 	}
 	n, e := strconv.ParseInt(nstr, 10, 64)
 	if e != nil || n <= 0 {
-		return "", false
+		return "", 0, false
 	}
 	var factor int64
 	switch unit {
@@ -169,12 +234,12 @@ func previewMemory(v string) (string, bool) {
 	case "Ti":
 		factor = 1 << 40
 	default:
-		return "", false
+		return "", 0, false
 	}
 	if n > math.MaxInt64/factor {
-		return "", false
+		return "", 0, false
 	}
-	return strconv.FormatInt(n, 10) + unit, true
+	return strconv.FormatInt(n, 10) + unit, n * factor, true
 }
 func previewDigits(s string) bool {
 	if s == "" {

@@ -1,8 +1,10 @@
 package provider
 
 import (
+	"encoding/json"
 	"errors"
 	"github.com/avaargsh/compute-control-panel/internal/workloadintent"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -36,12 +38,71 @@ func TestJobPreviewRejectsUnresolvedIntent(t *testing.T) {
 	}
 	now := time.Now()
 	observation := KueueQueueRouteObservation{APIVersion: "kueue.x-k8s.io/v1beta2", ClusterAnchor: ref("", "kube-system", "anchor"), Namespace: ref("", "team-a", "ns"), LocalQueue: ref("team-a", "local-a", "lq"), ClusterQueue: ref("", "cluster-a", "cq"), ResourceFlavor: ref("", "flavor-a", "rf"), ReadStartedAt: now, ReadCompletedAt: now.Add(time.Second)}
-	policy := JobPreviewPolicy{TenantID: req.TenantID, ProjectID: "project-a", PoolID: "pool-a", ProviderID: req.ProviderID, Image: "registry.example/preview@sha256:" + strings.Repeat("a", 64), Route: pin}
+	policy := JobPreviewPolicy{TenantID: req.TenantID, ProjectID: "project-a", PoolID: "pool-a", ProviderID: req.ProviderID, Image: "registry.example/preview@sha256:" + strings.Repeat("a", 64), Route: pin, ClassID: "cpu-batch", ClassRevision: "v1", ServiceAccount: "batch-preview", MaxCPUMilli: 125, MaxMemoryBytes: 512 << 20, MaxDurationSeconds: 900}
 	makeIntent := func() workloadintent.WorkloadCreateRequest {
 		return workloadintent.WorkloadCreateRequest{APIVersion: workloadintent.APIVersion, ProjectID: "project-a", OwnerRef: workloadintent.WorkloadOwnerRef{Service: "agent-runtime", ResourceType: "run", ResourceID: "run-a"}, Resources: &workloadintent.WorkloadResourcesRequest{CPU: "0.125", Memory: "512Mi"}}
 	}
-	if _, err := RenderExplicitJobPreviewCandidate(req, makeIntent(), "pool-a", policy, observation); err != nil {
+	raw, err := RenderExplicitJobPreviewCandidate(req, makeIntent(), "pool-a", policy, observation)
+	if err != nil {
 		t.Fatal(err)
+	}
+	var job kueueBatchJob
+	if err := json.Unmarshal(raw, &job); err != nil {
+		t.Fatal(err)
+	}
+	pod := job.Spec.Template.Spec
+	container := pod.Containers[0]
+	if !job.Spec.Suspend || job.Spec.BackoffLimit == nil || *job.Spec.BackoffLimit != 0 || job.Spec.ActiveDeadlineSeconds == nil || *job.Spec.ActiveDeadlineSeconds != 900 ||
+		job.Metadata.Annotations["compute-control-panel.io/batch-class"] != "cpu-batch" || job.Metadata.Annotations["compute-control-panel.io/batch-class-revision"] != "v1" ||
+		pod.ServiceAccountName != "batch-preview" || pod.AutomountServiceAccountToken == nil || *pod.AutomountServiceAccountToken ||
+		container.SecurityContext == nil || container.SecurityContext.RunAsNonRoot == nil || !*container.SecurityContext.RunAsNonRoot ||
+		container.SecurityContext.AllowPrivilegeEscalation == nil || *container.SecurityContext.AllowPrivilegeEscalation ||
+		container.SecurityContext.SeccompProfile == nil || container.SecurityContext.SeccompProfile.Type != "RuntimeDefault" ||
+		container.SecurityContext.Capabilities == nil || !reflect.DeepEqual(container.SecurityContext.Capabilities.Drop, []string{"ALL"}) ||
+		!reflect.DeepEqual(container.Resources.Requests, container.Resources.Limits) {
+		t.Fatalf("unsafe bounded preview: %s", raw)
+	}
+	originalClassDigest := job.Metadata.Annotations["compute-control-panel.io/batch-class-digest"]
+	if !workloadintent.ValidDigest(originalClassDigest) {
+		t.Fatal("missing class digest")
+	}
+	changedClass := policy
+	changedClass.MaxCPUMilli++
+	raw, err = RenderExplicitJobPreviewCandidate(req, makeIntent(), "pool-a", changedClass, observation)
+	if err != nil || json.Unmarshal(raw, &job) != nil || job.Metadata.Annotations["compute-control-panel.io/batch-class-digest"] == originalClassDigest {
+		t.Fatal("changed policy reused class digest")
+	}
+	bounded := makeIntent()
+	shorter := 60
+	bounded.Constraints = &workloadintent.WorkloadConstraintsRequest{MaxDurationSeconds: &shorter}
+	raw, err = RenderExplicitJobPreviewCandidate(req, bounded, "pool-a", policy, observation)
+	if err != nil || json.Unmarshal(raw, &job) != nil || *job.Spec.ActiveDeadlineSeconds != 60 {
+		t.Fatalf("shorter task deadline not honored: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(*JobPreviewPolicy)
+	}{
+		{"missing class", func(p *JobPreviewPolicy) { p.ClassID = "" }},
+		{"missing revision", func(p *JobPreviewPolicy) { p.ClassRevision = "" }},
+		{"missing service account", func(p *JobPreviewPolicy) { p.ServiceAccount = "" }},
+		{"invalid deadline", func(p *JobPreviewPolicy) { p.MaxDurationSeconds = 86401 }},
+		{"zero max cpu", func(p *JobPreviewPolicy) { p.MaxCPUMilli = 0 }},
+		{"too little cpu", func(p *JobPreviewPolicy) { p.MaxCPUMilli = 124 }},
+		{"too little memory", func(p *JobPreviewPolicy) { p.MaxMemoryBytes = (512 << 20) - 1 }},
+		{"gpu in cpu class", func(p *JobPreviewPolicy) { p.MaxAccelerators = 1 }},
+		{"gpu class no demand", func(p *JobPreviewPolicy) {
+			p.MaxAccelerators = 2
+			p.Accelerator = &JobPreviewAcceleratorMapping{Vendor: "nvidia", Model: "H100", ResourceName: "example.com/gpu"}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := policy
+			tc.edit(&v)
+			if raw, err := RenderExplicitJobPreviewCandidate(req, makeIntent(), "pool-a", v, observation); len(raw) != 0 || !errors.Is(err, ErrJobPreviewUnavailable) {
+				t.Fatalf("invalid class rendered: %s %v", raw, err)
+			}
+		})
 	}
 	for _, tc := range []struct {
 		name   string
@@ -55,9 +116,12 @@ func TestJobPreviewRejectsUnresolvedIntent(t *testing.T) {
 		{"unresolved-selector", func(i *workloadintent.WorkloadCreateRequest) {
 			i.Constraints = &workloadintent.WorkloadConstraintsRequest{PoolSelector: map[string]string{"x": "y"}}
 		}},
-		{"unresolved-duration", func(i *workloadintent.WorkloadCreateRequest) {
-			n := 10
+		{"excess-duration", func(i *workloadintent.WorkloadCreateRequest) {
+			n := 901
 			i.Constraints = &workloadintent.WorkloadConstraintsRequest{MaxDurationSeconds: &n}
+		}},
+		{"gpu-demand-in-cpu-class", func(i *workloadintent.WorkloadCreateRequest) {
+			i.Resources.Accelerators = []workloadintent.WorkloadAcceleratorRequest{{Vendor: "nvidia", Model: "H100", Count: 1}}
 		}},
 		{"multiple-accelerators", func(i *workloadintent.WorkloadCreateRequest) {
 			i.Resources.Accelerators = []workloadintent.WorkloadAcceleratorRequest{{Vendor: "nvidia", Model: "H100", Count: 1}, {Vendor: "nvidia", Model: "A100", Count: 1}}

@@ -466,10 +466,12 @@ type kueueBatchJobMeta struct {
 }
 
 type kueueBatchJobSpec struct {
-	Suspend     bool                  `json:"suspend"`
-	Parallelism int                   `json:"parallelism"`
-	Completions int                   `json:"completions"`
-	Template    kueueBatchPodTemplate `json:"template"`
+	Suspend               bool                  `json:"suspend"`
+	Parallelism           int                   `json:"parallelism"`
+	Completions           int                   `json:"completions"`
+	BackoffLimit          *int                  `json:"backoffLimit,omitempty"`
+	ActiveDeadlineSeconds *int64                `json:"activeDeadlineSeconds,omitempty"`
+	Template              kueueBatchPodTemplate `json:"template"`
 }
 
 type kueueBatchPodTemplate struct {
@@ -487,17 +489,33 @@ type kueueBatchContainerClaim struct {
 }
 
 type kueueBatchPodSpec struct {
-	ResourceClaims []kueueBatchPodClaim  `json:"resourceClaims,omitempty"`
-	RestartPolicy  string                `json:"restartPolicy"`
-	Containers     []kueueBatchContainer `json:"containers"`
+	ResourceClaims               []kueueBatchPodClaim  `json:"resourceClaims,omitempty"`
+	RestartPolicy                string                `json:"restartPolicy"`
+	ServiceAccountName           string                `json:"serviceAccountName,omitempty"`
+	AutomountServiceAccountToken *bool                 `json:"automountServiceAccountToken,omitempty"`
+	Containers                   []kueueBatchContainer `json:"containers"`
 }
 
 type kueueBatchContainer struct {
-	Name      string               `json:"name"`
-	Image     string               `json:"image"`
-	Command   []string             `json:"command,omitempty"`
-	Args      []string             `json:"args,omitempty"`
-	Resources *kueueBatchResources `json:"resources,omitempty"`
+	Name            string                       `json:"name"`
+	Image           string                       `json:"image"`
+	Command         []string                     `json:"command,omitempty"`
+	Args            []string                     `json:"args,omitempty"`
+	Resources       *kueueBatchResources         `json:"resources,omitempty"`
+	SecurityContext *kueueBatchContainerSecurity `json:"securityContext,omitempty"`
+}
+
+type kueueBatchContainerSecurity struct {
+	RunAsNonRoot             *bool                   `json:"runAsNonRoot,omitempty"`
+	AllowPrivilegeEscalation *bool                   `json:"allowPrivilegeEscalation,omitempty"`
+	Capabilities             *kueueBatchCapabilities `json:"capabilities,omitempty"`
+	SeccompProfile           *kueueBatchSeccomp      `json:"seccompProfile,omitempty"`
+}
+type kueueBatchCapabilities struct {
+	Drop []string `json:"drop"`
+}
+type kueueBatchSeccomp struct {
+	Type string `json:"type"`
 }
 
 type kueueBatchResources struct {
