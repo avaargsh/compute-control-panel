@@ -161,6 +161,7 @@ type kubeObject struct {
 		Template    kueueBatchPodTemplate `json:"template"`
 	} `json:"spec"`
 	Status struct {
+		Phase      string          `json:"phase"`
 		Conditions []kubeCondition `json:"conditions"`
 		Admission  *struct {
 			ClusterQueue      string                 `json:"clusterQueue"`

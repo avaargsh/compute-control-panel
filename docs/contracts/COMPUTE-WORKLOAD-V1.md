@@ -115,6 +115,25 @@ DELETE /api/v1/workloads/{workload_id}
 Idempotency-Key: compute-delete-<stable-opaque-id>
 ```
 
+The explicitly started native batch preview may additionally include
+`native_observation` in the existing GET details response. This is not a
+new Workload/Allocation writer, a Guard decision, or a physical-device claim.
+The optional object has `state`, `source`, and `observed_at` for live
+Kubernetes observations. For example:
+
+```json
+{"state":"WAITING_FOR_QUOTA","source":"KUBERNETES","observed_at":"2026-12-23T06:00:00Z"}
+```
+
+The native operator scope and original CREATE identity/class/UID are
+required; current identity and journal scope are checked again after the
+bounded live read. Contradiction, provider failure, or changed journal yields
+`UNKNOWN` (without stale evidence); revoked authorization denies the GET.
+A confirmed DELETE journal fact is `JOB_DELETION_CONFIRMED` with source
+`JOURNAL`, not proof of quota or physical release. Other deployments omit
+this optional native-only field. See the details schema for the exact
+enumerated states.
+
 DELETE requires authenticated service identity, a current Project grant, matching durable owner scope and injected owner/Guard authorization even on replay. The only optional body property is `authorization` (same shape as CREATE); Tenant, Project, Provider, Allocation, generation and target UID are resolved server-side. The staged handler persists a new generation and `desired_state=DELETE_REQUESTED`, marks the Workload and historical Allocation `RELEASING`, and returns 202 with `workload_id`, `desired_generation`, `desired_state`, `compute_operation_id` and `status_url`. Exact authorized retries reuse the receipt; changed intent conflicts. The handler is not mounted by default. It does not report RELEASED because the API or Kubernetes accepted a deletion request. The caller waits for authoritative provider absence and applicable Kueue reservation release.
 
 ## 4. Allocation reference

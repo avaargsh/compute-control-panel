@@ -93,8 +93,10 @@ The same bundled compute-control-panel binary now has an explicit
 loopback-only native operator mode. Follow the bundled
 [Native batch development guide](docs/operations/NATIVE-BATCH-DEVELOPMENT.md)
 to provision the local class, identity, restricted roles and admission checks,
-then run the mTLS API and bounded worker. This preview does not claim actual
-Kueue admission, Pod execution, physical GPU readiness or release.
+then run the mTLS API and bounded worker. The isolated real Kueue controller
+fixture verifies quota admission, waiting and release; the native GET exposes
+bounded current observations. This preview does not claim real Pod execution,
+physical GPU readiness or device release.
 
 ## Candidate linked-Go SBOM evidence
 

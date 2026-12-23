@@ -283,6 +283,81 @@ func (r *Repository) nativeDeleteHistory(ctx context.Context, tx *sql.Tx, g iden
 	return NativeBatchStart{Operation: o, Batch: batch, Provider: c.Provider}, nil
 }
 
+// nativeCreateHistory resolves the exact native accepted CREATE and
+// original caller. It does not grant a lease or issue provider effects.
+func (r *Repository) nativeCreateHistory(ctx context.Context, tx *sql.Tx, g identity.NativeBatchGrant, eventID string, class provider.JobPreviewPolicy) (NativeBatchStart, error) {
+	var zero NativeBatchStart
+	c, err := r.readAcceptedCreateRecord(ctx, tx, g.TenantID, eventID)
+	if err != nil {
+		return zero, err
+	}
+	o := c.Acceptance.Operation
+	if o.Status == operation.Pending {
+		return zero, operation.ErrStale
+	}
+	caller, err := readAcceptedCallerTx(ctx, tx, g.TenantID, o.ID)
+	if err != nil {
+		return zero, err
+	}
+	if !nativeScopeAllowed(g, o.TenantID, nativeCreateScope(c), caller, c.Acceptance.Workload.RequestDigest) {
+		return zero, identity.ErrNativeBatchDenied
+	}
+	if err := checkNativeClass(g, class, c); err != nil {
+		return zero, err
+	}
+	batch, err := provider.PrepareHistoricalBoundedBatchCandidate(acceptedBatchRequest(o), c.Intent, c.Acceptance.Allocation.PoolID, g.CapabilityDigest, class, o.Status == operation.Succeeded)
+	if err != nil {
+		return zero, err
+	}
+	return NativeBatchStart{Operation: o, Batch: batch, Provider: c.Provider}, nil
+}
+
+// ReadNativeBatchStatus binds a current, successful native CREATE from a
+// tenant-scoped journal snapshot to its exact immutable accepted event and
+// class. Unlike recovery, a user-facing read requires the current directory
+// grant and an ACTIVE current Workload. No lease or DB write is taken.
+func (r *Repository) ReadNativeBatchStatus(ctx context.Context, g identity.NativeBatchGrant, expected operation.Operation, class provider.JobPreviewPolicy) (NativeBatchStart, error) {
+	var zero NativeBatchStart
+	if g.Validate() != nil || expected.Validate() != nil || expected.TenantID != g.TenantID ||
+		expected.ProviderID != g.ProviderID || expected.Kind != operation.Create || expected.Status != operation.Succeeded ||
+		expected.ProviderResourceID == "" || expected.ProviderResourceUID == "" {
+		return zero, identity.ErrNativeBatchDenied
+	}
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return zero, err
+	}
+	defer tx.Rollback()
+	if err := checkNativeDirectory(ctx, tx, g, false); err != nil {
+		return zero, err
+	}
+	var eventID string
+	err = tx.QueryRowContext(ctx, `SELECT e.event_id FROM public.compute_outbox_events e
+		JOIN public.compute_operations o ON o.tenant_id=e.tenant_id AND o.compute_operation_id=e.aggregate_id
+		JOIN public.compute_workloads w ON w.tenant_id=o.tenant_id AND w.workload_id=o.workload_id
+		WHERE e.tenant_id=$1 AND o.compute_operation_id=$2 AND w.workload_id=$3
+		AND w.desired_state='ACTIVE' AND w.desired_generation=o.desired_generation AND w.latest_allocation_id=o.allocation_id
+		AND o.operation_kind='CREATE' AND o.status='SUCCEEDED'
+		AND e.producer=$4 AND e.aggregate_type='compute_operation' AND e.aggregate_version=1
+		AND e.event_type=$5 AND e.schema_version=1`, g.TenantID, expected.ID, expected.WorkloadID, producerName, operationPendingV1).Scan(&eventID)
+	if err != nil {
+		return zero, err
+	}
+	history, err := r.nativeCreateHistory(ctx, tx, g, eventID, class)
+	if err != nil {
+		return zero, err
+	}
+	o := history.Operation
+	if o.ID != expected.ID || !sameOperationIntent(o, expected) || o.Version != expected.Version || o.Status != expected.Status ||
+		o.ProviderResourceID != expected.ProviderResourceID || o.ProviderResourceUID != expected.ProviderResourceUID {
+		return zero, operation.ErrStale
+	}
+	if err := tx.Commit(); err != nil {
+		return zero, err
+	}
+	return history, nil
+}
+
 // ReadNativeBatchRecovery resolves the exact native accepted history for the
 // inspect-only recovery worker. Directory revocation does not suppress
 // reconciliation of a previously possible effect.
@@ -299,29 +374,10 @@ func (r *Repository) ReadNativeBatchRecovery(ctx context.Context, g identity.Nat
 	var history NativeBatchStart
 	switch kind {
 	case operation.Create:
-		c, err := r.readAcceptedCreateRecord(ctx, tx, g.TenantID, eventID)
+		history, err = r.nativeCreateHistory(ctx, tx, g, eventID, class)
 		if err != nil {
 			return zero, err
 		}
-		o := c.Acceptance.Operation
-		if o.Status == operation.Pending {
-			return zero, operation.ErrStale
-		}
-		caller, err := readAcceptedCallerTx(ctx, tx, g.TenantID, o.ID)
-		if err != nil {
-			return zero, err
-		}
-		if !nativeScopeAllowed(g, o.TenantID, nativeCreateScope(c), caller, c.Acceptance.Workload.RequestDigest) {
-			return zero, identity.ErrNativeBatchDenied
-		}
-		if err := checkNativeClass(g, class, c); err != nil {
-			return zero, err
-		}
-		batch, err := provider.PrepareHistoricalBoundedBatchCandidate(acceptedBatchRequest(o), c.Intent, c.Acceptance.Allocation.PoolID, g.CapabilityDigest, class, o.Status == operation.Succeeded)
-		if err != nil {
-			return zero, err
-		}
-		history = NativeBatchStart{Operation: o, Batch: batch, Provider: c.Provider}
 	case operation.Delete:
 		o, _, err := readAcceptedDeleteEvent(ctx, tx, g.TenantID, eventID)
 		if err != nil {
