@@ -21,6 +21,7 @@ type NativeBatchDispatcher struct {
 	route                     *provider.KueueV1Beta2QueueCandidate
 	apiURL, caPath, tokenPath string
 	bindings                  *provider.PostgresKueueJobBindingStore
+	admission                 *provider.NativeBatchAdmission
 }
 
 func NewNativeBatchDispatcher(repo *postgres.Repository, g identity.NativeBatchGrant, class provider.JobPreviewPolicy, route *provider.KueueV1Beta2QueueCandidate, apiURL, caPath, tokenPath string, bindings *provider.PostgresKueueJobBindingStore) (*NativeBatchDispatcher, error) {
@@ -33,6 +34,22 @@ func NewNativeBatchDispatcher(repo *postgres.Repository, g identity.NativeBatchG
 		class.Accelerator = &v
 	}
 	return &NativeBatchDispatcher{repo: repo, grant: g, class: class, route: route, apiURL: apiURL, caPath: caPath, tokenPath: tokenPath, bindings: bindings}, nil
+}
+
+// NewGuardedNativeBatchDispatcher is the deployment composition. It checks
+// independently provisioned Job and Pod admission policies at startup and
+// again immediately before each CREATE. Teardown is not blocked by a missing
+// policy; it still requires the exact current native DELETE authorization.
+func NewGuardedNativeBatchDispatcher(ctx context.Context, repo *postgres.Repository, g identity.NativeBatchGrant, class provider.JobPreviewPolicy, route *provider.KueueV1Beta2QueueCandidate, apiURL, caPath, tokenPath string, bindings *provider.PostgresKueueJobBindingStore, admission provider.NativeBatchAdmission) (*NativeBatchDispatcher, error) {
+	d, err := NewNativeBatchDispatcher(repo, g, class, route, apiURL, caPath, tokenPath, bindings)
+	if err != nil {
+		return nil, err
+	}
+	if err := route.CheckNativeBatchAdmission(ctx, class, admission); err != nil {
+		return nil, err
+	}
+	d.admission = &admission
+	return d, nil
 }
 
 func (d *NativeBatchDispatcher) adapter(b provider.BoundedBatchCandidate) (*provider.KueueJobAdapter, error) {
@@ -50,6 +67,11 @@ func (d *NativeBatchDispatcher) Dispatch(ctx context.Context, eventID string, ki
 	var err error
 	switch kind {
 	case operation.Create:
+		if d.admission != nil {
+			if err := d.route.CheckNativeBatchAdmission(ctx, d.class, *d.admission); err != nil {
+				return operation.Operation{}, err
+			}
+		}
 		route, e := d.route.ReadRouteCandidate(ctx, d.class.Route)
 		if e != nil {
 			return operation.Operation{}, e
@@ -68,6 +90,11 @@ func (d *NativeBatchDispatcher) Dispatch(ctx context.Context, eventID string, ki
 	check := func(ctx context.Context, got provider.Request) error {
 		if got != req {
 			return identity.ErrNativeBatchDenied
+		}
+		if o.Kind == operation.Create && d.admission != nil {
+			if err := d.route.CheckNativeBatchAdmission(ctx, d.class, *d.admission); err != nil {
+				return err
+			}
 		}
 		return d.repo.CheckNativeBatchEffect(ctx, d.grant, o)
 	}

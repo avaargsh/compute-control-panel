@@ -254,6 +254,17 @@ func TestNativeBatchRealMTLSLifecycle(t *testing.T) {
 	if _, created, err := repo.AcceptWorkload(ctx, agentFixture); err != nil || !created {
 		t.Fatalf("seed isolated protected event %t %v", created, err)
 	}
+	// The installed native sweep never returns protected Agent events in the
+	// same tenant/project/provider, and keyset continuation does not repeat
+	// the just-seen event.
+	items, err := repo.ListNativeBatchWakeups(ctx, g, "", 1)
+	if err != nil || len(items) != 1 || items[0].EventID != createEvent || items[0].Kind != operation.Create || items[0].Status != operation.Pending {
+		t.Fatalf("native sweep leaked/omitted work: %+v %v", items, err)
+	}
+	items, err = repo.ListNativeBatchWakeups(ctx, g, createEvent, 1)
+	if err != nil || len(items) != 0 {
+		t.Fatalf("native sweep cursor or protected event: %+v %v", items, err)
+	}
 	d, bdb := newDispatcher()
 	defer bdb.Close()
 	if _, err := d.Dispatch(ctx, agentFixture.OperationEventID, operation.Create, "native-worker", time.Minute); !errors.Is(err, identity.ErrNativeBatchDenied) {
@@ -278,6 +289,10 @@ func TestNativeBatchRealMTLSLifecycle(t *testing.T) {
 	unknown, err := d.Dispatch(ctx, createEvent, operation.Create, "native-worker", time.Minute)
 	if err != nil || unknown.Status != operation.Unknown {
 		t.Fatalf("dispatch %+v %v", unknown, err)
+	}
+	pending, err := repo.ListNativeBatchWakeups(ctx, g, "", 10)
+	if err != nil || len(pending) != 1 || pending[0].EventID != createEvent || pending[0].Status != operation.Unknown {
+		t.Fatalf("native recovery wakeup: %+v %v", pending, err)
 	}
 	if _, err := d.Dispatch(ctx, createEvent, operation.Create, "native-worker", time.Minute); err == nil {
 		t.Fatal("second CREATE dispatch accepted")

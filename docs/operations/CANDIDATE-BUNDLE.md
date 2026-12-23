@@ -2,7 +2,7 @@
 
 This is an **unsigned, non-production candidate**, not a GitHub Release.
 It contains five native Linux binaries, only the numbered SQL migrations from
-the same source revision, the local Console preview guides, the private
+the same source revision, the local Console and native batch developer preview guides, the private
 no-overwrite report saver, the optional CCP native NVML probe source and
 build guide, and a checksum manifest. No NVIDIA
 header/library, prebuilt NVML helper, experimental Pool candidate SQL, test
@@ -86,6 +86,15 @@ The five expected binaries are `ccp-demo`, `ccp-console`,
 `compute-control-panel`, `migrate`, and `kueue-observe`. Compare the
 reported commit with the source and CI run. Do not extract or run untrusted
 archives based only on a checksum delivered alongside them.
+
+## Native batch development service
+
+The same bundled compute-control-panel binary now has an explicit
+loopback-only native operator mode. Follow the bundled
+[Native batch development guide](docs/operations/NATIVE-BATCH-DEVELOPMENT.md)
+to provision the local class, identity, restricted roles and admission checks,
+then run the mTLS API and bounded worker. This preview does not claim actual
+Kueue admission, Pod execution, physical GPU readiness or release.
 
 ## Candidate linked-Go SBOM evidence
 

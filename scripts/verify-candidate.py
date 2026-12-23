@@ -39,6 +39,7 @@ REQUIRED = EXECUTABLES | CHART_FILES | {
     "docs/product/LIVE-CONSOLE-LOCAL-QUICKSTART.md",
     "docs/product/DEMO-CONSOLE-QUICKSTART.md",
     "docs/security/CONSOLE-SESSION-V0.md",
+    "docs/operations/NATIVE-BATCH-DEVELOPMENT.md",
     "native/nvml_probe/main.c", "native/nvml_probe/README.md",
 }
 DIRECTORIES = {"", "migrations"} | {

@@ -94,7 +94,8 @@ install -D -m 0755 "$report_saver" "$payload/$report_saver"
 # Include only the existing, explicitly selected preview instructions and
 # their local security/demo references; do not copy the source tree.
 for guide in docs/product/LIVE-CONSOLE-LOCAL-QUICKSTART.md \
-  docs/product/DEMO-CONSOLE-QUICKSTART.md docs/security/CONSOLE-SESSION-V0.md; do
+  docs/product/DEMO-CONSOLE-QUICKSTART.md docs/security/CONSOLE-SESSION-V0.md \
+  docs/operations/NATIVE-BATCH-DEVELOPMENT.md; do
   test -f "$guide" && test ! -L "$guide"
   git ls-files --error-unmatch -- "$guide" >/dev/null
   install -D -m 0644 "$guide" "$payload/$guide"
