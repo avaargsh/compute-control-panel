@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/avaargsh/compute-control-panel/internal/identity"
 	"io"
 	"regexp"
 	"strings"
@@ -146,7 +147,8 @@ func ValidateCreate(request WorkloadCreateRequest) error {
 		return errors.New("missing, oversized or unsupported Workload fields")
 	}
 	if !((request.OwnerRef.Service == "agent-runtime" && request.OwnerRef.ResourceType == "run") ||
-		(request.OwnerRef.Service == "sandbox-provider" && request.OwnerRef.ResourceType == "sandbox-claim")) {
+		(request.OwnerRef.Service == "sandbox-provider" && request.OwnerRef.ResourceType == "sandbox-claim") ||
+		(request.OwnerRef.Service == identity.NativeBatchService && request.OwnerRef.ResourceType == identity.NativeBatchResourceType)) {
 		return errors.New("unsupported Workload owner reference")
 	}
 	if (request.ComputeProfileRef == nil) == (request.Resources == nil) {

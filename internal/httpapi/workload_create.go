@@ -351,6 +351,8 @@ func ownerMatchesPrincipal(principal WorkloadPrincipal, owner workloadintent.Wor
 		return owner.ResourceType == "run"
 	case "sandbox-provider":
 		return owner.ResourceType == "sandbox-claim"
+	case identity.NativeBatchService:
+		return owner.ResourceType == identity.NativeBatchResourceType
 	default:
 		return false
 	}
