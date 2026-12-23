@@ -39,13 +39,20 @@ type JobPreviewAcceleratorMapping struct {
 // an inert preview only; effect authorization and actual quota fit are
 // deliberately outside this function.
 func RenderExplicitJobPreviewCandidate(req Request, intent workloadintent.WorkloadCreateRequest, poolID string, policy JobPreviewPolicy, route KueueQueueRouteObservation) ([]byte, error) {
+	return renderBoundedBatchJob(req, intent, poolID, policy, route, false)
+}
+
+// A historical class is independently pinned by the immutable Provider
+// registration. It can reconstruct a previously submitted shape even if
+// the old queue no longer exists; it must never authorize a new CREATE.
+func renderBoundedBatchJob(req Request, intent workloadintent.WorkloadCreateRequest, poolID string, policy JobPreviewPolicy, route KueueQueueRouteObservation, historical bool) ([]byte, error) {
 	deny := func() ([]byte, error) { return nil, ErrJobPreviewUnavailable }
 	if req.Validate() != nil || req.Kind != operation.Create || req.DesiredGeneration != 1 || req.TargetResourceID != "" || req.TargetResourceUID != "" ||
 		workloadintent.ValidateCreate(intent) != nil || intent.Authorization != nil || intent.ComputeProfileRef != nil || intent.Resources == nil ||
 		intent.Resources.Storage != nil ||
 		req.TenantID != policy.TenantID || intent.ProjectID != policy.ProjectID || req.ProviderID != policy.ProviderID ||
 		poolID == "" || poolID != policy.PoolID || !policy.Route.valid() || !validBatchPreviewPolicy(policy) ||
-		!previewRouteMatches(policy.Route, route) {
+		(!historical && !previewRouteMatches(policy.Route, route)) {
 		return deny()
 	}
 	r := intent.Resources

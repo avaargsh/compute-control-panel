@@ -50,6 +50,28 @@ func (r *Repository) readAcceptedCreateWakeup(ctx context.Context, tx *sql.Tx, t
 	if expectedStatus != operation.Pending && expectedStatus != operation.Leased {
 		return CreateWakeupCandidate{}, operation.ErrInvalid
 	}
+	got, err := r.readAcceptedCreateRecord(ctx, tx, tenantID, eventID)
+	if err != nil {
+		return CreateWakeupCandidate{}, err
+	}
+	accepted := got.Acceptance
+	if accepted.Operation.Status != expectedStatus || accepted.Workload.DesiredGeneration != 1 ||
+		accepted.Workload.DesiredState != "ACTIVE" || accepted.Workload.ObservedPhase != "ACCEPTED" ||
+		!accepted.Workload.LatestAllocationID.Valid ||
+		accepted.Workload.LatestAllocationID.String != accepted.Allocation.AllocationID ||
+		accepted.Allocation.Phase != "PENDING" {
+		return CreateWakeupCandidate{}, operation.ErrStale
+	}
+	if got.Provider.State != ProviderRegistered {
+		return CreateWakeupCandidate{}, ErrProviderDraining
+	}
+	return got, nil
+}
+
+// readAcceptedCreateRecord resolves the immutable original identity without
+// requiring that the Workload is still pending. It cannot authorize a new
+// effect; current state and eligibility belong to the calling transition.
+func (r *Repository) readAcceptedCreateRecord(ctx context.Context, tx *sql.Tx, tenantID, eventID string) (CreateWakeupCandidate, error) {
 	var operationID, workloadID string
 	err := tx.QueryRowContext(ctx, `SELECT o.compute_operation_id, o.workload_id
 		FROM public.compute_outbox_events e JOIN public.compute_operations o
@@ -131,20 +153,10 @@ func (r *Repository) readAcceptedCreateWakeup(ctx context.Context, tx *sql.Tx, t
 		accepted.Workload.WorkloadID != workloadID {
 		return CreateWakeupCandidate{}, ErrAcceptanceIncomplete
 	}
-	if accepted.Operation.Status != expectedStatus || accepted.Workload.DesiredGeneration != 1 ||
-		accepted.Workload.DesiredState != "ACTIVE" || accepted.Workload.ObservedPhase != "ACCEPTED" ||
-		!accepted.Workload.LatestAllocationID.Valid ||
-		accepted.Workload.LatestAllocationID.String != accepted.Allocation.AllocationID ||
-		accepted.Allocation.Phase != "PENDING" {
-		return CreateWakeupCandidate{}, operation.ErrStale
-	}
 	provider, err := scanProvider(tx.QueryRowContext(ctx, "SELECT "+providerRecordColumns+
 		" FROM public.compute_providers WHERE provider_id=$1", accepted.Allocation.ProviderID))
 	if err != nil {
 		return CreateWakeupCandidate{}, err
-	}
-	if provider.State != ProviderRegistered {
-		return CreateWakeupCandidate{}, ErrProviderDraining
 	}
 	return CreateWakeupCandidate{Acceptance: accepted, Provider: provider, Intent: intent}, nil
 }
