@@ -15,6 +15,7 @@ const scopedReportMode = pin === "--scoped-nvidia-report";
 const reportMode = pin === "--nvidia-report" || scopedReportMode;
 const localMode = demoMode || reportMode;
 const installedLiveMode = scenario === "--installed-live";
+const realKindMode = scenario === "--real-kind-reader";
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function until(predicate, label, timeout = 10000) {
@@ -28,7 +29,7 @@ async function until(predicate, label, timeout = 10000) {
 
 async function main() {
   assert.equal(typeof WebSocket, "function", "Node with native WebSocket required");
-  assert.ok(scenario === undefined || (installedLiveMode && !localMode), "unknown browser smoke scenario");
+  assert.ok(scenario === undefined || ((installedLiveMode || realKindMode) && !localMode), "unknown browser smoke scenario");
   if (reportMode) {
     assert.ok(path.isAbsolute(origin) && path.extname(origin) === ".html" && (await fs.stat(origin)).isFile(), "local HTML report required");
   } else {
@@ -72,7 +73,9 @@ async function main() {
         return endpoint.protocol === "ws:" && endpoint.hostname === "127.0.0.1" &&
           Number(endpoint.port) === port && endpoint.pathname.startsWith("/devtools/page/");
       } catch { return false; }
-    }, "DevTools endpoint", 25000);
+    // kind shares runner CPU and memory with the control-plane container.
+    // Give startup (not user-flow assertions) a bounded longer budget.
+    }, "DevTools endpoint", realKindMode ? 60000 : 25000);
     ready = true;
     ws = new WebSocket(tab.webSocketDebuggerUrl);
     await Promise.race([once(ws, "open"), sleep(5000).then(() => { throw Error("DevTools connect timeout"); })]);
@@ -479,6 +482,62 @@ async function main() {
       console.log("installed_demo_chromium=PASS data_mode=demo diagnostic_journey=verified mobile=verified physical_gpu=false");
       return;
     }
+    if (realKindMode) {
+      // Real kind and Helm-issued tokens; no upstream HTTP fixture.
+      const work = process.env.CCP_KIND_BROWSER_WORK;
+      const nodeName = process.env.CCP_KIND_EXPECTED_NODE;
+      const nodeUID = process.env.CCP_KIND_EXPECTED_UID;
+      assert.ok(path.isAbsolute(work) && nodeName && nodeUID);
+      const tokenPath = path.join(work, "browser.token");
+      async function replaceToken(name) {
+        const next = tokenPath + ".next";
+        await fs.copyFile(path.join(work, name), next, require("node:fs").constants.COPYFILE_EXCL);
+        await fs.chmod(next, 0o600);
+        await fs.rename(next, tokenPath);
+      }
+      const apiStatus = route => evaluate("fetch(" + JSON.stringify(route) + ', {cache:"no-store"}).then(r=>r.status)');
+      await until(async () => (await connection())?.includes("未登录或会话已过期，请登录"), "real kind anonymous");
+      assert.equal(await apiStatus("/api/v1/observations"), 401);
+      assert.ok(!(await view()).includes(nodeName));
+      await evaluate(byID("username") + '.value="admin";' +
+        byID("password") + '.value="ccp-consumer-test-only";' + byID("login") + ".click()");
+      await until(async () => (await connection()) === "Live 数据已验证", "real kind sign-in");
+      assert.equal(await evaluate(byID("password") + ".value"), "");
+      async function assertRealNode() {
+        const data = await evaluate('fetch("/api/v1/observations", {cache:"no-store"}).then(async r=>({status:r.status,body:await r.json()}))');
+        assert.equal(data.status, 200);
+        assert.equal(data.body.data_mode, "live");
+        const item = data.body.items.find(x => x.resource.kind === "Node" && x.resource.name === nodeName);
+        assert.ok(item, "expected real Node");
+        assert.equal(item.resource.uid, nodeUID);
+        assert.equal(item.project_id, "project-ci");
+        assert.equal(item.source, "kubernetes/core/v1/node.status");
+        assert.ok(item.resource.resource_version);
+        assert.ok(data.body.items.every(x => x.resource.kind === "Node"), "kind has no GPU resource reports");
+      }
+      await evaluate('document.querySelector(\'[data-page="clusters"]\').click()');
+      await until(async () => (await view()).includes(nodeName), "real Node visible in browser");
+      await assertRealNode();
+      await replaceToken("denied.token");
+      await evaluate(byID("refresh") + ".click()");
+      await until(async () => (await connection())?.includes("Live 数据读取或验证失败，请刷新重试"), "real RBAC denial");
+      assert.ok(!(await view()).includes(nodeName), "denied read must clear stale inventory");
+      assert.equal(await apiStatus("/api/v1/observations"), 502);
+      assert.equal(await apiStatus("/api/v1/console/session"), 200);
+      await replaceToken("ccp-reader-b.token");
+      await evaluate(byID("refresh") + ".click()");
+      await until(async () => (await connection()) === "Live 数据已验证", "real token replacement recovery");
+      await assertRealNode();
+      await evaluate(byID("logout") + ".click()");
+      await until(async () => (await connection()) === "已退出登录", "real kind logout");
+      assert.equal(await apiStatus("/api/v1/console/session"), 401);
+      assert.equal(await apiStatus("/api/v1/observations"), 401);
+      assert.ok(!(await view()).includes(nodeName));
+      assert.equal(await evaluate("localStorage.length + sessionStorage.length"), 0);
+      assert.deepEqual(exceptions, [], "uncaught browser exceptions");
+      console.log("console_reader_browser=PASS upstream=real_kind tls=leaf_pin login=verified rbac_denial=verified hot_token_replacement=verified logout=verified physical_gpu=false");
+      return;
+    }
     if (installedLiveMode) {
       // The upstream fixture atomically replaces its projected token after
       // each of the first two reads: valid A, denied, valid B. Only the
@@ -575,8 +634,13 @@ async function main() {
       await evaluate(byID("gpu-comparison-LOWER") + ".click()");
       assert.equal(await evaluate(byID("record-comparison") + ".value"), "LOWER");
       assert.equal(await evaluate("document.activeElement.id"), "record-comparison");
-      await openReport("43", "1");
-      assert.equal((await evidence("#view .gpu-detail"))[0]["上报数量核对"], "Allocatable 比 Capacity 少 1（上报单位）");
+      await openReport("43", "0");
+      const zeroDetail = (await evidence("#view .gpu-detail"))[0];
+      assert.equal(zeroDetail["上报数量核对"], "Allocatable 比 Capacity 少 2（上报单位）");
+      assert.equal(zeroDetail["物理设备状态"], "未验证");
+      assert.equal(zeroDetail["源诊断码"], "NODE_ALLOCATABLE_NOT_FREE_CAPACITY");
+      assert.equal(await evaluate('document.querySelector(".gpu-detail .reported-zero-note")?.innerText'), "明确上报零值");
+      console.log("installed_live_reported_zero=PASS detail=verified not_free_capacity=verified");
       assert.equal(await evaluate(`(() => {
         const action = ${byID("gpu-detail-reference-action")};
         action.focus();

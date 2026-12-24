@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/avaargsh/compute-control-panel/internal/operation"
 	"github.com/avaargsh/compute-control-panel/internal/store/postgres"
+	"github.com/avaargsh/compute-control-panel/internal/workloadintent"
 )
 
 type testPrincipalAuthenticator struct {
@@ -26,14 +28,16 @@ func (a testPrincipalAuthenticator) Authenticate(context.Context, *http.Request)
 type testWorkloadAuthorizer struct {
 	err         error
 	calls       int
-	lastRequest WorkloadCreateRequest
+	lastRequest workloadintent.WorkloadCreateRequest
 	lastDigest  string
+	correlation string
 }
 
-func (a *testWorkloadAuthorizer) AuthorizeCreate(_ context.Context, _ WorkloadPrincipal, request WorkloadCreateRequest, digest string) error {
+func (a *testWorkloadAuthorizer) AuthorizeCreate(ctx context.Context, _ WorkloadPrincipal, request workloadintent.WorkloadCreateRequest, digest string) error {
 	a.calls++
 	a.lastRequest = request
 	a.lastDigest = digest
+	a.correlation, _ = WorkloadAuthorizationCorrelation(ctx)
 	return a.err
 }
 
@@ -41,10 +45,10 @@ type testProviderSelector struct {
 	selection   WorkloadProviderSelection
 	err         error
 	calls       int
-	lastRequest WorkloadCreateRequest
+	lastRequest workloadintent.WorkloadCreateRequest
 }
 
-func (s *testProviderSelector) SelectProvider(_ context.Context, _ WorkloadPrincipal, request WorkloadCreateRequest) (WorkloadProviderSelection, error) {
+func (s *testProviderSelector) SelectProvider(_ context.Context, _ WorkloadPrincipal, request workloadintent.WorkloadCreateRequest) (WorkloadProviderSelection, error) {
 	s.calls++
 	s.lastRequest = request
 	return s.selection, s.err
@@ -257,10 +261,10 @@ func TestCreateWorkloadPersistsAuthorizedAtomicAcceptance(t *testing.T) {
 }
 
 func TestValidWorkloadDigestRequiresCanonicalLowercaseHex(t *testing.T) {
-	if !validWorkloadDigest("sha256:" + strings.Repeat("a", 64)) {
+	if !workloadintent.ValidDigest("sha256:" + strings.Repeat("a", 64)) {
 		t.Fatal("lowercase SHA-256 digest should be accepted")
 	}
-	if validWorkloadDigest("sha256:" + strings.Repeat("A", 64)) {
+	if workloadintent.ValidDigest("sha256:" + strings.Repeat("A", 64)) {
 		t.Fatal("uppercase SHA-256 digest must be rejected as non-canonical")
 	}
 }
@@ -271,11 +275,11 @@ func TestDecodeWorkloadCreateExcludesGuardPermitFromPersistedIntent(t *testing.T
 	bodyA := strings.Replace(base, `"compute_profile_ref":`, permitA+`"compute_profile_ref":`, 1)
 	bodyB := strings.Replace(base, `"compute_profile_ref":`, permitB+`"compute_profile_ref":`, 1)
 
-	requestA, normalizedA, digestA, err := decodeWorkloadCreate([]byte(bodyA))
+	requestA, normalizedA, digestA, err := postgres.DecodeWorkloadCreate([]byte(bodyA))
 	if err != nil {
 		t.Fatalf("decode Permit A: %v", err)
 	}
-	requestB, normalizedB, digestB, err := decodeWorkloadCreate([]byte(bodyB))
+	requestB, normalizedB, digestB, err := postgres.DecodeWorkloadCreate([]byte(bodyB))
 	if err != nil {
 		t.Fatalf("decode Permit B: %v", err)
 	}
@@ -332,6 +336,9 @@ func TestCreateWorkloadIdempotentReplaySkipsProviderSelection(t *testing.T) {
 	if authorizer.calls != 1 {
 		t.Fatalf("authorization must still be rechecked on replay: calls=%d", authorizer.calls)
 	}
+	if authorizer.correlation == "" || authorizer.correlation != repo.lookupParams.OperationIdempotencyKey {
+		t.Fatal("authorizer correlation must match durable acceptance lookup")
+	}
 	if repo.lookupParams.TenantID != principal.TenantID ||
 		repo.lookupParams.IdempotencyKey != "request-001" ||
 		repo.lookupParams.ProjectID != "project-001" ||
@@ -386,6 +393,23 @@ func TestCreateWorkloadMapsIdempotencyConflict(t *testing.T) {
 	recorder := performCreate(handler, validCreateBody(), "request-001")
 	if recorder.Code != http.StatusConflict {
 		t.Fatalf("status = %d, want 409; body=%s", recorder.Code, recorder.Body.String())
+	}
+}
+
+// A selector can race a committed Provider Drain. The authoritative
+// acceptance transaction must report the same unavailable contract as a
+// selection miss, without exposing Provider identifiers or database errors.
+func TestCreateWorkloadMapsProviderDrainRace(t *testing.T) {
+	principal, authorizer, selector, repo := newAcceptanceFixture()
+	repo.err = fmt.Errorf("private provider details: %w", postgres.ErrProviderDraining)
+	handler := newAcceptanceTestHandler(t, testPrincipalAuthenticator{principal: principal}, authorizer, selector, repo)
+	recorder := performCreate(handler, validCreateBody(), "request-001")
+	var response workloadAPIError
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil || recorder.Code != http.StatusServiceUnavailable || response.Code != "NO_ELIGIBLE_PROVIDER" || strings.Contains(recorder.Body.String(), "private provider") {
+		t.Fatalf("expected safe 503, got status=%d body=%s err=%v", recorder.Code, recorder.Body.String(), err)
+	}
+	if selector.calls != 1 || repo.calls != 1 {
+		t.Fatalf("expected one selection and one authoritative acceptance; got %d/%d", selector.calls, repo.calls)
 	}
 }
 
@@ -489,7 +513,7 @@ func TestWorkloadCreatePinnedConsumerShapeFixtures(t *testing.T) {
 	}
 	for _, tc := range suite.Cases {
 		t.Run(tc.Name, func(t *testing.T) {
-			var request WorkloadCreateRequest
+			var request workloadintent.WorkloadCreateRequest
 			if err := json.Unmarshal(tc.Body, &request); err != nil {
 				t.Fatalf("fixture must be syntactically decodable JSON: %v", err)
 			}

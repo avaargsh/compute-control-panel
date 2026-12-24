@@ -42,6 +42,25 @@ func TestVersionFlagExitsBeforeOtherWork(t *testing.T) {
 	}
 }
 
+func TestDemoRejectsPositionalArgumentsBeforeListen(t *testing.T) {
+	for _, args := range [][]string{
+		{"127.0.0.1:18081"},
+		{"-addr", "127.0.0.1:18082", "leftover"},
+		{"--", "extra"},
+		{"-version", "extra"},
+		{"--version", "--", "extra"},
+		{"-version=true", "extra"},
+		{"extra", "--version"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			stdout, stderr, code := runCLI(t, args)
+			if code != 2 || stdout != "" || !strings.Contains(stderr, "demo does not accept positional arguments") || strings.Contains(stdout, "synthetic observations") {
+				t.Fatalf("exit=%d stdout=%q stderr=%q", code, stdout, stderr)
+			}
+		})
+	}
+}
+
 func TestDemoWithoutVersionStillRejectsPublicBind(t *testing.T) {
 	stdout, stderr, code := runCLI(t, []string{"-addr", "0.0.0.0:9"})
 	if code != 1 || strings.Contains(stdout, "(commit ") || !strings.Contains(stderr, "demo preview must bind explicitly to 127.0.0.1") {

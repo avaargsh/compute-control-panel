@@ -24,7 +24,7 @@ func TestReleaseCommitFenceMatchesLivePostgresGenerationAndUID(t *testing.T) {
 	defer cancel()
 
 	suffix := randomSuffix(t)
-	params := acceptanceFixture(t, "tenant-release-gate-"+suffix,
+	params := registeredAcceptanceFixture(t, repo, ctx, "tenant-release-gate-"+suffix,
 		"idempotency-w-"+suffix, "idempotency-create-"+suffix,
 		"event-create-release-gate-"+suffix)
 	accepted, created, err := repo.AcceptWorkload(ctx, params)

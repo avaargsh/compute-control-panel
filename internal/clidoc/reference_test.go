@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -83,6 +84,9 @@ func cmdBinaries(t *testing.T, root string) []string {
 			continue
 		}
 		body, err := os.ReadFile(filepath.Join(root, "cmd", entry.Name(), "main.go"))
+		if os.IsNotExist(err) && runtime.GOOS == "linux" {
+			body, err = os.ReadFile(filepath.Join(root, "cmd", entry.Name(), "main_linux.go"))
+		}
 		if err != nil {
 			continue
 		}
@@ -139,9 +143,9 @@ func helpFlags(t *testing.T, root, built, name string) map[string]struct{} {
 	bin := filepath.Join(built, name)
 	buildCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	build := exec.CommandContext(buildCtx, "go", "build", "-o", bin, "./cmd/"+name)
+	build := exec.CommandContext(buildCtx, "go", "build", "-mod=readonly", "-o", bin, "./cmd/"+name)
 	build.Dir = root
-	build.Env = append(os.Environ(), "GOPROXY=off", "GOSUMDB=off")
+	build.Env = append(os.Environ(), "GOPROXY=off", "GOTOOLCHAIN=local")
 	var errBuf bytes.Buffer
 	build.Stderr = &errBuf
 	if err := build.Run(); err != nil {

@@ -895,6 +895,100 @@ func TestKueueJobAdapterDeletesExactUIDAndInspectsAbsence(t *testing.T) {
 	}
 }
 
+func TestKueueJobAdapterNewerGenerationDeleteUsesOriginalCreatePin(t *testing.T) {
+	adapter, api, server := newKueueAdapterFixture(t, &kueueAPI{})
+	defer server.Close()
+	ctx := context.Background()
+	create, observed := createSuspendedJob(t, adapter, api)
+	remove := kueueDeleteRequest(create, observed)
+	remove.DesiredGeneration++
+
+	ack, err := adapter.Apply(ctx, remove)
+	if err != nil || api.deleteCount() != 1 || api.storedJobs() != 0 {
+		t.Fatalf("newer generation delete: %+v deletes=%d stored=%d err=%v", ack, api.deleteCount(), api.storedJobs(), err)
+	}
+	assertUIDPreconditions(t, api, observed.ResourceUID)
+	absent, err := adapter.Inspect(ctx, remove)
+	if err != nil || absent.Result != operation.TargetAbsent || absent.DesiredGeneration != remove.DesiredGeneration ||
+		absent.TargetResourceUID != observed.ResourceUID {
+		t.Fatalf("newer generation inspect: %+v %v", absent, err)
+	}
+	consumeDeleteObservation(t, remove, absent)
+	if replay, err := adapter.Apply(ctx, remove); err != nil || replay != ack || api.deleteCount() != 1 {
+		t.Fatalf("newer generation replay: %+v deletes=%d err=%v", replay, api.deleteCount(), err)
+	}
+}
+
+func TestKueueJobAdapterNewerGenerationDeleteRejectsUnprovenTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		reason     string
+		change     func(*Request, *kueueAPI)
+		missingPin bool
+	}{
+		{name: "stale delete", reason: "RESOURCE_GENERATION_SUPERSEDED", change: func(req *Request, _ *kueueAPI) {
+			req.DesiredGeneration -= 2
+		}},
+		{name: "rewritten create generation", reason: "RESOURCE_GENERATION_SUPERSEDED", change: func(_ *Request, api *kueueAPI) {
+			api.setReplacement("", "8")
+		}},
+		{name: "rewritten create operation", reason: "JOB_IDENTITY_MISMATCH", change: func(_ *Request, api *kueueAPI) {
+			api.mu.Lock()
+			defer api.mu.Unlock()
+			for name, job := range api.jobs {
+				job.Metadata.Annotations[kueueAnnotationOperationID] = "op-other"
+				api.jobs[name] = job
+			}
+		}},
+		{name: "different workload", reason: "JOB_IDENTITY_MISMATCH", change: func(req *Request, _ *kueueAPI) {
+			req.WorkloadID = "workload-other"
+		}},
+		{name: "different provider", reason: "JOB_IDENTITY_MISMATCH", change: func(req *Request, _ *kueueAPI) {
+			req.ProviderID = "provider-other"
+		}},
+		{name: "different tenant", reason: "MISSING_AUTHORITATIVE_OPERATION", change: func(req *Request, _ *kueueAPI) {
+			req.TenantID = "tenant-other"
+		}},
+		{name: "missing pin", reason: "MISSING_AUTHORITATIVE_OPERATION", missingPin: true},
+		{name: "missing pin with matching annotations", reason: "MISSING_AUTHORITATIVE_OPERATION", missingPin: true, change: func(_ *Request, api *kueueAPI) {
+			api.setReplacement("", "8")
+		}},
+		{name: "retargeted successor", reason: "JOB_UID_REPLACED", change: func(req *Request, api *kueueAPI) {
+			req.TargetResourceUID = "job-uid-successor"
+			api.setReplacement(req.TargetResourceUID, "")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			adapter, api, server := newKueueAdapterFixture(t, &kueueAPI{})
+			defer server.Close()
+			ctx := context.Background()
+			create, observed := createSuspendedJob(t, adapter, api)
+			remove := kueueDeleteRequest(create, observed)
+			remove.DesiredGeneration++
+			if tc.change != nil {
+				tc.change(&remove, api)
+			}
+			if tc.missingPin {
+				var err error
+				adapter, err = NewKueueJobAdapter(server.URL, "tenant-a", server.Client())
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := adapter.Apply(ctx, remove); !errors.Is(err, ErrOperationConflict) || !strings.Contains(err.Error(), tc.reason) {
+				t.Fatalf("unproven delete: %v", err)
+			}
+			seen, err := adapter.Inspect(ctx, remove)
+			if err != nil || seen.Result != operation.ObservationConflict || seen.ReasonCode != tc.reason {
+				t.Fatalf("unproven inspect: %+v %v", seen, err)
+			}
+			if api.deleteCount() != 0 || api.storedJobs() != 1 {
+				t.Fatalf("unproven target mutated: deletes=%d stored=%d", api.deleteCount(), api.storedJobs())
+			}
+		})
+	}
+}
+
 func TestKueueJobAdapterDeleteDoesNotRemoveSuccessor(t *testing.T) {
 	tests := []struct {
 		name     string

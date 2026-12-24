@@ -1,0 +1,20 @@
+# External image and independently provisioned credentials are required.
+image: ""
+imagePullPolicy: IfNotPresent
+replicas: 1
+journalSecret: ""
+bindingSecret: ""
+scope:
+  tenantID: ""
+  projectID: ""
+  ownerService: ""
+  ownerResourceType: ""
+  ownerResourceID: ""
+  providerID: ""
+  poolID: ""
+  workerID: ""
+  jobSetName: ""
+  localQueue: ""
+  resourceClaimTemplateName: ""
+leaseTTL: 30s
+sweepInterval: 1s

@@ -8,7 +8,7 @@ Audience: agent-control-panel, agent-runtime, EngageGuard, compute-control-panel
 
 - The domain aggregate is ComputeWorkload; the public resource path uses /api/v1/workloads and the wire identifier is workload_id.
 - Compute CP is the sole writer for Workload, Allocation and ComputeOperation.
-- owner_ref is an opaque, tenant-scoped reference to the lifecycle owner: agent-runtime/run/<run_id> or sandbox-provider/sandbox-claim/<claim_id>. RunIntent is not a Compute owner reference.
+- owner_ref is an opaque, tenant-scoped reference to the lifecycle owner: agent-runtime/run/<run_id> or sandbox-provider/sandbox-claim/<claim_id>. The opt-in native CCP batch path additionally uses compute-control-panel/batch-task/<task_id>, with a dedicated operator identity; it cannot represent an Agent Run or Sandbox Claim. RunIntent is not a Compute owner reference.
 - All state-changing calls are asynchronous and idempotent.
 - A lost response is an unknown transport outcome, not proof that the provider operation failed.
 - Tenant scope comes from authenticated workload identity; body fields cannot grant tenant/project access.
@@ -56,6 +56,8 @@ Content-Type: application/json
 ```
 
 Authorization is omitted for platform-internal Runtime/SandboxProvider capacity requests authenticated by workload identity and Compute policy. It is required for an Agent-originated protected compute action. Compute CP validates the delegated Permit through EngageGuard and binds it to the exact normalized Compute request. A permit_ref/action_hash pair supplied by the caller is not sufficient by itself; the Guard verification/attestation contract must pass. Until that contract is implemented, protected Agent-originated Compute requests fail closed.
+
+The native batch development path uses the same Workload API, acceptance transaction and provider journal. Its trusted configuration binds one dedicated SPIFFE ServiceAccount in the `compute-control-panel` namespace to one tenant, project, pool, registered provider and immutable class digest. The current identity directory must report service `compute-control-panel` and the exact project grant. Native requests must omit authorization; a Runtime/Sandbox/Agent identity must not be reclassified as native, and supplying an authorization object never substitutes for this separate native scope. The normal service does not mount this candidate by default.
 
 Request rules:
 - Idempotency-Key is generated and durably stored by the caller once per logical capacity request. It is reused for every retry and does not contain an attempt number or timestamp.
@@ -113,7 +115,26 @@ DELETE /api/v1/workloads/{workload_id}
 Idempotency-Key: compute-delete-<stable-opaque-id>
 ```
 
-DELETE records desired_state=DELETE_REQUESTED and returns 202. It does not report RELEASED because the API or Kubernetes accepted a deletion request. The caller waits for authoritative provider absence and applicable Kueue reservation release.
+The explicitly started native batch preview may additionally include
+`native_observation` in the existing GET details response. This is not a
+new Workload/Allocation writer, a Guard decision, or a physical-device claim.
+The optional object has `state`, `source`, and `observed_at` for live
+Kubernetes observations. For example:
+
+```json
+{"state":"WAITING_FOR_QUOTA","source":"KUBERNETES","observed_at":"2026-12-23T06:00:00Z"}
+```
+
+The native operator scope and original CREATE identity/class/UID are
+required; current identity and journal scope are checked again after the
+bounded live read. Contradiction, provider failure, or changed journal yields
+`UNKNOWN` (without stale evidence); revoked authorization denies the GET.
+A confirmed DELETE journal fact is `JOB_DELETION_CONFIRMED` with source
+`JOURNAL`, not proof of quota or physical release. Other deployments omit
+this optional native-only field. See the details schema for the exact
+enumerated states.
+
+DELETE requires authenticated service identity, a current Project grant, matching durable owner scope and injected owner/Guard authorization even on replay. The only optional body property is `authorization` (same shape as CREATE); Tenant, Project, Provider, Allocation, generation and target UID are resolved server-side. The staged handler persists a new generation and `desired_state=DELETE_REQUESTED`, marks the Workload and historical Allocation `RELEASING`, and returns 202 with `workload_id`, `desired_generation`, `desired_state`, `compute_operation_id` and `status_url`. Exact authorized retries reuse the receipt; changed intent conflicts. The handler is not mounted by default. It does not report RELEASED because the API or Kubernetes accepted a deletion request. The caller waits for authoritative provider absence and applicable Kueue reservation release.
 
 ## 4. Allocation reference
 
@@ -167,6 +188,26 @@ Errors use the platform envelope with code, message, retryable, correlation_id a
 - Same Compute Idempotency-Key + same request digest returns the same Workload/operation. Same key + different digest returns 409.
 - A provider retry reuses compute_operation_id, provider idempotency token and provider_request_digest. A changed target, payload or desired generation is a new operation only after prior ambiguity is resolved or safely fenced.
 
+### Protected compute adapter candidate (not a wire contract)
+
+The staged CCP internal candidate constructors revalidate the canonical CREATE or server-resolved DELETE intent against the supplied normalized request digest, the authenticated principal's project and owner scope, and the existing operation-scoped acceptance correlation. The Guard reference is copied as an unverified reference, not persisted with desired state and not used to derive the CCP digest.
+
+The acceptance repository records the first authenticated service subject and canonical authorization request digest in the operation transaction. Migration 0030 adds this pair without fabricating historical provenance; rows accepted before the migration retain NULL and cannot establish protected caller evidence. Replays do not replace the first caller. New installs and upgrades must run the numbered migration before using the updated acceptance paths.
+
+An explicitly configured candidate mTLS observation listener can expose the eight exact arguments and stable operation correlation to a pinned Guard workload identity. It independently reads the committed acceptance event, current operation and original caller's current project grant; the direct Runtime Run selector must be independently confirmed. This read-only observation is not enabled by the default service and does not grant or verify a Permit. The service subject is not the original end-user subject. Guard must compare the resolved ActionRequest, ACP authority, current Decision/Plan and Runtime execution identity, and independently enforce the approval and Permit at effect time. Guard owns the ActionHash; CCP owns its normalized request digest. A prefix conversion or historical claim lookup cannot authorize execution. Actual task execution, dual-ledger recovery and the production effect-time gate remain unverified.
+
+### Bounded batch job class (development observation)
+
+A trusted administrator supplies an explicit class ID/revision, pinned image digest, dedicated ServiceAccount, tenant/project/provider/pool, queue and ResourceFlavor identity, and hard CPU, memory, accelerator and active-runtime ceilings. CPU-only and one explicit integer device-plugin GPU class are separate. Requests exceeding a ceiling, mixed/unknown accelerators or selectors, and unresolved storage/profile requests fail closed. A caller may lower the class active-runtime deadline, not raise it. The Job has one suspended Pod template; resource requests equal limits, backoff is zero, no ServiceAccount token is mounted, and the container specifies non-root execution, no privilege escalation, dropping all capabilities and RuntimeDefault seccomp. The image must actually be compatible with these constraints; the render does not prove that it runs. Kueue remains responsible for admission. Job activeDeadlineSeconds limits active execution, not total queue age.
+
+The template carries the exact class name/revision and a content digest of the operator policy. The bounded batch adapter uses one immutable class per Provider registration: the registered capability digest must equal the complete administrator class digest. The current PENDING CREATE, original caller provenance and normalized intent are read from one durable snapshot. The adapter rechecks the pinned Queue and Flavor through the separate route reader before the initial suspended Job POST. Neither a preview nor a prepared candidate is a lease or effect grant.
+
+The existing Job adapter pins the returned UID and verifies the complete Kubernetes 1.36 Job spec, including resource quantities and isolation fields. Unknown admission mutations, changed image, class or target fail closed; a response without a committed pin stays ambiguous. Only the original accepted CREATE can reconstruct its historical specification after a lease or UNKNOWN. Such a reconstruction cannot issue another CREATE, and only a durably successful CREATE can construct the separately authorized DELETE path, including after Provider drain. A DELETE requires the original UID pin and its own accepted operation; a durable tombstone plus a fresh 404 proves that Job absent, not quota or physical device release.
+
+The native dispatcher reuses the existing accepted-event locks and lease/fence CAS, with a separate current identity and project-grant row lock in the same transaction. CREATE checks provider state and immutable class; DELETE uses the independently accepted current DELETE and exact successful original CREATE UID, even after provider drain. Immediately before the actual provider HTTP mutation the effect check again validates current grant, owner scope, operation fence, expiry, desired generation and provider class. Recovery is inspect-only, even if authority is revoked; it cannot re-execute an UNKNOWN operation.
+
+The opt-in control-plane fixture verifies the actual mTLS Workload API, PostgreSQL journal and Kubernetes API using independent directory, journal and binding test logins and a restricted writer with no nodes or controllers. It does not prove Kueue admission, Pod execution, successful image startup or GPU realization. Before mounting this executor in a deployed service, provision the narrowly scoped journal permissions and admission-time class enforcement; an independent Guard Permit remains necessary for the separate Agent path. Cluster admission must prevent unauthorized template changes before any workload can run. The current exact readback rejects unexpected mutations after the API response; it is not a substitute for admission-time enforcement or a Guard Permit. See Kubernetes [Job lifecycle](https://kubernetes.io/docs/concepts/workloads/controllers/job/) and [Kueue Job integration](https://kueue.sigs.k8s.io/docs/tasks/run/jobs/) for native deadline and queue behavior.
+
 ## 7. Event envelope
 
 Events use the platform envelope and at-least-once delivery:
@@ -196,12 +237,14 @@ Initial event types:
 | Event | Meaning |
 |---|---|
 | compute.workload.accepted.v1 | Workload, initial PENDING Allocation, bound CREATE ComputeOperation and acceptance intent durably committed |
+| compute.workload.delete_requested.v1 | New DELETE generation and RELEASING projections durably accepted; release not proven |
 | compute.workload.rejected.v1 | Request rejected before any provider dispatch |
 | compute.allocation.bound.v1 | Provider resource binding verified |
 | compute.allocation.observation-updated.v1 | New timestamped provider/Kubernetes/Kueue observation |
 | compute.allocation.releasing.v1 | Desired absence accepted; release not proven |
 | compute.allocation.released.v1 | Exact provider resource absence and applicable queue release verified |
-| compute.operation.pending.v1 | Durable CREATE operation intent is eligible for the dispatch worker |\n| compute.operation.unknown.v1 | Provider outcome ambiguous; reconciliation required |
+| compute.operation.pending.v1 | Durable accepted CREATE or DELETE intent is eligible for the dispatch worker, subject to applicable authorization and adapter fences |
+| compute.operation.unknown.v1 | Provider outcome ambiguous; reconciliation required |
 | compute.operation.reconciled.v1 | Compute UNKNOWN resolved with evidence |
 | compute.operation.manual-review.v1 | Automated provider reconciliation is unsafe |
 
