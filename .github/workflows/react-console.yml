@@ -112,6 +112,13 @@ jobs:
           done
           GOTOOLCHAIN=local go test -mod=readonly -tags ccp_react -race -count=1 ./internal/consoleui -run '^TestEmbeddedReactAssets$'
           GOTOOLCHAIN=local go test -mod=readonly -tags ccp_react -race -count=1 -v ./cmd/ccp-console -run '^TestReactLiveConsoleGPUReferenceCredentialBoundary$'
+      - name: Install readable CJK fonts for browser acceptance
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+          fc-match -f '%{family}\n' 'Noto Sans CJK SC:lang=zh-cn' | grep -F 'Noto Sans CJK SC'
+
       - name: Exercise React with the HTTPS fixture and actual Go Live process
         run: |
           set -euo pipefail

@@ -31,7 +31,10 @@ It does not execute the binaries. In the extracted directory run:
     bin/ccp-demo -addr 127.0.0.1:8081 -ui-react
 
 Open http://127.0.0.1:8081 on the same machine. No Node, Vite, frontend directory,
-Kubernetes, credentials or GPU hardware are necessary.
+Kubernetes, credentials or GPU hardware are necessary. The browser host needs a
+Chinese-capable system font (for example PingFang, Microsoft YaHei or Noto Sans
+CJK SC). On a minimal Linux desktop, install the OS-provided CJK font package
+if Chinese labels appear as squares; the app does not fetch web fonts.
 
 The resource views use the same read-only snapshot and its provenance. Select
 **界面主题** to follow the operating-system preference or explicitly choose light

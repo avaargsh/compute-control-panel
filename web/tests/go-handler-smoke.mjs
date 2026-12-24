@@ -40,7 +40,24 @@ async function selectGPUResource(value) {
 // optional artifacts of the actual running page, never fabricated previews.
 async function verifyResourceAppearance() {
   const evidenceDir = process.env.CCP_BROWSER_EVIDENCE_DIR;
-  if (evidenceDir) await mkdir(evidenceDir, { recursive: true });
+  if (evidenceDir) {
+    await mkdir(evidenceDir, { recursive: true });
+    // A text/contrast assertion alone does not detect missing CJK glyphs.
+    // The screenshot runner installs Noto Sans CJK; check the actual font
+    // used for the four Chinese characters in the GPU page heading.
+    await evaluate("document.fonts.ready.then(() => true)");
+    await send("DOM.enable");
+    await send("CSS.enable");
+    const { root } = await send("DOM.getDocument");
+    const { nodeId } = await send("DOM.querySelector", { nodeId: root.nodeId, selector: "h1" });
+    assert.ok(nodeId, "GPU heading exists for CJK font check");
+    const { fonts } = await send("CSS.getPlatformFontsForNode", { nodeId });
+    assert.ok(fonts.some(font => /Noto Sans CJK/.test(font.familyName) && font.glyphCount >= 4),
+      "Chinese GPU heading must render using a CJK-capable system font");
+    console.log("react_cjk_font=PASS rendered_heading=true");
+    await send("CSS.disable");
+    await send("DOM.disable");
+  }
   async function theme(value) {
     await evaluate(`(() => { const select = document.querySelector('[aria-label="界面主题"]'); select.value = ${JSON.stringify(value)}; select.dispatchEvent(new Event('change', {bubbles:true})); })()`);
     await until(async () => await evaluate("document.querySelector('.app-shell').dataset.theme") === value, "theme " + value);
