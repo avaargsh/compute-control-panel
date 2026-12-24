@@ -133,6 +133,47 @@ The real-cluster POC must demonstrate:
 7. A lost create/delete ACK is recovered through ComputeOperation UNKNOWN and authoritative inspection.
 8. No controller writes fields owned by another controller.
 
+### Accepted Workload to queued Job relist fixture (CCP-15)
+
+The disposable relist/restart smoke uses the same atomic `AcceptWorkload`
+repository boundary as the staged HTTP handler. It commits Workload, PENDING
+Allocation, CREATE Operation and both outbox events, then claims and starts the
+operation before invoking the queued Job adapter using the durable intent.
+The independent PostgreSQL test observes the committed IN_FLIGHT journal and
+both events before Apply, rejects missing/draining Providers or an exact
+acceptance replay, and verifies that a lost ACK stays UNKNOWN until Inspect.
+
+The kind script requires Kueue admission, a running CPU-only pause container,
+and the original pinned Job UID. A fresh process validates the relist fence,
+then uses the existing inspect-only recovery worker to persist CREATE
+SUCCEEDED plus one typed RESOURCE_PRESENT observation and a reconciliation
+event. It independently checks the durable Workload is ACCEPTED and Allocation
+is PENDING. The relist smoke then uses the atomic `AcceptWorkloadDelete`
+repository boundary, advances the Workload to generation 2 and keeps the
+generation-1 Allocation RELEASING. It commits the exact UID DELETE and
+the causal outbox pair before claim/start/Apply. A fresh process recovers
+UNKNOWN by Inspect; independent database checks require the original
+Allocation to remain RELEASING even after TARGET_ABSENT, and retain the
+same-name successor conflict check.
+A live DELETE target must resolve to the original CREATE pin for its tenant,
+workload, provider, Job name and UID; its CREATE generation and fingerprint
+must still match the Job. A newer DELETE generation is allowed without
+rewriting the Job's CREATE annotations; older generations and unpinned
+targets are rejected. Same-generation replay remains supported for existing
+fixtures and does not qualify as a newer release intent. The DRA admission smoke uses CREATE generation 7
+and DELETE generation 8, including the pre-delete snapshot. TARGET_ABSENT
+still does not establish physical device release or released Allocation state.
+This is a fixture with a fixed queue, trusted bootstrap and separate restricted
+binding login; it is not a production dispatcher, Guard Permit, application
+execution or physical GPU proof, and no readiness or release state is promoted.
+
+### Bounded batch class control-plane lifecycle (development)
+
+Run the isolated Linux amd64 acceptance harness: `bash scripts/test-bounded-batch-envtest.sh`.
+Supply `CCP_ENVTEST_DIR` containing the extracted [envtest v1.36.2 release](https://github.com/kubernetes-sigs/controller-tools/releases/tag/envtest-v1.36.2) and the `clusterqueues.yaml`, `localqueues.yaml`, `resourceflavors.yaml`, and `workloads.yaml` CRDs from the [Kueue v0.21.0 bases directory](https://github.com/kubernetes-sigs/kueue/tree/v0.21.0/config/components/crd/bases); hashes are pinned in the harness. Set absolute `CCP_GO_BIN` (Go 1.27.5), `CCP_PG_BIN` and `CCP_PG_SHARE` (PostgreSQL 16), and `CCP_BATCH_EVIDENCE` for test outputs.
+
+The harness generates temporary loopback-only TLS and PostgreSQL state, never reads a kubeconfig or deployment credentials, applies the numbered schema, and runs the actual adapter against a restricted writer ServiceAccount and a separately scoped route observer. It also exercises the dedicated native mTLS operator acceptance and dispatch, with separate restricted directory and journal test roles, wrong Agent/subject scope denial and revocation at lease and provider-effect boundaries. It asserts the real journal's CREATE and DELETE reconciliation, safe restart and original UID fencing; zero Nodes, Pods and remaining Jobs are checked independently. By default it runs no controllers or kubelets. To run the actual Kueue v0.21.0 Job controller, core controllers and scheduler in the same disposable API, set `CCP_NATIVE_PROCESS_ONLY=1` and `CCP_KUEUE_TEST_SOURCE` to an absolute path to a clean upstream checkout at exact revision `4a96ab96c2a68a43d735d70bf75d2d7f38f47b17` (v0.21.0). The harness uses the upstream vendored module to build the test-only runner, with a dedicated test controller identity and unchanged restricted CCP account. It tests first Job admission, second submission while the first holds the sole 125m CPU quota, native process restart, cancellation of each exact UID, next admission, finished Workloads and zero ClusterQueue reservation. It does not emulate physical Pod execution, device release, production controller RBAC, or change CCP Allocation status to RELEASED. Set `CCP_KUEUE_GPU_FIXTURE=1` additionally for the actual GPU-shaped quota path: one synthetic integer extended-resource quota (`preview.ccp.example/gpu`), plentiful CPU/memory, one label-selected ResourceFlavor, exact class nodeSelector, actual Kueue quota waiting and release, and live ResourceFlavor mutation denial before claim. Real API dry-runs reject wrong model selectors and over-capacity GPU requests; the test also refuses a wrong-model Pod. This proves labeled extended-resource quota plumbing, not devices, scheduling onto a Node, CUDA/MACA, or GPU utilization. Tainted/TAS or injected-toleration Flavors are deliberately outside this preview. An actual kubelet/runtime and physical device environment are still required for those acceptance steps.
+
 ## 8. Official references
 
 - Kueue concepts: https://kueue.sigs.k8s.io/docs/concepts/

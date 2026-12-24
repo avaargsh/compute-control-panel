@@ -185,6 +185,14 @@ func (r *Repository) CreateOperation(ctx context.Context, o operation.Operation,
 // the domain's legal transition rules by supplying arbitrary next states.
 func (r *Repository) mutateOperation(ctx context.Context, tenantID, operationID string, expectedVersion uint64,
 	transition func(operation.Operation, time.Time) (operation.Operation, error)) (operation.Operation, error) {
+	return r.mutateOperationWithDeleteEvent(ctx, tenantID, operationID, expectedVersion, "", transition)
+}
+
+// The nonempty event ID adds the ordinary DELETE acceptance fence to the
+// same transaction as the operation lease transition. Existing low-level
+// journal methods remain available to their explicit fixture/recovery callers.
+func (r *Repository) mutateOperationWithDeleteEvent(ctx context.Context, tenantID, operationID string, expectedVersion uint64, deleteEventID string,
+	transition func(operation.Operation, time.Time) (operation.Operation, error)) (operation.Operation, error) {
 	if strings.TrimSpace(tenantID) == "" || strings.TrimSpace(operationID) == "" ||
 		expectedVersion == 0 || expectedVersion > math.MaxInt64 {
 		return operation.Operation{}, operation.ErrInvalid
@@ -203,6 +211,28 @@ func (r *Repository) mutateOperation(ctx context.Context, tenantID, operationID 
 	if current.Version != expectedVersion {
 		return operation.Operation{}, operation.ErrStale
 	}
+	// Take the DELETE acceptance/projection locks before sampling the
+	// database clock. Waiting for a lock must not authorize an expired lease.
+	if deleteEventID != "" {
+		if err := verifyAcceptedDeleteDispatch(ctx, tx, current, deleteEventID); err != nil {
+			return operation.Operation{}, err
+		}
+	}
+	next, err := transitionOperationLocked(ctx, tx, current, transition)
+	if err != nil {
+		return operation.Operation{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return operation.Operation{}, fmt.Errorf("commit operation transition: %w", err)
+	}
+	return next, nil
+}
+
+// transitionOperationLocked is the existing journal transition body without
+// committing. Its caller must already hold the exact Operation FOR UPDATE
+// and any operation-specific authority locks. It does not authorize effects.
+func transitionOperationLocked(ctx context.Context, tx *sql.Tx, current operation.Operation,
+	transition func(operation.Operation, time.Time) (operation.Operation, error)) (operation.Operation, error) {
 	var databaseNow time.Time
 	if err := tx.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&databaseNow); err != nil {
 		return operation.Operation{}, fmt.Errorf("database clock: %w", err)
@@ -223,7 +253,7 @@ func (r *Repository) mutateOperation(ctx context.Context, tenantID, operationID 
 	if next.Status == operation.Leased || next.Status == operation.InFlight {
 		var generation int64
 		err := tx.QueryRowContext(ctx, `SELECT desired_generation FROM public.compute_workloads
-            WHERE tenant_id=$1 AND workload_id=$2 FOR SHARE`, tenantID, current.WorkloadID).Scan(&generation)
+            WHERE tenant_id=$1 AND workload_id=$2 FOR SHARE`, current.TenantID, current.WorkloadID).Scan(&generation)
 		if err != nil {
 			return operation.Operation{}, fmt.Errorf("check workload generation: %w", err)
 		}
@@ -238,7 +268,7 @@ func (r *Repository) mutateOperation(ctx context.Context, tenantID, operationID 
         reconcile_required=$14,updated_at=clock_timestamp()
         WHERE tenant_id=$1 AND compute_operation_id=$2 AND version=$3
           AND fence_token=$15`
-	result, err := tx.ExecContext(ctx, update, tenantID, operationID, int64(current.Version),
+	result, err := tx.ExecContext(ctx, update, current.TenantID, current.ID, int64(current.Version),
 		int64(next.Version), int64(next.FenceToken), next.Status,
 		nullableString(next.LeaseOwner), nullableTime(next.LeaseExpiresAt),
 		nullableString(next.ProviderResourceID), nullableString(next.ProviderResourceUID),
@@ -253,9 +283,6 @@ func (r *Repository) mutateOperation(ctx context.Context, tenantID, operationID 
 	}
 	if count != 1 {
 		return operation.Operation{}, operation.ErrStale
-	}
-	if err := tx.Commit(); err != nil {
-		return operation.Operation{}, fmt.Errorf("commit operation transition: %w", err)
 	}
 	return next, nil
 }

@@ -21,6 +21,13 @@ import (
 // use a separate credential and fail closed before any local socket read if
 // the scoped API denies access. This fixture is not a real cluster.
 func TestLiveConsoleGPUReferenceCredentialBoundary(t *testing.T) {
+	testLiveConsoleGPUReferenceCredentialBoundary(t, false)
+}
+
+// Run the same actual handler/credential boundary for API-only and tagged
+// React entry points. The tagged wrapper supplies built embedded assets.
+func testLiveConsoleGPUReferenceCredentialBoundary(t *testing.T, react bool) {
+	t.Helper()
 	var calls atomic.Int32
 	api := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -58,6 +65,7 @@ func TestLiveConsoleGPUReferenceCredentialBoundary(t *testing.T) {
 	defer server.Close()
 	origin := "https://" + server.Listener.Addr().String()
 	cfg := liveConfig{
+		ReactUIEnabled: react,
 		Auth: consoleauth.Config{
 			Username: "admin", PasswordBcryptHash: hash, TenantID: "tenant-a", ProjectID: "project-a",
 			Origin: origin, SessionTTL: time.Hour, Now: time.Now,
@@ -84,13 +92,21 @@ func TestLiveConsoleGPUReferenceCredentialBoundary(t *testing.T) {
 		Resource: "nvidia.com/gpu", TokenFile: reference, Socket: socket,
 	}
 	bad := cfg
+	bad.Reference.TokenFile = inventory
+	if _, err := newLiveHandler(bad); err == nil {
+		t.Fatal("shared inventory/reference credential accepted")
+	}
+	if calls.Load() != 0 {
+		t.Fatal("invalid configuration contacted Kubernetes")
+	}
+	bad = cfg
 	bad.Reference.NodeName = "../other"
 	if _, err := newLiveHandler(bad); err == nil {
 		t.Fatal("invalid Node binding accepted")
 	}
 	h, err = newLiveHandler(cfg)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("explicit scoped reference entry rejected (react=%v): %v", react, err)
 	}
 	if calls.Load() != 0 {
 		t.Fatal("handler construction contacted Kubernetes")

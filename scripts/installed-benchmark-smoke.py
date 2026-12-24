@@ -31,7 +31,7 @@ def smoke(binary, expected_version, directory):
     env = {"PATH": os.defpath, "HOME": str(directory), "DATABASE_URL": "not-used", "LISTEN_ADDR": "invalid"}
     cases = 0
 
-    def run(*args, reject=False):
+    def run(*args, reject=False, error_contains=None):
         nonlocal cases
         result = subprocess.run([str(binary), *args], cwd=directory, env=env,
                                 capture_output=True, timeout=15)
@@ -41,6 +41,8 @@ def smoke(binary, expected_version, directory):
         else:
             require(result.returncode == 0 and not result.stderr,
                     "command failed: " + args[0] + ": " + result.stderr.decode(errors="replace"))
+        if error_contains is not None:
+            require(error_contains in result.stderr, "unexpected rejection reason: " + args[0])
         cases += 1
         return result.stdout
 
@@ -68,6 +70,23 @@ def smoke(binary, expected_version, directory):
             [c["FitsByBytes"] for c in report["Candidates"]] == [False, True], "memory capacity boundary")
     estimate = run(*memory, "-estimate-sha256").decode().strip()
     require(estimate == pin(base.rstrip(b"\n")), "base estimate digest")
+
+    # Existing independently calculated MLP floor:
+    # Qwen2 attention projections 320 + gated MLP projections 768 = 1088.
+    dense_config = encoded(dict(model_type="qwen2", architectures=["Qwen2ForCausalLM"], hidden_size=8,
+                                num_attention_heads=4, num_key_value_heads=1, num_hidden_layers=2,
+                                max_position_embeddings=64, dtype="float16", intermediate_size=16))
+    dense_request = dict(request, ConfigSHA256=pin(dense_config))
+    dense_request.pop("CandidateBytes")
+    for n in (1087, 1088):
+        dense_request.update(TotalParameters=n,
+                             Ranks=[dict(LocalLayers=2, ResidentParameters=n, RuntimeOverheadBytes=100)])
+        dense_args = ["memory", "-config", write("dense-config.json", dense_config),
+                      "-request", write("dense-request.json", encoded(dense_request))]
+        if n == 1087:
+            run(*dense_args, reject=True, error_contains=b"MLP projection minimum")
+        else:
+            require(json.loads(run(*dense_args))["EvidenceStatus"] == "UNATTESTED", "valid dense minimum")
 
     headers, contents = {}, {}
     for name in ("a", "b"):

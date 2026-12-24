@@ -45,7 +45,7 @@ func TestResolveDRAHistoricalCandidate(t *testing.T) {
 				tc.mutate(&snapshot, &candidate, &event)
 			}
 			loads := 0
-			lookup := func(tenant, provider string, got DRAUnprepareEvent) (KueuePreDeleteDRASnapshot, bool, error) {
+			lookup := func(_ context.Context, tenant, provider string, got DRAUnprepareEvent) (KueuePreDeleteDRASnapshot, bool, error) {
 				if tenant != "tenant-a" || provider != "provider-a" || got != event {
 					t.Fatal("lookup lost authenticated scope")
 				}
