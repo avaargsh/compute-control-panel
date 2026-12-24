@@ -36,11 +36,49 @@ on:
       - 'go.sum'
       - '.github/workflows/react-console.yml'
 
+  push:
+    branches: [main]
+    paths:
+      - 'web/**'
+      - 'cmd/ccp-demo/**'
+      - 'cmd/ccp-console/**'
+      - 'internal/consoleui/**'
+      - 'internal/consoleauth/**'
+      - 'internal/demoinventory/**'
+      - 'internal/kubeinventory/**'
+      - 'internal/httpapi/**'
+      - 'internal/observation/**'
+      - 'Makefile'
+      - '.gitignore'
+      - 'scripts/package-react-preview.sh'
+      - 'scripts/package-react-container.sh'
+      - 'scripts/react_reader_helm_kind_smoke.sh'
+      - 'charts/ccp-console-reader/**'
+      - 'Dockerfile.react-preview'
+      - 'scripts/collect-react-preview.py'
+      - 'scripts/verify-react-preview.py'
+      - 'scripts/test-react-preview.py'
+      - 'scripts/check-release-identity.sh'
+      - 'scripts/test-release-identity.sh'
+      - 'scripts/collect-release-licenses.py'
+      - 'scripts/collect-candidate-sbom.py'
+      - 'scripts/verify-candidate.py'
+      - 'scripts/release-sbom-schema-ci.sh'
+      - 'scripts/validate-sbom-schema.py'
+      - 'docs/operations/REACT-PREVIEW-BUNDLE.md'
+      - 'LICENSE'
+      - 'NOTICE'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/react-console.yml'
+  workflow_dispatch:
+
 permissions:
   contents: read
 
 jobs:
   web:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
