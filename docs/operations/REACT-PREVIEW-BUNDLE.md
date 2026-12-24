@@ -7,9 +7,13 @@ legacy UI/API-only behavior is unchanged; use `-ui-react` explicitly.
 
 ## Verify before extracting
 
-Obtain the archive and adjacent `.sha256` from the successful React Console CI
-run. Record the trusted **test merge SHA** and **archive SHA-256** from that run's
-verification log independently of the downloaded archive. The checksum is not a
+Obtain the archive and adjacent `.sha256` from a successful
+[React Console CI run](https://github.com/avaargsh/compute-control-panel/actions/workflows/react-console.yml).
+The workflow builds pull-request test merges and relevant changes on `main`;
+maintainers can also run it manually on `main` when an artifact expires.
+The read-only workflow publishes Actions artifacts, not GitHub Releases.
+Record the trusted **tested source SHA** (the test merge or exact main commit)
+and **archive SHA-256** from that run's verification log independently of the downloaded archive. The checksum is not a
 digital signature. Use the verifier from the same reviewed source checkout:
 
     mkdir -p /path/to/trusted-private-directory
