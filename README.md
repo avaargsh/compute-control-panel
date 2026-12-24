@@ -13,6 +13,26 @@
 
 **Not yet a production GPU product:** reported capacity is not physical inventory, utilization, idle capacity, confirmed deallocation, or billable usage. A development preview is not a signed release.
 
+## Install with an AI Coding Agent / 一句话安装
+
+Copy this instruction into Codex or another coding agent:
+
+> Install the verified local CCP React Demo from `https://github.com/avaargsh/compute-control-panel`, following the CCP use skill. Pin a trusted revision or archive, check the environment, start the isolated loopback instance, verify the synthetic results, and report the actual version, URL, evidence and stop method. Do not modify cluster permissions or unrelated processes.
+
+[CCP use skill](skills/ccp/SKILL.md) · [Agent quickstart](docs/operations/AGENT-QUICKSTART.md) · [Troubleshooting](docs/operations/TROUBLESHOOTING.md)
+
+## Actual product preview / 真实运行截图
+
+![CCP synthetic GPU resource report, light desktop theme](docs/product/screenshots/demo-light-gpus-1440.png)
+
+**Synthetic Demo:** these are actual Chromium screenshots of the verified React
+preview, not device-health or production claims. See [dark theme and mobile screenshots](docs/product/screenshots/README.md)
+and the [exact CI run](https://github.com/avaargsh/compute-control-panel/actions/runs/51483010239).
+The tested merge commit `37e22fa` has the same source tree as main's UI merge
+`5b79e7a`. Use the verified Linux amd64 candidate from that run while its
+artifact is available, or build the verified UI source at [`5b79e7a`](https://github.com/avaargsh/compute-control-panel/commit/5b79e7a65ccee90e0b8b3883225bb018d6c1c421) in a fresh checkout. This is not a
+signed GitHub Release.
+
 ## Try the local Demo
 
 The synthetic-only Dashboard, Clusters and GPUs preview is available on `main`. It needs a Go toolchain matching `go.mod` (Go 1.27.0 or newer), but no Kubernetes cluster, GPU, PostgreSQL or cloud credentials. GitHub Go validation pins Go 1.27.5 with `GOTOOLCHAIN=local`.
@@ -65,16 +85,6 @@ GOBIN="$(pwd)/bin" GOTOOLCHAIN=local go install ./cmd/ccp-demo ./cmd/ccp-console
 ```
 
 The offline Benchmark CLI is an opt-in source build: `make build-benchmark`, then `bin/ccp-benchmark --version`. Use `-help`, `memory -help`, `scan -help`, or `calibrate -help` to inspect its commands. Its analytical and sampled reports are UNATTESTED; it does not authorize resources or attest GPU readiness. It is not included in the five-binary candidate archive. Run `make clean` before packaging.
-
-### Install with an AI Coding Agent
-
-Ask Codex or another coding agent: “Use this repository at a trusted fixed
-revision or verified release; follow the [CCP use skill](skills/ccp/SKILL.md)
-to check prerequisites, install the isolated local Demo, verify the synthetic
-business scenario and report the actual version, URL, evidence and stop method.”
-The [agent quickstart](docs/operations/AGENT-QUICKSTART.md) documents the
-structured doctor and verification contracts. See the [CLI reference](docs/operations/CLI-REFERENCE.md)
-for real command help. Do not expose the Demo or change cluster permissions.
 
 Checkout installs and `go run` builds leave the linker values unset and fall back to Go build info. For `migrate`, use `-h`/`--help` or `-version`/`--version` alone. All other arguments are rejected before any database access.
 
@@ -366,6 +376,8 @@ Older issue/PR descriptions are snapshots, not live status. Do not infer physica
 ## Documentation
 
 Setup, local checks, and pull requests: [CONTRIBUTING.md](CONTRIBUTING.md).
+
+Changes merged to `main`: [CHANGELOG.md](CHANGELOG.md).
 
 Start with the [documentation index](docs/README.md) for a map of architecture, contracts, operations and testing docs.
 
