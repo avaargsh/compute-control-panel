@@ -5,6 +5,44 @@ with embedded React assets. It does not replace the five-binary CCP candidate,
 does not deploy Kubernetes components, and is not a signed release. The default
 legacy UI/API-only behavior is unchanged; use `-ui-react` explicitly.
 
+## Verified fixed preview
+
+The tested [main React workflow run 51496125760](https://github.com/avaargsh/compute-control-panel/actions/runs/51496125760)
+produced the [native Linux/amd64 preview artifact 17730409114](https://github.com/avaargsh/compute-control-panel/actions/runs/51496125760/artifacts/17730409114)
+from `689199424e34244e0219028c80b38ef2e418e674`.
+
+- GitHub wrapper ZIP SHA-256: `d208a0665367595d6a4c7e8f7117d0890770e9ea4dd40518c1725991c49b5f1b`.
+- Inner `.tar.gz` SHA-256: `0b28b3f55008fa5bc8eca69b217c9775c3d2f3371d6b823dff9490f9b00216d1`.
+- GitHub artifact expiry: 2026-12-31 03:02 UTC; sign-in and repository read access are required to download it. Demo use does not need GitHub credentials.
+
+First verify the wrapper ZIP digest; extract the archive and sidecar together.
+Pass the **inner archive** digest, never the ZIP digest, to the verifier below
+from a trusted checkout of that exact source. These checksums are integrity
+checks, not a publisher signature. The original screenshot run is separate.
+If the download is unavailable, either select a later independently accepted
+artifact with its own exact source and digests, or use this fixed public-source
+fallback. It requires Go 1.27.5, Node 22, npm, Git and Python 3, but no GPU,
+Kubernetes, PostgreSQL or GitHub read credential:
+
+```sh
+git clone https://github.com/avaargsh/compute-control-panel.git
+cd compute-control-panel
+git checkout --detach 689199424e34244e0219028c80b38ef2e418e674
+export GOTOOLCHAIN=local
+bash scripts/doctor.sh --json
+(cd web && npm ci --no-audit --no-fund)
+make build-react
+bin/react/ccp-demo -addr 127.0.0.1:0 -ui-react
+```
+
+The source build is not the signed or byte-identical CI archive. From another
+terminal in the same trusted checkout, set `origin` to the actual printed
+loopback URL and run `python3 -B scripts/verify-demo.py --json --origin "$origin"`.
+Confirm three synthetic nodes, two GPU resource reports, their node/provenance
+and unknown physical status. Return only the verified facts and stop the
+owned foreground process with Ctrl-C. Do not stop another process or delete
+an existing installation.
+
 ## Verify before extracting
 
 Obtain the archive and adjacent `.sha256` from a successful

@@ -29,9 +29,13 @@ Copy this instruction into Codex or another coding agent:
 preview, not device-health or production claims. See [dark theme and mobile screenshots](docs/product/screenshots/README.md)
 and the [exact CI run](https://github.com/avaargsh/compute-control-panel/actions/runs/51483010239).
 The tested merge commit `37e22fa` has the same source tree as main's UI merge
-`5b79e7a`. Use the verified Linux amd64 candidate from that run while its
-artifact is available, or build the verified UI source at [`5b79e7a`](https://github.com/avaargsh/compute-control-panel/commit/5b79e7a65ccee90e0b8b3883225bb018d6c1c421) in a fresh checkout. This is not a
-signed GitHub Release.
+`5b79e7a`; that run is the screenshot evidence, not the current download.
+
+**Verified fixed Linux/amd64 React preview:** [archive + checksum](https://github.com/avaargsh/compute-control-panel/actions/runs/51496125760/artifacts/17730409114)
+from exact main `689199424e34244e0219028c80b38ef2e418e674`. GitHub Actions
+artifacts require signed-in repository access and expire 2026-12-31 UTC.
+[Verify the archive or build the same pinned source without a download account](docs/operations/REACT-PREVIEW-BUNDLE.md#verified-fixed-preview).
+This is not a signed GitHub Release or physical GPU acceptance.
 
 ## Try the local Demo
 
