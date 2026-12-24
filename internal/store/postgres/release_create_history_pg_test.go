@@ -17,7 +17,7 @@ func TestReadHistoricalReleaseCreate(t *testing.T) {
 	}
 	ctx := context.Background()
 	suffix := randomSuffix(t)
-	params := acceptanceFixture(t, "tenant-history-"+suffix,
+	params := registeredAcceptanceFixture(t, repo, ctx, "tenant-history-"+suffix,
 		"idempotency-w-history-"+suffix, "idempotency-c-history-"+suffix,
 		"event-create-history-"+suffix)
 	accepted, created, err := repo.AcceptWorkload(ctx, params)

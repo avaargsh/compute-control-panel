@@ -166,6 +166,80 @@
     },
     "history_truncated": {
       "type": "boolean"
+    },
+    "native_observation": {
+      "description": "Optional native CCP development operator observation, separate from durable workload/allocation/operation fields. No physical device or quota-release claim.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "state",
+            "source"
+          ],
+          "properties": {
+            "state": {
+              "const": "UNKNOWN"
+            },
+            "source": {
+              "const": "UNKNOWN"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "state",
+            "source"
+          ],
+          "properties": {
+            "state": {
+              "enum": [
+                "CREATE_UNCONFIRMED",
+                "DELETE_UNCONFIRMED",
+                "JOB_DELETION_CONFIRMED"
+              ]
+            },
+            "source": {
+              "const": "JOURNAL"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "state",
+            "source",
+            "observed_at"
+          ],
+          "properties": {
+            "state": {
+              "enum": [
+                "JOB_SUCCEEDED",
+                "JOB_FAILED",
+                "KUEUE_EVICTED",
+                "POD_PLACED",
+              "POD_RUNNING",
+                "KUEUE_ADMITTED",
+                "KUEUE_ADMITTED_PENDING_START",
+                "WAITING_FOR_QUOTA",
+                "KUEUE_ADMISSION_PENDING",
+                "JOB_SUSPENDED"
+              ]
+            },
+            "source": {
+              "const": "KUBERNETES"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?Z$"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
     }
   },
   "additionalProperties": false

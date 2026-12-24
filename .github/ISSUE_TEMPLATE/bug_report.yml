@@ -1,5 +1,5 @@
 name: Bug report
-description: A problem running the synthetic Demo, the Docker Demo, the native Linux candidate bundle, or the migrate CLI.
+description: Report a reproducible problem in the Console, Demo, installation, or CLI.
 title: "Bug: "
 labels:
   - bug
@@ -18,6 +18,7 @@ body:
         - [`make demo` / `cmd/ccp-demo`](https://github.com/avaargsh/compute-control-panel/blob/main/docs/product/DEMO-CONSOLE-QUICKSTART.md) (`docs/product/DEMO-CONSOLE-QUICKSTART.md`)
         - [Docker-only Demo](https://github.com/avaargsh/compute-control-panel/blob/main/docs/operations/docker-demo.md) (`docs/operations/docker-demo.md`, `Dockerfile`)
         - [Native Linux candidate bundle](https://github.com/avaargsh/compute-control-panel/blob/main/docs/operations/CANDIDATE-BUNDLE.md) (`make package`, `docs/operations/CANDIDATE-BUNDLE.md`)
+        - [React Demo / authenticated loopback Live](https://github.com/avaargsh/compute-control-panel/blob/main/docs/operations/REACT-PREVIEW-BUNDLE.md) (`docs/operations/REACT-PREVIEW-BUNDLE.md`)
         - migrate CLI (`cmd/migrate`, `migrations`, `Makefile`)
 
   - type: dropdown
@@ -29,7 +30,10 @@ body:
         - make demo / cmd/ccp-demo
         - Docker-only Demo
         - Native Linux candidate bundle
+        - React Console Demo
+        - Live Console / read-only preflight
         - migrate CLI
+        - Other current surface
     validations:
       required: true
 
@@ -45,8 +49,8 @@ body:
   - type: textarea
     id: toolchain
     attributes:
-      label: Go and Docker versions
-      description: Paste `go version` for `make demo`, `cmd/ccp-demo`, or a from-source `cmd/migrate` (`go.mod` requires Go 1.27.0 or newer). Paste `docker version` for the Docker-only Demo. An extracted candidate bundle does not need Go to run; say so and paste the binary version line instead.
+      label: Toolchain / browser versions
+      description: Paste `go version` for `make demo`, `cmd/ccp-demo`, or a from-source `cmd/migrate` (`go.mod` requires Go 1.27.0 or newer). Paste `docker version` for the Docker-only Demo; for the React Console also include `node --version` and browser version if relevant. Redact private environment details. An extracted candidate bundle does not need Go to run; say so and paste the binary version line instead.
       render: text
     validations:
       required: true
@@ -72,8 +76,8 @@ body:
   - type: textarea
     id: output
     attributes:
-      label: Full output
-      description: Paste the complete stdout and stderr. If a Demo or Docker process started, include the relevant log lines. Redact secrets before pasting.
+      label: Relevant redacted output
+      description: Include the relevant error code, exit status, and log lines. Remove secrets, private hostnames, tenant and project identifiers, tokens, and personal information before posting.
       render: text
     validations:
       required: true
@@ -101,7 +105,7 @@ body:
     attributes:
       label: Before submitting
       options:
-        - label: I removed credentials, DATABASE_URL passwords, kubeconfigs, tokens, and private keys from this report.
+        - label: I removed credentials, DATABASE_URL passwords, kubeconfigs, tokens, private keys, tenant identifiers, and personal information from this report.
           required: true
         - label: I understand the Demo is synthetic and localhost-only, and that this report does not claim physical GPU readiness.
           required: true

@@ -218,6 +218,9 @@ func assessPDJobSet(q PDJobSetQuery, j pdNativeJobSet, w pdNativeWorkload) (PDJo
 // unsuspends a JobSet, reserves quota, or transitions an Allocation to READY.
 // Sequential GETs are not an atomic Kubernetes snapshot.
 func (r *KubernetesObservationReader) ObservePairedPDAdmission(ctx context.Context, q PDJobSetQuery) (PDJobSetAdmission, error) {
+	if r == nil || r.kueueAPIVersion != KueueAPIV1Beta1 {
+		return PDJobSetAdmission{}, ErrInvalidKueueObservation
+	}
 	if err := q.validate(); err != nil {
 		return PDJobSetAdmission{}, err
 	}

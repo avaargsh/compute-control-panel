@@ -454,7 +454,7 @@ func TestPostgresKueueJobBindingSurvivesNewConnection(t *testing.T) {
 		}
 	})
 
-	t.Run("acknowledged delete", func(t *testing.T) {
+	t.Run("newer generation acknowledged delete", func(t *testing.T) {
 		req := uniqueKueueRequest(t)
 		api := &kueueAPI{}
 		db, _, adapter, server := startPostgresKueueFixture(t, api)
@@ -467,6 +467,8 @@ func TestPostgresKueueJobBindingSurvivesNewConnection(t *testing.T) {
 			t.Fatalf("create inspect %+v %v", observed, err)
 		}
 		remove := postgresDeleteRequest(req, observed)
+		remove.DesiredGeneration++
+		db, _, adapter = reconnectPostgresKueueAdapter(t, server, db)
 		if _, err := adapter.Apply(ctx, remove); err != nil || api.deleteCount() != 1 || api.storedJobs() != 0 {
 			t.Fatalf("delete deletes=%d stored=%d err=%v", api.deleteCount(), api.storedJobs(), err)
 		}

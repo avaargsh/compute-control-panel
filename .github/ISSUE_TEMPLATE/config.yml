@@ -1,5 +1,5 @@
-# Structured bug reports use bug_report.yml. Blank issues stay available for
-# problems outside those four surfaces. These links open guidance rather than
+# Structured issue forms cover bug reports and product suggestions. Blank issues stay available for
+# problems outside the listed surfaces. These links open guidance rather than
 # filing an issue.
 blank_issues_enabled: true
 contact_links:
@@ -15,3 +15,7 @@ contact_links:
   - name: Native Linux candidate bundle
     url: https://github.com/avaargsh/compute-control-panel/blob/main/docs/operations/CANDIDATE-BUNDLE.md
     about: Unsigned non-production native Linux archive from make package, including the migrate CLI.
+
+  - name: React Console preview
+    url: https://github.com/avaargsh/compute-control-panel/blob/main/docs/operations/REACT-PREVIEW-BUNDLE.md
+    about: Source-bound embedded Demo and read-only Live setup, including safe preflight checks.

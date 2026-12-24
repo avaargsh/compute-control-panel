@@ -99,11 +99,32 @@ func newServiceAccountHTTPClient(caPath, tokenPath string) (*http.Client, func()
 func NewServiceAccountKubernetesObservationReader(
 	apiURL, caPath, tokenPath string,
 ) (*KubernetesObservationReader, error) {
+	return newServiceAccountKubernetesObservationReaderForVersion(apiURL, caPath, tokenPath, KueueAPIV1Beta1)
+}
+
+// NewServiceAccountKueueObservationCollectorForVersion preserves the same
+// CA, token rotation and read-only boundary, exposing only Collector.
+func NewServiceAccountKueueObservationCollectorForVersion(
+	apiURL, caPath, tokenPath, version string,
+) (Collector, error) {
+	reader, err := newServiceAccountKubernetesObservationReaderForVersion(apiURL, caPath, tokenPath, version)
+	if err != nil {
+		return nil, err
+	}
+	return &kueuePinnedObservationCollector{reader: reader}, nil
+}
+
+func newServiceAccountKubernetesObservationReaderForVersion(
+	apiURL, caPath, tokenPath, version string,
+) (*KubernetesObservationReader, error) {
+	if version != KueueAPIV1Beta1 && version != KueueAPIV1Beta2 {
+		return nil, ErrInvalidKueueObservation
+	}
 	client, closeIdle, err := newServiceAccountHTTPClient(caPath, tokenPath)
 	if err != nil {
 		return nil, err
 	}
-	reader, err := NewKubernetesObservationReader(apiURL, client)
+	reader, err := newKubernetesObservationReaderForVersion(apiURL, client, version)
 	if err != nil {
 		closeIdle()
 		return nil, err

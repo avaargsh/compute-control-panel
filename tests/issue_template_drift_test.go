@@ -18,6 +18,7 @@ func TestIssueTemplatePathsAndMakeTargetsExist(t *testing.T) {
 	relFiles := []string{
 		".github/ISSUE_TEMPLATE/bug_report.yml",
 		".github/ISSUE_TEMPLATE/config.yml",
+		".github/ISSUE_TEMPLATE/feature_suggestion.yml",
 		"SECURITY.md",
 	}
 	bodies := make(map[string]string, len(relFiles))
@@ -48,6 +49,7 @@ func TestIssueTemplatePathsAndMakeTargetsExist(t *testing.T) {
 		"Dockerfile",
 		"make package",
 		"docs/operations/CANDIDATE-BUNDLE.md",
+		"docs/operations/REACT-PREVIEW-BUNDLE.md",
 		"cmd/migrate",
 		"migrations",
 		"Makefile",
@@ -64,6 +66,7 @@ func TestIssueTemplatePathsAndMakeTargetsExist(t *testing.T) {
 		"docs/product/DEMO-CONSOLE-QUICKSTART.md",
 		"docs/operations/docker-demo.md",
 		"docs/operations/CANDIDATE-BUNDLE.md",
+		"docs/operations/REACT-PREVIEW-BUNDLE.md",
 		"SECURITY.md",
 	} {
 		needle := "https://github.com/avaargsh/compute-control-panel/blob/main/" + path
@@ -75,6 +78,12 @@ func TestIssueTemplatePathsAndMakeTargetsExist(t *testing.T) {
 		t.Error("config.yml does not set blank_issues_enabled")
 	}
 
+	suggestion := bodies[".github/ISSUE_TEMPLATE/feature_suggestion.yml"]
+	for _, needle := range []string{"id: goal", "id: existing_behavior", "id: success", "id: safety", "SECURITY.md", "no credentials"} {
+		if !strings.Contains(suggestion, needle) {
+			t.Errorf("feature_suggestion.yml missing %q", needle)
+		}
+	}
 	security := bodies["SECURITY.md"]
 	if !strings.Contains(security, "If GitHub shows **Report a vulnerability**") ||
 		!strings.Contains(security, "If that private form is unavailable") {

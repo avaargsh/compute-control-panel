@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"context"
 	"strings"
 	"sync"
 
@@ -55,7 +56,7 @@ type KueueJobBindingStore interface {
 	PutPreDeleteDRASnapshot(namespace string, req Request, snapshot KueuePreDeleteDRASnapshot) (KueuePreDeleteDRASnapshot, error)
 	GetPreDeleteDRASnapshot(namespace string, req Request) (KueuePreDeleteDRASnapshot, bool, error)
 	// GetPreDeleteDRASnapshotForReceipt requires authenticated tenant and registered signer Provider scope; the receipt is only an exact lookup key, not release authority.
-	GetPreDeleteDRASnapshotForReceipt(tenantID, providerID string, event DRAUnprepareEvent) (KueuePreDeleteDRASnapshot, bool, error)
+	GetPreDeleteDRASnapshotForReceipt(ctx context.Context, tenantID, providerID string, event DRAUnprepareEvent) (KueuePreDeleteDRASnapshot, bool, error)
 	CreatePinUID(namespace, jobName string) (string, bool, error)
 }
 
