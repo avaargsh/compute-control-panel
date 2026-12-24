@@ -66,6 +66,16 @@ GOBIN="$(pwd)/bin" GOTOOLCHAIN=local go install ./cmd/ccp-demo ./cmd/ccp-console
 
 The offline Benchmark CLI is an opt-in source build: `make build-benchmark`, then `bin/ccp-benchmark --version`. Use `-help`, `memory -help`, `scan -help`, or `calibrate -help` to inspect its commands. Its analytical and sampled reports are UNATTESTED; it does not authorize resources or attest GPU readiness. It is not included in the five-binary candidate archive. Run `make clean` before packaging.
 
+### Install with an AI Coding Agent
+
+Ask Codex or another coding agent: “Use this repository at a trusted fixed
+revision or verified release; follow the [CCP use skill](skills/ccp/SKILL.md)
+to check prerequisites, install the isolated local Demo, verify the synthetic
+business scenario and report the actual version, URL, evidence and stop method.”
+The [agent quickstart](docs/operations/AGENT-QUICKSTART.md) documents the
+structured doctor and verification contracts. See the [CLI reference](docs/operations/CLI-REFERENCE.md)
+for real command help. Do not expose the Demo or change cluster permissions.
+
 Checkout installs and `go run` builds leave the linker values unset and fall back to Go build info. For `migrate`, use `-h`/`--help` or `-version`/`--version` alone. All other arguments are rejected before any database access.
 
 `make lint` and `make test` do not start PostgreSQL or a kind cluster. Tests that need `DATABASE_URL` skip when it is unset, so a passing local `make test` is the race command from Go validation, not that whole job. The job also applies migrations, checks schema constraints, and repeats the SIGKILL recovery test. Kind workflows are separate and are not invoked by these targets.

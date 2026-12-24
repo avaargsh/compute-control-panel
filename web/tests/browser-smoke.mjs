@@ -161,7 +161,7 @@ try {
   assert.equal(await evaluate("[...document.querySelectorAll('.workload-actions button')].length === 2 && [...document.querySelectorAll('.workload-actions button')].every(b => b.disabled)"), true);
   assert.equal(await evaluate("performance.getEntriesByType('resource').some(e => new URL(e.name).pathname.startsWith('/api/v1/workloads'))"), false);
   await click("Clusters");
-  await until(() => evaluate("document.querySelector('tbody .badge')?.innerText === '观察过期'"), "actual stale Node badge");
+  await until(() => evaluate("document.querySelector('tbody .badge-stale')?.title === '观察过期' && document.querySelector('tbody .badge-stale')?.innerText.includes('观察过期')"), "actual stale Node badge");
   const filterStatus = value => evaluate(`(() => { const select = document.querySelector('.resource-list-controls select'); select.value = ${JSON.stringify(value)}; select.dispatchEvent(new Event('change', { bubbles: true })); })()`);
   await filterStatus("AVAILABLE");
   await contains("没有匹配的资源，请调整搜索或筛选条件。");
