@@ -18,7 +18,7 @@ This changelog does not claim physical GPU readiness.
 
 **Baseline.** [#264](https://github.com/avaargsh/compute-control-panel/pull/264) integrated the v0.1 delivery candidate into main.
 Changes below reflect merged work through
-[`1b6ee44`](https://github.com/avaargsh/compute-control-panel/commit/1b6ee4411725bc71577cfafba8e8e17334eb5548);
+[`5b79e7a`](https://github.com/avaargsh/compute-control-panel/commit/5b79e7a65ccee90e0b8b3883225bb018d6c1c421);
 unmerged work is excluded. See [technical documentation](docs/README.md) for
 the detailed architecture, contracts and original acceptance boundaries.
 
@@ -29,6 +29,8 @@ the detailed architecture, contracts and original acceptance boundaries.
 - Machine-readable local environment diagnosis and synthetic Demo verification, including candidate installation and stop instructions for coding agents ([#294](https://github.com/avaargsh/compute-control-panel/pull/294)).
 
 ### Changed
+
+- Refresh the React resource console with accessible light/dark/system themes, responsive GPU report tables, readable Chinese labels and clearer status evidence; actual Chromium, embedded install and isolated Kubernetes reader acceptance passed ([#364](https://github.com/avaargsh/compute-control-panel/pull/364)).
 
 - Authorized workload reads expose observed native queue/admission/cancellation state instead of treating the journal as physical execution evidence ([#363](https://github.com/avaargsh/compute-control-panel/pull/363)).
 

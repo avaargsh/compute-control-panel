@@ -31,7 +31,25 @@ It does not execute the binaries. In the extracted directory run:
     bin/ccp-demo -addr 127.0.0.1:8081 -ui-react
 
 Open http://127.0.0.1:8081 on the same machine. No Node, Vite, frontend directory,
-Kubernetes, credentials or GPU hardware are necessary.
+Kubernetes, credentials or GPU hardware are necessary. The browser host needs a
+Chinese-capable system font (for example PingFang, Microsoft YaHei or Noto Sans
+CJK SC). On a minimal Linux desktop, install the OS-provided CJK font package
+if Chinese labels appear as squares; the app does not fetch web fonts.
+
+The resource views use the same read-only snapshot and its provenance. Select
+**界面主题** to follow the operating-system preference or explicitly choose light
+or dark for the current page session; no preference or authentication token is
+persisted in browser storage. Collapse the desktop navigation without changing
+the selected scope. On narrow screens, wide reports can scroll within their
+labelled table region. Reports shown in Demo are synthetic, and unavailable
+physical device information remains unknown.
+
+The React Console workflow captures real browser images of the GPU report
+screen at desktop and mobile widths, including both themes, only after its
+actual handler acceptance. The screenshot artifact includes the precise source
+SHA; the Live lane uses an isolated Kubernetes HTTPS fixture. These images are
+not physical GPU or production monitoring evidence.
+
 
 ## Live (read-only, single administrator)
 

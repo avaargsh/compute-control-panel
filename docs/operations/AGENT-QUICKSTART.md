@@ -2,6 +2,8 @@
 
 The [CCP use skill](../../skills/ccp/SKILL.md) describes the smallest supported
 local user path. The native Linux archive is a candidate, not a GitHub Release.
+For the React interface, use the [React preview guide](REACT-PREVIEW-BUNDLE.md),
+which describes the separate two-binary archive and explicit `-ui-react` flag.
 The verifier does not attest physical GPU or production readiness.
 
 ## Machine-readable diagnostics

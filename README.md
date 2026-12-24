@@ -1,6 +1,37 @@
 # Compute Control Panel
 
-Go-based Compute Control Plane for self-hosted, Kubernetes-first heterogeneous compute.
+**Inspect Kubernetes compute and accelerator observations in a read-only control console, with evidence and uncertainty clearly separated.**
+
+异构算力基础设施控制台：快速查看集群、节点和 GPU 扩展资源上报，核对来源、时效及异常状态。当前为开发预览，不等同生产设备监控或调度许可。
+
+| Try today / 当前可体验 | What the experience proves / 边界 |
+| --- | --- |
+| Local Demo | Three read-only screens with explicitly synthetic observations; no cluster or credentials needed. |
+| React Console preview | Resource overview, cluster and GPU report search, filtering, evidence; Demo and authenticated loopback Live modes. |
+| Live Console | Scoped Kubernetes Node reads over HTTPS with verified session and logout; see the [Live Quickstart](docs/product/LIVE-CONSOLE-LOCAL-QUICKSTART.md). |
+| Native development bundle | Exact source-bound binaries, migration files and checksum; see the [bundle guide](docs/operations/CANDIDATE-BUNDLE.md). |
+
+**Not yet a production GPU product:** reported capacity is not physical inventory, utilization, idle capacity, confirmed deallocation, or billable usage. A development preview is not a signed release.
+
+## Install with an AI Coding Agent / 一句话安装
+
+Copy this instruction into Codex or another coding agent:
+
+> Install the verified local CCP React Demo from `https://github.com/avaargsh/compute-control-panel`, following the CCP use skill. Pin a trusted revision or archive, check the environment, start the isolated loopback instance, verify the synthetic results, and report the actual version, URL, evidence and stop method. Do not modify cluster permissions or unrelated processes.
+
+[CCP use skill](skills/ccp/SKILL.md) · [Agent quickstart](docs/operations/AGENT-QUICKSTART.md) · [Troubleshooting](docs/operations/TROUBLESHOOTING.md)
+
+## Actual product preview / 真实运行截图
+
+![CCP synthetic GPU resource report, light desktop theme](docs/product/screenshots/demo-light-gpus-1440.png)
+
+**Synthetic Demo:** these are actual Chromium screenshots of the verified React
+preview, not device-health or production claims. See [dark theme and mobile screenshots](docs/product/screenshots/README.md)
+and the [exact CI run](https://github.com/avaargsh/compute-control-panel/actions/runs/51483010239).
+The tested merge commit `37e22fa` has the same source tree as main's UI merge
+`5b79e7a`. Use the verified Linux amd64 candidate from that run while its
+artifact is available, or build the verified UI source at [`5b79e7a`](https://github.com/avaargsh/compute-control-panel/commit/5b79e7a65ccee90e0b8b3883225bb018d6c1c421) in a fresh checkout. This is not a
+signed GitHub Release.
 
 ## Try the local Demo
 
@@ -15,6 +46,25 @@ make demo
 That runs `go run ./cmd/ccp-demo -addr 127.0.0.1:8081`. Open `http://127.0.0.1:8081` on the same machine. See the [Demo Quickstart](docs/product/DEMO-CONSOLE-QUICKSTART.md) for verification and limitations. This is not an authenticated live Console; never expose the Demo publicly.
 
 Docker Engine on Linux, without a local Go toolchain, can run the same preview. See [Docker Demo](docs/operations/docker-demo.md). The container still binds only `127.0.0.1`, does not use PostgreSQL or Kubernetes, and does not show physical GPU readiness.
+
+## Try the React Console preview / 体验 React 控制台
+
+Use the Go SDK from `go.mod` and Node.js 22 with npm. From the same checkout:
+
+```bash
+make doctor
+(cd web && npm ci --no-audit --no-fund)
+make build-react
+bin/react/ccp-demo -addr 127.0.0.1:8081 -ui-react
+```
+
+Open **http://127.0.0.1:8081**. Choose **GPUs** to filter extended resource reports
+and expand **查看上报证据**; all Demo observations are synthetic. The original
+`make demo` stays available without frontend dependencies. For an extracted
+React preview archive and the authenticated installation, see the
+[React preview bundle guide](docs/operations/REACT-PREVIEW-BUNDLE.md). Use only
+actual screenshots captured from the matching preview build; do not substitute
+a concept image or a screenshot of an unrelated version.
 
 ## Local checks
 
@@ -35,16 +85,6 @@ GOBIN="$(pwd)/bin" GOTOOLCHAIN=local go install ./cmd/ccp-demo ./cmd/ccp-console
 ```
 
 The offline Benchmark CLI is an opt-in source build: `make build-benchmark`, then `bin/ccp-benchmark --version`. Use `-help`, `memory -help`, `scan -help`, or `calibrate -help` to inspect its commands. Its analytical and sampled reports are UNATTESTED; it does not authorize resources or attest GPU readiness. It is not included in the five-binary candidate archive. Run `make clean` before packaging.
-
-### Install with an AI Coding Agent
-
-Ask Codex or another coding agent: “Use this repository at a trusted fixed
-revision or verified release; follow the [CCP use skill](skills/ccp/SKILL.md)
-to check prerequisites, install the isolated local Demo, verify the synthetic
-business scenario and report the actual version, URL, evidence and stop method.”
-The [agent quickstart](docs/operations/AGENT-QUICKSTART.md) documents the
-structured doctor and verification contracts. See the [CLI reference](docs/operations/CLI-REFERENCE.md)
-for real command help. Do not expose the Demo or change cluster permissions.
 
 Checkout installs and `go run` builds leave the linker values unset and fall back to Go build info. For `migrate`, use `-h`/`--help` or `-version`/`--version` alone. All other arguments are rejected before any database access.
 
@@ -271,7 +311,9 @@ A provider ACK, PENDING Allocation, Pod request or queue admission alone is not 
 
 ## Current status (2026-11-24)
 
-Latest merged main: `04b4608fd8debdb30080e090fc33359c33157fed` (documentation alignment for HostIdentity TLS 1.3). Runtime hardening is in `48e3ba6c49291cd3451e396f669f2862470b0e06` (PR #205 DRA Receipt transport; PR #206 HostSession TLS 1.3). Post-runtime-merge [Go Validation #45358412924](https://github.com/avaargsh/compute-control-panel/actions/runs/45358412924) completed successfully, including PostgreSQL 16 migrations, static analysis, race-enabled tests and SIGKILL recovery.
+Historical status snapshot, retained for engineering context; not the current production-readiness claim.
+
+Main at that checkpoint: `04b4608fd8debdb30080e090fc33359c33157fed` (documentation alignment for HostIdentity TLS 1.3). Runtime hardening is in `48e3ba6c49291cd3451e396f669f2862470b0e06` (PR #205 DRA Receipt transport; PR #206 HostSession TLS 1.3). Post-runtime-merge [Go Validation #45358412924](https://github.com/avaargsh/compute-control-panel/actions/runs/45358412924) completed successfully, including PostgreSQL 16 migrations, static analysis, race-enabled tests and SIGKILL recovery.
 
 Implemented and CI-verified foundations:
 

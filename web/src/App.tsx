@@ -29,6 +29,11 @@ import { resolveConsoleMode, type ConsoleMode } from "./console-mode";
 import { parseRFC3339Nano } from "./timestamp";
 
 type Page = "dashboard" | "clusters" | "gpus" | "workloads" | "setup";
+type ThemePreference = "system" | "light" | "dark";
+
+const statusSymbols: Record<ObservationStatus, string> = {
+  AVAILABLE: "✓", DEGRADED: "!", UNAVAILABLE: "×", UNKNOWN: "?", STALE: "◷",
+};
 interface SnapshotEnvelope {
   snapshot: ObservationSnapshot;
   session?: { project_id: string; marker: string };
@@ -63,7 +68,8 @@ function formatTime(value: string): string {
 function StatusBadge({ item }: { item: ObservationItem }) {
   const status = deriveDisplayStatus(item, new Date());
   return (
-    <span className={"badge badge-" + status.toLowerCase()} title={statusLabels[status]}>
+    <span className={"badge status-badge badge-" + status.toLowerCase()} title={statusLabels[status]}>
+      <span className="status-symbol" aria-hidden="true">{statusSymbols[status]}</span>
       {statusLabels[status]}
     </span>
   );
@@ -156,9 +162,15 @@ function ErrorPanel({ error, onRetry }: { error: Error; onRetry: () => void }) {
     ? "当前管理员没有读取该项目资源的权限。"
     : code === "OBSERVATION_CONFLICT"
       ? "观察数据存在重复资源身份冲突，整份快照已隔离。"
-      : code === "OBSERVATION_INVALID" || code === "SESSION_CHANGED"
+      : code === "OBSERVATION_INVALID" || code === "SESSION_CHANGED" || code === "SESSION_UNVERIFIED" || code === "SESSION_FINGERPRINT_UNAVAILABLE"
         ? "数据来源、项目范围或会话校验未通过。"
-        : "无法验证当前数据源。旧数据不会继续显示为正常。";
+        : code === "TRANSPORT_FAILED"
+          ? "连接断开、超时或暂时不可达。请检查控制台与服务连接，再重新验证。旧数据不会显示为正常。"
+          : code === "RATE_LIMITED"
+            ? "服务暂时限制了请求频率。请稍后重新验证。"
+            : code === "HTTP_ERROR"
+              ? "数据源返回 HTTP 错误。请查看服务状态与诊断代码后重新验证。"
+              : "无法验证当前数据源。旧数据不会继续显示为正常。";
 
   return (
     <section className="error-panel" role="alert">
@@ -355,7 +367,7 @@ function Clusters({ items }: { items: ObservationItem[] }) {
       </div>
       <ResourceListControls list={list} />
       {list.total === 0 && <EmptyState>没有匹配的资源，请调整搜索或筛选条件。</EmptyState>}
-      <div className="table-scroll">
+      <div className="table-scroll" role="region" aria-label="集群与节点上报表格" tabIndex={0}>
         <table>
           <thead>
             <tr>
@@ -410,7 +422,7 @@ function GPUs({ items }: { items: ObservationItem[] }) {
         </div>
         <ResourceListControls list={list} showResourceType />
         {list.total === 0 && <EmptyState>没有匹配的资源，请调整搜索或筛选条件。</EmptyState>}
-        <div className="table-scroll">
+        <div className="table-scroll" role="region" aria-label="GPU 资源上报表格" tabIndex={0}>
           <table>
             <thead>
               <tr>
@@ -536,6 +548,8 @@ export function App() {
 function Console({ mode }: { mode: ConsoleMode }) {
   const queryClient = useQueryClient();
   const [page, setPage] = useState<Page>("dashboard");
+  const [theme, setTheme] = useState<ThemePreference>("system");
+  const [navCollapsed, setNavCollapsed] = useState(false);
   const [signedOut, setSignedOut] = useState(false);
   const lastSessionMarker = useRef<string | null>(null);
   const [liveSuspended, setLiveSuspended] = useState(document.visibilityState === "hidden");
@@ -685,28 +699,37 @@ function Console({ mode }: { mode: ConsoleMode }) {
   }, [snapshot, clockRevision]);
 
   return (
-    <div className="app-shell">
+    <div className={"app-shell" + (navCollapsed ? " nav-collapsed" : "")} data-theme={theme}>
       <aside className="sidebar">
         <div className="brand">
           <span className="brand-symbol">C</span>
-          <div><strong>Compute Control Panel</strong><span>GPU Infrastructure</span></div>
+          <div className="brand-copy"><strong>Compute Control Panel</strong><span>GPU Infrastructure</span></div>
         </div>
+        <button
+          type="button"
+          className="sidebar-toggle"
+          aria-label={navCollapsed ? "展开侧栏" : "收起侧栏"}
+          aria-expanded={!navCollapsed}
+          aria-controls="console-navigation"
+          title={navCollapsed ? "展开侧栏" : "收起侧栏"}
+          onClick={() => setNavCollapsed((collapsed) => !collapsed)}
+        ><span aria-hidden="true">{navCollapsed ? "»" : "«"}</span><span className="nav-label">收起侧栏</span></button>
         <div className="sidebar-caption">WORKSPACE</div>
-        <nav className="navigation" aria-label="主导航">
-          <button className={page === "dashboard" ? "nav-button active" : "nav-button"} onClick={() => setPage("dashboard")} type="button">
-            <span className="nav-icon">◫</span>Dashboard
+        <nav id="console-navigation" className="navigation" aria-label="主导航">
+          <button className={page === "dashboard" ? "nav-button active" : "nav-button"} aria-label="Dashboard" aria-current={page === "dashboard" ? "page" : undefined} title="Dashboard" onClick={() => setPage("dashboard")} type="button">
+            <span className="nav-icon" aria-hidden="true">◫</span><span className="nav-label">Dashboard</span>
           </button>
-          <button className={page === "clusters" ? "nav-button active" : "nav-button"} onClick={() => setPage("clusters")} type="button">
-            <span className="nav-icon">▦</span>Clusters
+          <button className={page === "clusters" ? "nav-button active" : "nav-button"} aria-label="Clusters" aria-current={page === "clusters" ? "page" : undefined} title="Clusters" onClick={() => setPage("clusters")} type="button">
+            <span className="nav-icon" aria-hidden="true">▦</span><span className="nav-label">Clusters</span>
           </button>
-          <button className={page === "gpus" ? "nav-button active" : "nav-button"} onClick={() => setPage("gpus")} type="button">
-            <span className="nav-icon">▤</span>GPUs
+          <button className={page === "gpus" ? "nav-button active" : "nav-button"} aria-label="GPUs" aria-current={page === "gpus" ? "page" : undefined} title="GPUs" onClick={() => setPage("gpus")} type="button">
+            <span className="nav-icon" aria-hidden="true">▤</span><span className="nav-label">GPUs</span>
           </button>
-          <button className={page === "workloads" ? "nav-button active" : "nav-button"} onClick={() => setPage("workloads")} type="button">
-            <span className="nav-icon">▧</span>Workloads
+          <button className={page === "workloads" ? "nav-button active" : "nav-button"} aria-label="Workloads" aria-current={page === "workloads" ? "page" : undefined} title="Workloads" onClick={() => setPage("workloads")} type="button">
+            <span className="nav-icon" aria-hidden="true">▧</span><span className="nav-label">Workloads</span>
           </button>
-          <button className={page === "setup" ? "nav-button active" : "nav-button"} onClick={() => setPage("setup")} type="button">
-            <span className="nav-icon" aria-hidden="true">⚙</span>Setup
+          <button className={page === "setup" ? "nav-button active" : "nav-button"} aria-label="Setup" aria-current={page === "setup" ? "page" : undefined} title="Setup" onClick={() => setPage("setup")} type="button">
+            <span className="nav-icon" aria-hidden="true">⚙</span><span className="nav-label">Setup</span>
           </button>
         </nav>
         <div className="sidebar-bottom">
@@ -720,7 +743,18 @@ function Console({ mode }: { mode: ConsoleMode }) {
         <header className="topbar">
           <div className="breadcrumb">Workspace <span>/</span> <strong>{page[0].toUpperCase() + page.slice(1)}</strong></div>
           <div className="topbar-actions">
-            <span className="project-label">{session?.project_id ?? (mode === "demo" ? "demo-project" : "未登录")}</span>
+            <span className="project-label" title={session?.project_id ?? (mode === "demo" ? "demo-project" : "未登录")}>{session?.project_id ?? (mode === "demo" ? "demo-project" : "未登录")}</span>
+            <label className="theme-control">
+              <span>主题</span>
+              <select aria-label="界面主题" value={theme} onChange={(event) => {
+                const value = event.target.value;
+                if (value === "system" || value === "light" || value === "dark") setTheme(value);
+              }}>
+                <option value="system">系统</option>
+                <option value="light">浅色</option>
+                <option value="dark">深色</option>
+              </select>
+            </label>
             {mode === "live" && session && (
               <button className="text-button" disabled={logoutMutation.isPending} onClick={() => logoutMutation.mutate()} type="button">
                 {logoutMutation.isPending ? "退出中…" : "退出登录"}
@@ -765,7 +799,7 @@ function Console({ mode }: { mode: ConsoleMode }) {
                 </button>
               </div>
               <div className="status-strip" role="status">
-                <span className="status-dot" />
+                <span className="status-dot" aria-hidden="true" />
                 <strong>{mode === "demo" ? "Demo 数据已加载" : "Live 会话与项目范围已验证"}</strong>
                 <span>来源模式：{snapshot.data_mode}</span>
                 <span>生成时间：{formatTime(snapshot.generated_at)}</span>

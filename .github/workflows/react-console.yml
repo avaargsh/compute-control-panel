@@ -112,6 +112,13 @@ jobs:
           done
           GOTOOLCHAIN=local go test -mod=readonly -tags ccp_react -race -count=1 ./internal/consoleui -run '^TestEmbeddedReactAssets$'
           GOTOOLCHAIN=local go test -mod=readonly -tags ccp_react -race -count=1 -v ./cmd/ccp-console -run '^TestReactLiveConsoleGPUReferenceCredentialBoundary$'
+      - name: Install readable CJK fonts for browser acceptance
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+          fc-match -f '%{family}\n' 'Noto Sans CJK SC:lang=zh-cn' | grep -F 'Noto Sans CJK SC'
+
       - name: Exercise React with the HTTPS fixture and actual Go Live process
         run: |
           set -euo pipefail
@@ -123,6 +130,7 @@ jobs:
         env:
           GOTOOLCHAIN: local
           CCP_TEST_REACT_BROWSER: '1'
+          CCP_BROWSER_EVIDENCE_DIR: ${{ runner.temp }}/ccp-browser-evidence
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -142,6 +150,22 @@ jobs:
           go test -mod=readonly -race -count=1 -timeout=120s -v ./internal/consoleauth -run '^TestReactLiveHostInventoryChromium$' | tee "$log"
           grep -Eq '^--- PASS: TestReactLiveHostInventoryChromium ' "$log"
           grep -Fq 'react_host_inventory_browser=PASS auth=actual grant_file=fixture mtls=actual service=fixture positive=verified empty=verified expiry=verified revocation=verified logout=401 physical_gpu=false' "$log"
+          for mode in demo live; do
+            for theme in light dark; do
+              for width in 1440 390; do
+                test -s "$CCP_BROWSER_EVIDENCE_DIR/$mode-$theme-gpus-$width.png"
+              done
+            done
+          done
+          printf '%s\n' "$GITHUB_SHA" > "$CCP_BROWSER_EVIDENCE_DIR/SOURCE_SHA"
+          printf '%s\n' 'Actual browser screenshots; Demo data is explicitly synthetic. Live uses the isolated HTTPS inventory fixture, not real hardware.' > "$CCP_BROWSER_EVIDENCE_DIR/README.txt"
+      - name: Store screenshots from actual Go Console browser acceptance
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 immutable commit
+        with:
+          name: ccp-console-browser-evidence-${{ github.sha }}
+          path: ${{ runner.temp }}/ccp-browser-evidence/
+          if-no-files-found: error
+          retention-days: 7
       - name: Exercise standalone embedded binaries without the generated frontend on disk
         working-directory: .
         run: |
