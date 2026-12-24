@@ -16,9 +16,11 @@ production release.
    `bash scripts/doctor.sh --json` from the checkout. See
    [diagnostic contract](../../docs/operations/AGENT-QUICKSTART.md).
 2. For the React Demo, use the matching trusted [React preview bundle guide](../../docs/operations/REACT-PREVIEW-BUNDLE.md).
-   The tested Linux amd64 archive and exact source/digest are in the
-   [screenshot evidence](../../docs/product/screenshots/README.md); if the CI
-   artifact has expired, use the pinned source build in README instead. The
+   The [verified fixed preview](../../docs/operations/REACT-PREVIEW-BUNDLE.md#verified-fixed-preview)
+   records the accepted Linux/amd64 archive, exact source, separate ZIP and
+   inner digests, and expiry. If GitHub download is inaccessible or expired,
+   use its pinned public-source fallback; the older screenshot evidence is
+   not the current download. The
    separate [five-binary candidate guide](../../docs/operations/CANDIDATE-BUNDLE.md)
    applies to the non-React bundle. Do not confuse these archives. Verify the archive and adjacent sidecar with the trusted
    source verifier, full source SHA and independently obtained archive SHA-256.
