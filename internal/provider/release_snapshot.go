@@ -37,8 +37,30 @@ func (r *KubernetesObservationReader) ObserveKubernetesReleaseSnapshot(
 	reject := func() (KubernetesReleaseSnapshot, error) {
 		return KubernetesReleaseSnapshot{}, ErrUncorrelatedReleaseEvidence
 	}
+	// Keep legacy entry points (including bound release evidence) pinned to
+	// v1beta1. The explicit v1beta2 candidate has a separate result type.
+	if r == nil || r.kueueAPIVersion != KueueAPIV1Beta1 {
+		return reject()
+	}
+	return r.observeKubernetesReleaseSnapshot(ctx, queue, podClaim)
+}
+
+func (r *KubernetesObservationReader) observeKubernetesReleaseSnapshot(
+	ctx context.Context,
+	queue KueueQueueBindingEvidence,
+	podClaim DRAPodClaimObservation,
+) (KubernetesReleaseSnapshot, error) {
+	reject := func() (KubernetesReleaseSnapshot, error) {
+		return KubernetesReleaseSnapshot{}, ErrUncorrelatedReleaseEvidence
+	}
+	if ctx == nil || r == nil {
+		return reject()
+	}
+	if err := ctx.Err(); err != nil {
+		return KubernetesReleaseSnapshot{}, err
+	}
 	job := queue.Job
-	if r == nil || queue.Stage != KueuePodPlaced ||
+	if queue.Stage != KueuePodPlaced ||
 		!validPreviousKueueReservation(queue) ||
 		!validKubernetesRef(job.Pod) ||
 		!job.PodScheduled || !validDRAIdentity(job.PodNodeName) ||
@@ -56,7 +78,7 @@ func (r *KubernetesObservationReader) ObserveKubernetesReleaseSnapshot(
 		if err != nil {
 			return KubernetesReleaseSnapshot{}, err
 		}
-		quota, err := r.ObserveKueueQuotaCleared(ctx, queue)
+		quota, err := r.observeKueueQuotaCleared(ctx, queue)
 		if err != nil {
 			return KubernetesReleaseSnapshot{}, err
 		}

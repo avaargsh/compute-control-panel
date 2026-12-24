@@ -1,0 +1,174 @@
+{{- $name := .Release.Name -}}
+{{- $ns := .Release.Namespace -}}
+{{- $image := required "image is required" .Values.image -}}
+{{- if or (not (regexMatch "[:@]" (last (splitList "/" $image)))) (hasSuffix ":latest" $image) -}}
+{{- fail "image must specify an explicit non-latest tag or digest" -}}
+{{- end -}}
+{{- if not (has .Values.imagePullPolicy (list "IfNotPresent" "Always" "Never")) -}}
+{{- fail "invalid imagePullPolicy" -}}
+{{- end -}}
+{{- if not (has (toString .Values.replicas) (list "0" "1")) -}}
+{{- fail "replicas must be 0 or 1" -}}
+{{- end -}}
+{{- $journal := required "journalSecret is required" .Values.journalSecret -}}
+{{- $binding := required "bindingSecret is required" .Values.bindingSecret -}}
+{{- if eq $journal $binding -}}
+{{- fail "journalSecret and bindingSecret must be distinct" -}}
+{{- end -}}
+{{- $scope := .Values.scope -}}
+{{- $target := required "scope.jobSetName is required" $scope.jobSetName -}}
+{{- $cfg := dict
+  "tenant_id" (required "scope.tenantID is required" $scope.tenantID)
+  "project_id" (required "scope.projectID is required" $scope.projectID)
+  "owner_service" (required "scope.ownerService is required" $scope.ownerService)
+  "owner_resource_type" (required "scope.ownerResourceType is required" $scope.ownerResourceType)
+  "owner_resource_id" (required "scope.ownerResourceID is required" $scope.ownerResourceID)
+  "provider_id" (required "scope.providerID is required" $scope.providerID)
+  "pool_id" (required "scope.poolID is required" $scope.poolID)
+  "worker_id" (required "scope.workerID is required" $scope.workerID)
+  "namespace" $ns "jobset_name" $target
+  "local_queue" (required "scope.localQueue is required" $scope.localQueue)
+  "resource_claim_template_name" (required "scope.resourceClaimTemplateName is required" $scope.resourceClaimTemplateName)
+  "api_url" "https://kubernetes.default.svc"
+  "ca_file" "/var/run/ccp/api/ca.crt"
+  "token_file" "/var/run/ccp/api/token"
+  "journal_dsn_file" "/var/run/ccp/db/journal.dsn"
+  "binding_dsn_file" "/var/run/ccp/db/binding.dsn"
+  "lease_ttl" (required "leaseTTL is required" .Values.leaseTTL)
+  "sweep_interval" (required "sweepInterval is required" .Values.sweepInterval) -}}
+{{- range $dns := list $ns $target $scope.localQueue $scope.resourceClaimTemplateName -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" $dns) -}}
+{{- fail "namespace, JobSet, queue and claim template must be DNS labels" -}}
+{{- end -}}
+{{- end -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name | quote }}
+  namespace: {{ $ns | quote }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name | quote }}
+  namespace: {{ $ns | quote }}
+rules:
+  - apiGroups: ["jobset.x-k8s.io"]
+    resources: ["jobsets"]
+    resourceNames: [{{ $target | quote }}]
+    verbs: ["get", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name | quote }}
+  namespace: {{ $ns | quote }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name | quote }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name | quote }}
+    namespace: {{ $ns | quote }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name | quote }}
+  namespace: {{ $ns | quote }}
+data:
+  worker.json: {{ $cfg | toJson | quote }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name | quote }}
+  namespace: {{ $ns | quote }}
+spec:
+  replicas: {{ .Values.replicas }}
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ccp-pd-cleanup
+      app.kubernetes.io/instance: {{ $name | quote }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ccp-pd-cleanup
+        app.kubernetes.io/instance: {{ $name | quote }}
+      annotations:
+        # Restart after trusted configuration changes (DB secret rotation
+        # requires explicit rollout restart).
+        compute-control-panel.io/worker-config: {{ $cfg | toJson | sha256sum | quote }}
+    spec:
+      serviceAccountName: {{ $name | quote }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          args: ["--config", "/etc/ccp/worker.json"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: "1"
+              memory: 256Mi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/ccp
+              readOnly: true
+            - name: db
+              mountPath: /var/run/ccp/db
+              readOnly: true
+            - name: api
+              mountPath: /var/run/ccp/api
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $name | quote }}
+        - name: db
+          projected:
+            defaultMode: 0440
+            sources:
+              - secret:
+                  name: {{ $journal | quote }}
+                  items:
+                    - key: dsn
+                      path: journal.dsn
+              - secret:
+                  name: {{ $binding | quote }}
+                  items:
+                    - key: dsn
+                      path: binding.dsn
+        - name: api
+          projected:
+            defaultMode: 0440
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt

@@ -47,18 +47,19 @@ func TestUnreleasedChangelog(t *testing.T) {
 	}
 
 	unreleased := text[strings.Index(text, "## [Unreleased]"):]
-	scope := unreleased[:strings.Index(unreleased, "\n### ")]
+	scope := strings.Join(strings.Fields(unreleased[:strings.Index(unreleased, "\n### ")]), " ")
 	for _, phrase := range []string{
 		"Scope and limitations",
 		"pre-release",
 		"does not implement a custom scheduler",
-		"does not mount workload, provider, host-session, or receipt handlers",
+		"default listener does not mount workload, provider, host-session, or receipt handlers",
+		"separately opt-in native batch service",
 		"read-only",
 		"not a production API",
 		"does not claim physical GPU readiness",
 		"can persist evidence; it does not release devices",
 		"Release preflight is a read-only evidence check",
-		"changes pending on that branch are not listed here as merged",
+		"unmerged work is excluded",
 	} {
 		if !strings.Contains(scope, phrase) {
 			t.Fatalf("scope note missing %q", phrase)

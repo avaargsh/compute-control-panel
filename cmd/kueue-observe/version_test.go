@@ -38,6 +38,23 @@ func TestVersionFlagExitsBeforeKubernetes(t *testing.T) {
 	}
 }
 
+func TestVersionCommandRejectsExtraArguments(t *testing.T) {
+	for _, args := range [][]string{
+		{"-version", "extra"},
+		{"--version", "extra"},
+		{"-version=true", "extra"},
+		{"-version", "-tenant", "t1"},
+		{"-version=true", "-tenant", "t1"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			stdout, stderr, code := runCLI(t, args)
+			if code == 0 || stdout != "" || !strings.Contains(stderr, "-version must be used alone") {
+				t.Fatalf("exit=%d stdout=%q stderr=%q", code, stdout, stderr)
+			}
+		})
+	}
+}
+
 func TestKueueObserveWithoutFlagsStillRequiresJobIdentity(t *testing.T) {
 	stdout, stderr, code := runCLI(t, nil)
 	if code != 1 || strings.Contains(stdout, "(commit ") || !strings.Contains(stderr, "all Job identity and credential-path flags are required") {

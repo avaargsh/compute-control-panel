@@ -94,10 +94,21 @@ install -D -m 0755 "$report_saver" "$payload/$report_saver"
 # Include only the existing, explicitly selected preview instructions and
 # their local security/demo references; do not copy the source tree.
 for guide in docs/product/LIVE-CONSOLE-LOCAL-QUICKSTART.md \
-  docs/product/DEMO-CONSOLE-QUICKSTART.md docs/security/CONSOLE-SESSION-V0.md; do
+  docs/product/DEMO-CONSOLE-QUICKSTART.md docs/security/CONSOLE-SESSION-V0.md \
+  docs/operations/NATIVE-BATCH-DEVELOPMENT.md; do
   test -f "$guide" && test ! -L "$guide"
   git ls-files --error-unmatch -- "$guide" >/dev/null
   install -D -m 0644 "$guide" "$payload/$guide"
+done
+# Ship only the reviewed Console reader chart, never generated credentials,
+# rendered cluster state or arbitrary chart tree contents.
+for file in charts/ccp-console-reader/Chart.yaml \
+  charts/ccp-console-reader/values.yaml \
+  charts/ccp-console-reader/README.md \
+  charts/ccp-console-reader/templates/reader.yaml; do
+  test -f "$file" && test ! -L "$file" && test -s "$file"
+  git ls-files --error-unmatch -- "$file" >/dev/null
+  install -D -m 0644 "$file" "$payload/$file"
 done
 # The optional native probe must be built on the authorized NVIDIA host
 # against its official header/library. Ship only our reviewed source and
@@ -113,6 +124,10 @@ done
   printf 'go_version=%s\n' "$(go env GOVERSION)"
   printf 'cgo_enabled=0\nnumbered_migrations=%s\nproduction=false\n' "${#migrations[@]}"
 } > "$payload/BUILD-INFO.txt"
+if [[ "$release" == true ]]; then
+  python3 -B scripts/collect-candidate-sbom.py --release-tree "$payload" \
+    --expect-source "$revision" --expect-version "$version" --output "$payload/SBOM.cdx.json"
+fi
 (
   cd "$payload"
   find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
@@ -122,7 +137,9 @@ test -z "$(git status --porcelain --untracked-files=all)"
 if [[ "$release" == true ]]; then
   bash scripts/check-release-identity.sh "$version" "$revision"
 fi
-tar -C "$work" -czf "$work/$name" "$root"
+# Normalize archive metadata as well as build dates, so repeated packages match.
+LC_ALL=C tar --sort=name --mtime="$build_date" --owner=0 --group=0 --numeric-owner \
+  -C "$work" -cf - "$root" | gzip -n > "$work/$name"
 (
   cd "$work"
   sha256sum "$name" > "$name.sha256"
