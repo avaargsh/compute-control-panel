@@ -21,6 +21,27 @@ Copy this instruction into Codex or another coding agent:
 
 [CCP use skill](skills/ccp/SKILL.md) · [Agent quickstart](docs/operations/AGENT-QUICKSTART.md) · [Troubleshooting](docs/operations/TROUBLESHOOTING.md)
 
+### No GitHub download account? / 无需下载账户
+
+From a **fresh checkout of an independently selected, trusted CCP commit**,
+run the source first-run command (Go SDK, Node 22, npm, make, Git, Bash and
+Python 3 are required; network access is needed for dependency downloads):
+
+```bash
+python3 -B scripts/react-first-run.py --expect-source "$trusted_source_sha"
+```
+
+Set `trusted_source_sha` to the full reviewed commit of your new checkout,
+not an arbitrary or moving branch name. The command checks the revision and
+preflight, installs lockfile dependencies, builds the React preview, starts
+an isolated OS-assigned loopback instance, verifies the synthetic business
+scenario and stops that instance. It emits a single JSON receipt; build logs
+go to stderr. On success the receipt includes the explicit command to start
+the installed preview for interactive use. It refuses dirty or previously
+built checkouts, never stops unrelated processes and does not change cluster
+permissions. This is an unsigned source build, not an anonymous binary
+release. The fixed historical source fallback below remains available.
+
 ## Actual product preview / 真实运行截图
 
 ![CCP synthetic GPU resource report, light desktop theme](docs/product/screenshots/demo-light-gpus-1440.png)
