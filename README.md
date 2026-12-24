@@ -1,6 +1,17 @@
 # Compute Control Panel
 
-Go-based Compute Control Plane for self-hosted, Kubernetes-first heterogeneous compute.
+**Inspect Kubernetes compute and accelerator observations in a read-only control console, with evidence and uncertainty clearly separated.**
+
+异构算力基础设施控制台：快速查看集群、节点和 GPU 扩展资源上报，核对来源、时效及异常状态。当前为开发预览，不等同生产设备监控或调度许可。
+
+| Try today / 当前可体验 | What the experience proves / 边界 |
+| --- | --- |
+| Local Demo | Three read-only screens with explicitly synthetic observations; no cluster or credentials needed. |
+| React Console preview | Resource overview, cluster and GPU report search, filtering, evidence; Demo and authenticated loopback Live modes. |
+| Live Console | Scoped Kubernetes Node reads over HTTPS with verified session and logout; see the [Live Quickstart](docs/product/LIVE-CONSOLE-LOCAL-QUICKSTART.md). |
+| Native development bundle | Exact source-bound binaries, migration files and checksum; see the [bundle guide](docs/operations/CANDIDATE-BUNDLE.md). |
+
+**Not yet a production GPU product:** reported capacity is not physical inventory, utilization, idle capacity, confirmed deallocation, or billable usage. A development preview is not a signed release.
 
 ## Try the local Demo
 
@@ -15,6 +26,25 @@ make demo
 That runs `go run ./cmd/ccp-demo -addr 127.0.0.1:8081`. Open `http://127.0.0.1:8081` on the same machine. See the [Demo Quickstart](docs/product/DEMO-CONSOLE-QUICKSTART.md) for verification and limitations. This is not an authenticated live Console; never expose the Demo publicly.
 
 Docker Engine on Linux, without a local Go toolchain, can run the same preview. See [Docker Demo](docs/operations/docker-demo.md). The container still binds only `127.0.0.1`, does not use PostgreSQL or Kubernetes, and does not show physical GPU readiness.
+
+## Try the React Console preview / 体验 React 控制台
+
+Use the Go SDK from `go.mod` and Node.js 22 with npm. From the same checkout:
+
+```bash
+make doctor
+(cd web && npm ci --no-audit --no-fund)
+make build-react
+bin/react/ccp-demo -addr 127.0.0.1:8081 -ui-react
+```
+
+Open **http://127.0.0.1:8081**. Choose **GPUs** to filter extended resource reports
+and expand **查看上报证据**; all Demo observations are synthetic. The original
+`make demo` stays available without frontend dependencies. For an extracted
+React preview archive and the authenticated installation, see the
+[React preview bundle guide](docs/operations/REACT-PREVIEW-BUNDLE.md). Use only
+actual screenshots captured from the matching preview build; do not substitute
+a concept image or a screenshot of an unrelated version.
 
 ## Local checks
 
@@ -271,7 +301,9 @@ A provider ACK, PENDING Allocation, Pod request or queue admission alone is not 
 
 ## Current status (2026-11-24)
 
-Latest merged main: `04b4608fd8debdb30080e090fc33359c33157fed` (documentation alignment for HostIdentity TLS 1.3). Runtime hardening is in `48e3ba6c49291cd3451e396f669f2862470b0e06` (PR #205 DRA Receipt transport; PR #206 HostSession TLS 1.3). Post-runtime-merge [Go Validation #45358412924](https://github.com/avaargsh/compute-control-panel/actions/runs/45358412924) completed successfully, including PostgreSQL 16 migrations, static analysis, race-enabled tests and SIGKILL recovery.
+Historical status snapshot, retained for engineering context; not the current production-readiness claim.
+
+Main at that checkpoint: `04b4608fd8debdb30080e090fc33359c33157fed` (documentation alignment for HostIdentity TLS 1.3). Runtime hardening is in `48e3ba6c49291cd3451e396f669f2862470b0e06` (PR #205 DRA Receipt transport; PR #206 HostSession TLS 1.3). Post-runtime-merge [Go Validation #45358412924](https://github.com/avaargsh/compute-control-panel/actions/runs/45358412924) completed successfully, including PostgreSQL 16 migrations, static analysis, race-enabled tests and SIGKILL recovery.
 
 Implemented and CI-verified foundations:
 

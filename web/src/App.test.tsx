@@ -87,6 +87,47 @@ describe("React Console experience", () => {
     expect(screen.queryByText(/空闲 GPU 数量/)).not.toBeInTheDocument();
   });
 
+  it("switches theme and collapses navigation without changing observation authority", async () => {
+    const fetcher = vi.fn().mockResolvedValue(response(demoSnapshot));
+    vi.stubGlobal("fetch", fetcher);
+    renderConsole("demo");
+    await screen.findByText("Demo 数据已加载");
+    const shell = screen.getByRole("navigation", { name: "主导航" }).closest(".app-shell");
+    expect(shell).toHaveAttribute("data-theme", "system");
+    const theme = screen.getByRole("combobox", { name: "界面主题" });
+    fireEvent.change(theme, { target: { value: "dark" } });
+    expect(shell).toHaveAttribute("data-theme", "dark");
+    fireEvent.change(theme, { target: { value: "light" } });
+    expect(shell).toHaveAttribute("data-theme", "light");
+    fireEvent.change(theme, { target: { value: "system" } });
+    expect(shell).toHaveAttribute("data-theme", "system");
+    expect(localStorage.length).toBe(0);
+    expect(sessionStorage.length).toBe(0);
+    const collapse = screen.getByRole("button", { name: "收起侧栏" });
+    expect(collapse).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(collapse);
+    expect(shell).toHaveClass("nav-collapsed");
+    expect(screen.getByRole("button", { name: "展开侧栏" })).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(screen.getByRole("button", { name: "GPUs" }));
+    expect(screen.getByRole("button", { name: "GPUs" })).toHaveAttribute("aria-current", "page");
+    expect(screen.queryByRole("button", { name: "Dashboard" })).not.toHaveAttribute("aria-current");
+    expect(screen.getByRole("region", { name: "GPU 资源上报表格" })).toHaveAttribute("tabindex", "0");
+    expect(await screen.findByRole("cell", { name: "nvidia.com/gpu" })).toBeInTheDocument();
+    expect(fetcher.mock.calls.every(([path]) => path === "/api/v1/observations")).toBe(true);
+  });
+
+  it("reports a failed connection and waits for a verified retry instead of presenting stale data as healthy", async () => {
+    const fetcher = vi.fn().mockRejectedValue(new TypeError("connection failed"));
+    vi.stubGlobal("fetch", fetcher);
+    renderConsole("demo");
+    expect(await screen.findByText("诊断代码：TRANSPORT_FAILED")).toBeInTheDocument();
+    expect(screen.getByText(/连接断开、超时或暂时不可达/)).toBeInTheDocument();
+    expect(screen.queryByText("Demo 数据已加载")).not.toBeInTheDocument();
+    fetcher.mockResolvedValue(response(demoSnapshot));
+    fireEvent.click(screen.getByRole("button", { name: "重新验证" }));
+    expect(await screen.findByText("Demo 数据已加载")).toBeInTheDocument();
+  });
+
   it("requires a Live administrator session before showing resource pages", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ error: "authentication required" }, 401)));
     renderConsole("live");

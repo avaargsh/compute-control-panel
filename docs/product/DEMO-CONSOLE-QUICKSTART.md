@@ -1,6 +1,6 @@
 # CCP v0.1 Demo Console — localhost-only product preview
 
-**Status:** synthetic developer preview. The exact resource-type filter and linked diagnostics described below require an integrated candidate bundle or checkout containing those changes; a `main` checkout may differ. Not a production Console, not an authenticated browser session, not real Kubernetes device discovery, and not a replacement for the planned React/Vite web application.
+**Status:** synthetic developer preview. The exact resource-type filter and linked diagnostics described below require an integrated candidate bundle or checkout containing those changes; a `main` checkout may differ. Not a production Console, not an authenticated browser session, not real Kubernetes device discovery, and not the separate opt-in React/Vite Console.
 
 ## Try the first three screens
 
@@ -53,7 +53,7 @@ All views are powered by the same in-memory `observation.Snapshot`. There is no 
 
 This is a **small, isolated product-experience proof**, not the production frontend. It uses embedded static HTML/CSS/browser JavaScript so that a new contributor can try the three-screen experience using only `go run`, without npm installs or mock Kubernetes services.
 
-The product's planned `web/` implementation remains **React + TypeScript + Vite + a tested component library**, with project/session authentication, TanStack Query, live Kubernetes-backed observations and versioned API contracts. Do not copy this Demo server's lack of authentication into the production API.
+The existing opt-in `web/` Console uses React + TypeScript + Vite and TanStack Query with project/session authentication on the Live path. See the [React preview bundle guide](../operations/REACT-PREVIEW-BUNDLE.md) for its explicit flag and installation. This page describes the legacy no-npm Demo; the React Console is a separate interface using the same observation contract. Do not copy this Demo server's lack of authentication into the production API.
 
 ## Verification / acceptance boundaries
 
