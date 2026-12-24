@@ -1,0 +1,39 @@
+name: Product suggestion
+description: Suggest a concrete user workflow improvement within CCP's scope.
+title: "Suggestion: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Describe a task you cannot complete or a workflow that is harder than it should be.
+        This repository separates observed facts from physical GPU readiness and protected operations.
+        Do not include secrets, internal endpoints, tenant names, personal data or vulnerability details.
+        For security reporting, refer to SECURITY.md.
+  - type: textarea
+    id: goal
+    attributes:
+      label: User goal
+      description: What are you trying to achieve and why?
+    validations:
+      required: true
+  - type: textarea
+    id: existing_behavior
+    attributes:
+      label: Current behavior or limitation
+      description: Which current interface or installation step is involved?
+    validations:
+      required: true
+  - type: textarea
+    id: success
+    attributes:
+      label: How would you verify the improvement?
+      description: Describe the expected user-visible outcome, not just implementation details.
+    validations:
+      required: true
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Before submitting
+      options:
+        - label: The suggestion contains no credentials, sensitive tenant data, private security information or real customer data.
+          required: true
