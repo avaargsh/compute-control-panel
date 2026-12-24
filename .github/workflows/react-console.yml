@@ -22,6 +22,8 @@ on:
       - 'scripts/collect-react-preview.py'
       - 'scripts/verify-react-preview.py'
       - 'scripts/test-react-preview.py'
+      - 'scripts/react-first-run.py'
+      - 'scripts/test-react-first-run.py'
       - 'scripts/check-release-identity.sh'
       - 'scripts/test-release-identity.sh'
       - 'scripts/collect-release-licenses.py'
@@ -58,6 +60,8 @@ on:
       - 'scripts/collect-react-preview.py'
       - 'scripts/verify-react-preview.py'
       - 'scripts/test-react-preview.py'
+      - 'scripts/react-first-run.py'
+      - 'scripts/test-react-first-run.py'
       - 'scripts/check-release-identity.sh'
       - 'scripts/test-release-identity.sh'
       - 'scripts/collect-release-licenses.py'
@@ -134,6 +138,7 @@ jobs:
           set -euo pipefail
           bash scripts/package-react-preview.sh
           python3 -B scripts/test-react-preview.py
+          python3 -B scripts/test-react-first-run.py
           python3 -B scripts/test-collect-candidate-sbom.py
           python3 -B scripts/test_verify_candidate.py
           archive="dist/ccp-react-preview-$GITHUB_SHA-linux-$(go env GOARCH).tar.gz"
