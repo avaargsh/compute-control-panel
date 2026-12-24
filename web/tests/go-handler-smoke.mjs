@@ -3,6 +3,8 @@
 // disposable Kubernetes HTTPS fixture, not a real cluster or physical GPU.
 import assert from "node:assert/strict";
 import { launchChromium, until } from "./chromium.mjs";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 
 const [chrome, mode, origin, pin, delivery] = process.argv.slice(2);
 assert.ok(delivery === undefined || delivery === "embedded");
@@ -31,6 +33,70 @@ async function selectGPUResource(value) {
     select.value = ${JSON.stringify(value)};
     select.dispatchEvent(new Event("change", { bubbles: true }));
   })()`);
+}
+
+// Real browser presentation gate. The server supplies the same authenticated
+// or explicitly synthetic snapshot as the rest of this test. Screenshots are
+// optional artifacts of the actual running page, never fabricated previews.
+async function verifyResourceAppearance() {
+  const evidenceDir = process.env.CCP_BROWSER_EVIDENCE_DIR;
+  if (evidenceDir) await mkdir(evidenceDir, { recursive: true });
+  async function theme(value) {
+    await evaluate(`(() => { const select = document.querySelector('[aria-label="界面主题"]'); select.value = ${JSON.stringify(value)}; select.dispatchEvent(new Event('change', {bubbles:true})); })()`);
+    await until(async () => await evaluate("document.querySelector('.app-shell').dataset.theme") === value, "theme " + value);
+  }
+  await theme("system");
+  await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('.app-shell')).colorScheme"), "dark");
+  for (const appearance of ["light", "dark"]) {
+    await theme(appearance);
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('.app-shell')).colorScheme"), appearance);
+    const ratios = await evaluate(`(() => {
+      const style = getComputedStyle(document.querySelector('.app-shell'));
+      const color = n => style.getPropertyValue(n).trim();
+      const lum = hex => {
+        const rgb = [1,3,5].map(i => parseInt(hex.slice(i,i+2),16)/255)
+          .map(v => v <= .04045 ? v/12.92 : ((v+.055)/1.055)**2.4);
+        return .2126*rgb[0]+.7152*rgb[1]+.0722*rgb[2];
+      };
+      return [
+        ["--text","--canvas",4.5], ["--text","--surface",4.5],
+        ["--muted-text","--canvas",4.5], ["--muted-text","--surface",4.5],
+        ["--muted-text","--surface-subtle",4.5], ["--accent","--accent-subtle",4.5],
+        ["--accent-foreground","--accent",4.5], ["--accent","--surface",3],
+        ["--success-text","--success-surface",4.5], ["--warning-text","--warning-surface",4.5],
+        ["--danger-text","--danger-surface",4.5], ["--unknown-text","--unknown-surface",4.5],
+        ["--control-border","--surface",3],
+      ].map(([a,b,min]) => { const x=lum(color(a)), y=lum(color(b)); return {a,b,min,ratio:(Math.max(x,y)+.05)/(Math.min(x,y)+.05)}; });
+    })()`);
+    for (const {a,b,min,ratio} of ratios) assert.ok(ratio >= min, `contrast ${appearance} ${a}/${b}: ${ratio}`);
+    for (const width of [1440, 1280, 1024, 768, 390, 320]) {
+      await send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+      const layout = await evaluate(`(() => {
+        const region = document.querySelector('[aria-label="GPU 资源上报表格"]');
+        return { viewport: innerWidth, document: document.documentElement.scrollWidth, region: region.clientWidth, scroll: region.scrollWidth };
+      })()`);
+      assert.equal(layout.viewport, width);
+      assert.ok(layout.document <= width + 1, `page horizontal overflow at ${width}px (${appearance})`);
+      if (width <= 390) assert.ok(layout.scroll > layout.region, "wide table scrolls inside its labelled region");
+      if (evidenceDir && (width === 1440 || width === 390)) {
+        await evaluate("window.scrollTo(0,0)");
+        const shot = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+        assert.ok(shot.data);
+        await writeFile(join(evidenceDir, `${mode}-${appearance}-gpus-${width}.png`), Buffer.from(shot.data, "base64"));
+      }
+    }
+  }
+  await send("Emulation.clearDeviceMetricsOverride");
+  await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('.nav-button')).transitionDuration.split(',').every(value => value.trim() === '0s')"), true);
+  await send("Emulation.setEmulatedMedia", { features: [] });
+  await theme("system");
+  await evaluate(`document.querySelector('[aria-label="界面主题"]').focus()`);
+  await send("Input.dispatchKeyEvent",{type:"keyDown",key:"Tab",code:"Tab",windowsVirtualKeyCode:9});
+  await send("Input.dispatchKeyEvent",{type:"keyUp",key:"Tab",code:"Tab",windowsVirtualKeyCode:9});
+  assert.equal(await evaluate("document.activeElement?.getAttribute('aria-label') === '界面主题'"), false, "keyboard focus advanced");
+  console.log(`react_resource_appearance=PASS mode=${mode} widths=1440,1280,1024,768,390,320 themes=light,dark,system contrast=verified real_browser=true physical_gpu=false`);
 }
 
 // Keep the actual read-only router aligned with the disabled Workloads page.
@@ -92,6 +158,7 @@ try {
       ["huawei.com/Ascend910", "8", "6"], ["nvidia.com/gpu", "4", "4"],
     ]);
     assert.ok(reports.every(row => row[5].includes("物理设备状态：未验证")));
+    await verifyResourceAppearance();
     await absent("读取 GPU 引用");
     assert.equal(await evaluate("performance.getEntriesByType('resource').some(e => new URL(e.name).pathname === '/api/v1/gpu-references')"), false);
     await selectGPUResource("huawei.com/Ascend910");
@@ -171,6 +238,7 @@ try {
       ["huawei.com/Ascend910", "4", "3"], ["nvidia.com/gpu", "0", "0"],
     ]);
     assert.ok(reports.every(row => row[5].includes("物理设备状态：未验证")));
+    await verifyResourceAppearance();
     await contains("尚未读取本次快照的引用");
     assert.equal(await evaluate("performance.getEntriesByType('resource').some(e => new URL(e.name).pathname === '/api/v1/gpu-references')"), false);
     await click("读取 GPU 引用");
