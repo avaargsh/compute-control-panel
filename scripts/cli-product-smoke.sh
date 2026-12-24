@@ -647,6 +647,9 @@ test -s "$run_dir/demo.js"
   jq -e '.data_mode == "demo" and (.items | length > 0) and
     all(.items[]; .source == "synthetic/demo" and (.evidence_ref // "") == "") and
     any(.items[]; .resource.kind == "NodeGPUResource" and .status == "UNKNOWN")' >/dev/null
+python3 -B scripts/test-verify-demo.py
+python3 -B scripts/verify-demo.py --origin "$base" --json | tee "$run_dir/demo-verify.json"
+jq -e '.overall == "pass" and .business_verification == "synthetic_reference_match" and .physical_gpu_verified == false and .evidence.nodes == 3 and .evidence.gpu_resource_reports == 2' "$run_dir/demo-verify.json" >/dev/null
 [[ "$("${http[@]}" -o /dev/null -w '%{http_code}' "$base/api/v1/compute-pool")" == 404 ]]
 [[ "$("${http[@]}" -o /dev/null -w '%{http_code}' -X POST "$base/api/v1/observations")" == 405 ]]
 # Hosted CLI acceptance supplies the real browser; local packaging can still

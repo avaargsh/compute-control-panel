@@ -10,6 +10,9 @@ set -euo pipefail
 export GOTOOLCHAIN=local
 
 failures=0
+json_mode=false
+json_port_state=unknown
+json_checks=()
 color_pass=''
 color_warn=''
 color_fail=''
@@ -18,7 +21,7 @@ color_reset=''
 usage() {
   cat <<'EOF'
 Usage: make doctor
-       scripts/doctor.sh [--help]
+       scripts/doctor.sh [--help | --json]
 
 Report whether this machine has the tools each documented local path needs.
 The check is read-only: it does not install software, start containers, pull
@@ -37,6 +40,10 @@ Optional tools that docs, the Makefile, or workflows name are warnings when
 missing. They are not required for build, test, or the synthetic demo.
 
 Exit 0 when every required check passed. Exit 1 when a required check failed.
+With --json, output one versioned JSON result; the default Demo port is also
+a readiness gate (occupied or unknown exits 1). Optional tool warnings do
+not block the source Demo. No remediation is applied and business
+verification is not run.
 EOF
 }
 
@@ -56,7 +63,14 @@ setup_color() {
 emit() {
   local status="$1"
   local hint="$2"
+  local id="${3:?check ID required}"
+  local code="${4:?check code required}"
+  local required="${5:?required flag required}"
   local color=''
+  [[ "$id" =~ ^[a-z0-9_]+$ && "$code" =~ ^[A-Z0-9_]+$ && ( "$required" == true || "$required" == false ) ]] || {
+    printf 'internal: invalid check metadata\n' >&2
+    exit 2
+  }
   case "$status" in
     PASS) color="$color_pass" ;;
     WARN) color="$color_warn" ;;
@@ -69,7 +83,30 @@ emit() {
       exit 2
       ;;
   esac
+  if [[ "$json_mode" == true ]]; then
+    # Output only fixed, validated metadata. Human hints can contain external
+    # lines (tool versions/config); never serialize or execute those as JSON.
+    local machine_status="${status,,}" remediation=""
+    if [[ "$id" == listen_port ]]; then
+      case "$code" in
+        PORT_FREE) json_port_state=pass ;;
+        PORT_IN_USE)
+          json_port_state=blocked
+          machine_status=fail
+          remediation=',"remediation":{"id":"select-free-loopback-port","auto_apply":true,"scope":"current_demo_instance"}'
+          ;;
+        PORT_UNKNOWN) json_port_state=unknown; machine_status=unknown ;;
+      esac
+    fi
+    local entry
+    printf -v entry '{"id":"%s","status":"%s","code":"%s","required":%s%s}' "$id" "$machine_status" "$code" "$required" "$remediation"
+    # Multiple invalid CI pin lines describe one check, not multiple outcomes.
+    local existing
+    for existing in "${json_checks[@]}"; do [[ "$existing" != "$entry" ]] || return 0; done
+    json_checks+=("$entry")
+  else
   printf '%s%s%s %s\n' "$color" "$status" "$color_reset" "$hint"
+  fi
 }
 
 # Print the go directive from go.mod (the token after `go`), without a
@@ -167,25 +204,25 @@ check_go() {
   local disagree=0
 
   if ! minimum="$(doctor_go_mod_version "$gomod")"; then
-    emit FAIL "go.mod has no go directive; cannot tell the minimum Go version for build, test, and demo"
+    emit FAIL "go.mod has no go directive; cannot tell the minimum Go version for build, test, and demo" go GO_MOD_DIRECTIVE_MISSING true
     return 0
   fi
   if ! raw="$(normalize_version "$minimum")"; then
-    emit FAIL "go.mod go directive ${minimum} is not a major.minor[.patch] version"
+    emit FAIL "go.mod go directive ${minimum} is not a major.minor[.patch] version" go GO_MOD_VERSION_INVALID true
     return 0
   fi
   minimum="$raw"
 
   if ! command -v go >/dev/null 2>&1; then
-    emit FAIL "go not on PATH; required for build, test, and demo (go.mod minimum ${minimum}; local SDK only, GOTOOLCHAIN=local)"
+    emit FAIL "go not on PATH; required for build, test, and demo (go.mod minimum ${minimum}; local SDK only, GOTOOLCHAIN=local)" go GO_NOT_FOUND true
     return 0
   fi
   if ! local_raw="$(local_go_version)"; then
-    emit FAIL "go is on PATH but its version could not be read; build, test, and demo need Go >= ${minimum} from go.mod"
+    emit FAIL "go is on PATH but its version could not be read; build, test, and demo need Go >= ${minimum} from go.mod" go GO_VERSION_UNKNOWN true
     return 0
   fi
   if ! local_norm="$(normalize_version "$local_raw")"; then
-    emit FAIL "go version ${local_raw} could not be compared with go.mod minimum ${minimum}"
+    emit FAIL "go version ${local_raw} could not be compared with go.mod minimum ${minimum}" go GO_VERSION_INVALID true
     return 0
   fi
 
@@ -204,7 +241,7 @@ check_go() {
   if [[ ${#pins[@]} -gt 0 ]]; then
     for pin in "${pins[@]}"; do
       if ! norm="$(normalize_version "$pin")"; then
-        emit WARN "go CI pin ${pin} in .github/workflows/go.yml is not a numeric version; not compared"
+        emit WARN "go CI pin ${pin} in .github/workflows/go.yml is not a numeric version; not compared" go_ci_pin_invalid GO_CI_PIN_INVALID false
         continue
       fi
       if [[ -z "$first" ]]; then
@@ -217,44 +254,44 @@ check_go() {
 
   if [[ -n "$first" && "$disagree" -eq 0 && "$local_norm" == "$first" ]]; then
     if version_ge "$local_norm" "$minimum"; then
-      emit PASS "go ${local_norm} meets go.mod minimum ${minimum} and matches the CI pin in .github/workflows/go.yml (build, test, and demo; GOTOOLCHAIN=local)"
+      emit PASS "go ${local_norm} meets go.mod minimum ${minimum} and matches the CI pin in .github/workflows/go.yml (build, test, and demo; GOTOOLCHAIN=local)" go GO_OK true
     else
-      emit FAIL "go ${local_norm} is older than go.mod minimum ${minimum} (build, test, and demo use GOTOOLCHAIN=local and do not download a toolchain)"
+      emit FAIL "go ${local_norm} is older than go.mod minimum ${minimum} (build, test, and demo use GOTOOLCHAIN=local and do not download a toolchain)" go GO_VERSION_TOO_OLD true
     fi
     return 0
   fi
 
   if version_ge "$local_norm" "$minimum"; then
-    emit PASS "go ${local_norm} meets go.mod minimum ${minimum} (build, test, and demo; GOTOOLCHAIN=local)"
+    emit PASS "go ${local_norm} meets go.mod minimum ${minimum} (build, test, and demo; GOTOOLCHAIN=local)" go GO_OK true
   else
-    emit FAIL "go ${local_norm} is older than go.mod minimum ${minimum} (build, test, and demo use GOTOOLCHAIN=local and do not download a toolchain)"
+    emit FAIL "go ${local_norm} is older than go.mod minimum ${minimum} (build, test, and demo use GOTOOLCHAIN=local and do not download a toolchain)" go GO_VERSION_TOO_OLD true
   fi
 
   if [[ ${#pins[@]} -eq 0 || -z "$first" ]]; then
-    emit WARN "go CI pin was not found in .github/workflows/go.yml; local ${local_norm} was not compared to CI"
+    emit WARN "go CI pin was not found in .github/workflows/go.yml; local ${local_norm} was not compared to CI" go_ci_pin GO_CI_PIN_NOT_FOUND false
     return 0
   fi
   if [[ "$disagree" -eq 1 ]]; then
     joined="${pins[*]}"
-    emit WARN "go CI pins in .github/workflows/go.yml disagree (${joined}); local ${local_norm} was not compared to one pin"
+    emit WARN "go CI pins in .github/workflows/go.yml disagree (${joined}); local ${local_norm} was not compared to one pin" go_ci_pin GO_CI_PINS_DISAGREE false
     return 0
   fi
   if [[ "$local_norm" != "$first" ]]; then
-    emit WARN "go ${local_norm} differs from CI pin ${first} in .github/workflows/go.yml (local builds keep the SDK on PATH)"
+    emit WARN "go ${local_norm} differs from CI pin ${first} in .github/workflows/go.yml (local builds keep the SDK on PATH)" go_ci_pin GO_CI_PIN_MISMATCH false
   fi
 }
 
 check_git() {
   local version
   if ! command -v git >/dev/null 2>&1; then
-    emit FAIL "git not on PATH; required to clone the repository and for Makefile VERSION and COMMIT"
+    emit FAIL "git not on PATH; required to clone the repository and for Makefile VERSION and COMMIT" git GIT_NOT_FOUND true
     return 0
   fi
   version="$(git --version 2>/dev/null || true)"
   if [[ -n "$version" ]]; then
-    emit PASS "git on PATH (${version})"
+    emit PASS "git on PATH (${version})" git GIT_OK true
   else
-    emit PASS "git on PATH"
+    emit PASS "git on PATH" git GIT_OK true
   fi
 }
 
@@ -265,9 +302,9 @@ optional_tool() {
   local name="$1"
   local why="$2"
   if command -v "$name" >/dev/null 2>&1; then
-    emit PASS "${name} on PATH; optional for ${why}"
+    emit PASS "${name} on PATH; optional for ${why}" "tool_${name}" OPTIONAL_TOOL_PRESENT false
   else
-    emit WARN "${name} not on PATH; optional for ${why}"
+    emit WARN "${name} not on PATH; optional for ${why}" "tool_${name}" OPTIONAL_TOOL_MISSING false
   fi
 }
 
@@ -318,19 +355,40 @@ check_demo_port() {
   class="$(demo_port_class || true)"
   case "$class" in
     free)
-      emit PASS "127.0.0.1:8081 appears free for make demo"
+      emit PASS "127.0.0.1:8081 appears free for make demo" listen_port PORT_FREE true
       ;;
     open)
-      emit WARN "127.0.0.1:8081 is in use; make demo binds this address"
+      emit WARN "127.0.0.1:8081 is in use; make demo binds this address" listen_port PORT_IN_USE true
       ;;
     *)
-      emit WARN "127.0.0.1:8081 probe not determinable; skipped"
+      emit WARN "127.0.0.1:8081 probe not determinable; skipped" listen_port PORT_UNKNOWN true
       ;;
   esac
 }
 
+json_finish() {
+  local overall="pass" separator="" entry
+  if (( failures > 0 )) || [[ "$json_port_state" == blocked ]]; then
+    overall=blocked
+  elif [[ "$json_port_state" == unknown ]]; then
+    overall=unknown
+  fi
+  printf '{"schema_version":"1.0","project":"ccp","target":"source-demo-default-port","overall":"%s","checks":[' "$overall"
+  for entry in "${json_checks[@]}"; do
+    printf '%s%s' "$separator" "$entry"
+    separator=,
+  done
+  printf '],"business_verification":"not_run"}\n'
+  [[ "$overall" == pass ]]
+}
+
 main() {
   local root gomod workflow script_path script_dir
+  failures=0
+  json_mode=false
+  json_port_state=unknown
+  json_checks=()
+
   if [[ $# -gt 1 ]]; then
     printf 'unknown argument: %s\n' "$2" >&2
     usage >&2
@@ -338,6 +396,9 @@ main() {
   fi
   if [[ $# -eq 1 ]]; then
     case "$1" in
+      --json)
+        json_mode=true
+        ;;
       --help | -h)
         usage
         return 0
@@ -368,7 +429,13 @@ main() {
   optional_tool kind "Kueue smoke (docs/testing/KUEUE-INCLUSTER-READONLY.md and .github/workflows/kueue-kind-smoke.yml)"
   optional_tool kubectl "Kueue and inventory kind smoke (docs/testing/KUBEINVENTORY-KIND-L2.md and docs/testing/KUEUE-INCLUSTER-READONLY.md)"
   optional_tool psql "local PostgreSQL validation (docs/operations/LOCAL-POSTGRES-VALIDATION.md and .github/workflows/go.yml)"
+  optional_tool node "React preview build (docs/operations/REACT-PREVIEW-BUNDLE.md, .github/workflows/react-console.yml)"
+  optional_tool npm "React preview build (docs/operations/REACT-PREVIEW-BUNDLE.md, .github/workflows/react-console.yml)"
   check_demo_port
+  if [[ "$json_mode" == true ]]; then
+    if json_finish; then return 0; fi
+    return 1
+  fi
   if ((failures > 0)); then
     return 1
   fi
