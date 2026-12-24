@@ -83,7 +83,8 @@ body { margin: 0; min-width: 320px; min-height: 100vh; }
 button, input, select { font: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: not-allowed; opacity: .6; }
-button, input, select, summary { transition: background-color 160ms, border-color 160ms, color 160ms; }
+/* Theme foreground/background switch together; avoid low-contrast intermediate frames. */
+button, input, select, summary { transition: border-color 160ms; }
 :where(button, input, select, summary, [tabindex]):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;

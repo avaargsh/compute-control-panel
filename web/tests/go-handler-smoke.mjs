@@ -87,6 +87,22 @@ async function verifyResourceAppearance() {
       ].map(([a,b,min]) => { const x=lum(color(a)), y=lum(color(b)); return {a,b,min,ratio:(Math.max(x,y)+.05)/(Math.min(x,y)+.05)}; });
     })()`);
     for (const {a,b,min,ratio} of ratios) assert.ok(ratio >= min, `contrast ${appearance} ${a}/${b}: ${ratio}`);
+    // Check the actual rendered controls as well as the design tokens. In
+    // particular, a theme switch must not momentarily paint a light control
+    // with dark-theme foreground text.
+    const controlRatios = await evaluate(`(() => {
+      const luminance = color => {
+        const rgb = color.match(/\\d+(?:\\.\\d+)?/g).slice(0, 3).map(v => Number(v)/255)
+          .map(v => v <= .04045 ? v/12.92 : ((v+.055)/1.055)**2.4);
+        return .2126*rgb[0]+.7152*rgb[1]+.0722*rgb[2];
+      };
+      return ['.resource-search input', '.nav-button.active', '.theme-control select'].map(selector => {
+        const style = getComputedStyle(document.querySelector(selector));
+        const a = luminance(style.color), b = luminance(style.backgroundColor);
+        return { selector, ratio: (Math.max(a,b)+.05)/(Math.min(a,b)+.05) };
+      });
+    })()`);
+    for (const {selector,ratio} of controlRatios) assert.ok(ratio >= 4.5, `rendered control contrast ${appearance} ${selector}: ${ratio}`);
     for (const width of [1440, 1280, 1024, 768, 390, 320]) {
       await send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
       const layout = await evaluate(`(() => {
