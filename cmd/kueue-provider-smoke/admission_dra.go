@@ -132,6 +132,8 @@ func admissionInspectDRA(getenv func(string) string, out io.Writer) error {
 	}
 	evidence["pre_delete_queue_history_persisted"] = true
 	evidence["pre_delete_snapshot_digest"] = snapshot.Digest
+	evidence["create_generation"] = snapshot.CreateGeneration
+	evidence["delete_generation"] = snapshot.DeleteGeneration
 	evidence["release_seed"] = admissionReleaseSeed{Pin: pin, Queue: queue, PodClaim: inv.PodClaim}
 	commit, err := checkedSmokeSourceCommit(getenv)
 	if err != nil {

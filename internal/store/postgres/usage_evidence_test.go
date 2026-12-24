@@ -154,6 +154,7 @@ func acceptTestEvidenceWorkload(t *testing.T, db *sql.DB, ctx context.Context, p
 	if err != nil {
 		t.Fatal(err)
 	}
+	registerAcceptanceProvider(t, repo, ctx, p.ProviderID)
 	return repo.AcceptWorkload(ctx, p)
 }
 

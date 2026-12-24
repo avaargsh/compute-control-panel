@@ -116,11 +116,17 @@ YAML
   [[ -s "$dir/inventory.token" ]]
   CGO_ENABLED=0 GOOS=linux go build -o "$dir/ccp-console" ./cmd/ccp-console
   artifacts+=(ccp-console inventory.token)
+  if [[ "${CCP_IDENTITY_REQUIRE_REACT:-0}" == 1 ]]; then
+    test -s web/dist/live.html
+    CGO_ENABLED=0 GOOS=linux go build -tags ccp_react -o "$dir/ccp-console-react" ./cmd/ccp-console
+    artifacts+=(ccp-console-react)
+  fi
 fi
 # Stream only the probe, optional executable and short-lived scoped credentials into the running
 # disposable node. Never log the credential or use the administrator kubeconfig.
 tar -C "$dir" -cf - "${artifacts[@]}" | docker exec -i \
-  --env CCP_TEST_DISPOSABLE_IDENTITY=1 --env "CCP_IDENTITY_API=https://$ip:6443" \
+  --env CCP_TEST_DISPOSABLE_IDENTITY=1 --env "CCP_IDENTITY_REQUIRE_REACT=${CCP_IDENTITY_REQUIRE_REACT:-0}" \
+  --env "CCP_IDENTITY_API=https://$ip:6443" \
   --env "CCP_IDENTITY_NODE=$node" --env "CCP_IDENTITY_NODE_UID=$uid" \
   --env "CCP_IDENTITY_POD=$pod" --env "CCP_IDENTITY_NAMESPACE=$scope" \
   --env "CCP_IDENTITY_POD_UID=$pod_uid" --env "CCP_IDENTITY_CONTAINER=$container" \
@@ -142,6 +148,12 @@ tar -C "$dir" -cf - "${artifacts[@]}" | docker exec -i \
     # Go test temporary probe scripts must use the private executable staging
     # directory; Kind may mount /tmp with noexec. Keep the mount unchanged.
     TMPDIR="$stage" "$stage/probe" -test.v -test.timeout=90s -test.run "^$1$"
+    if [ "$CCP_IDENTITY_REQUIRE_REACT" = 1 ] && [ -n "$CCP_IDENTITY_CLAIM" ]; then
+      test -f "$stage/ccp-console-react"
+      chmod 0700 "$stage/ccp-console-react"
+      export CCP_IDENTITY_CONSOLE="$stage/ccp-console-react" CCP_IDENTITY_REACT=1
+      TMPDIR="$stage" "$stage/probe" -test.v -test.timeout=90s -test.run "^TestKindInstalledConsoleGPUReferences$"
+    fi
   ' ccp-identity "$test_pattern" | tee "$dir/probe.log"
 grep -Eq "^--- PASS: $test_name " "$dir/probe.log"
 if [[ $# == 2 ]]; then
@@ -158,4 +170,7 @@ if [[ $# == 5 ]]; then
   grep -Eq '^--- PASS: TestKindInstalledConsoleGPUReferences ' "$dir/probe.log"
   grep -Fq 'installed_console_gpu_references=PASS podresources=real-kubelet dra=simulated no_capacity_authority=true' "$dir/probe.log"
   grep -Fq 'console_gpu_reference_tls=PASS podresources=real-kubelet dra=simulated no_capacity_authority=true' "$dir/probe.log"
+  if [[ "${CCP_IDENTITY_REQUIRE_REACT:-0}" == 1 ]]; then
+    grep -Fq 'installed_react_console_gpu_references=PASS podresources=real-kubelet dra=simulated no_capacity_authority=true' "$dir/probe.log"
+  fi
 fi

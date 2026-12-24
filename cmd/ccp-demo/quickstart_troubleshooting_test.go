@@ -27,13 +27,14 @@ func TestQuickstartTroubleshootingQuotesStartupErrors(t *testing.T) {
 	section = section[heading:]
 	for _, phrase := range []string{
 		"demo preview must bind explicitly to 127.0.0.1",
+		"demo does not accept positional arguments",
 		"demo preview listen port is invalid",
 		"listen tcp 127.0.0.1:8081: bind: address already in use",
 		"Query parameters are not supported in Demo mode",
 		`"data_mode":"demo"`,
 		`"source":"synthetic/demo"`,
 		"Go 1.27.0",
-		"Go 1.27.4",
+		"Go 1.27.5",
 		"physical GPU readiness",
 	} {
 		if !strings.Contains(section, phrase) {
@@ -48,7 +49,7 @@ func TestQuickstartTroubleshootingQuotesStartupErrors(t *testing.T) {
 		"127.0.0.1:notaport": "demo preview listen port is invalid",
 		"127.0.0.1:65536":    "demo preview listen port is invalid",
 	} {
-		err := run(context.Background(), addr)
+		err := run(context.Background(), addr, false)
 		if err == nil || err.Error() != want {
 			t.Fatalf("addr %q: got %v want %q", addr, err, want)
 		}
@@ -68,7 +69,7 @@ func TestRunLoopbackObservationsMatchQuickstart(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	errCh := make(chan error, 1)
-	go func() { errCh <- run(ctx, addr) }()
+	go func() { errCh <- run(ctx, addr, false) }()
 
 	client := &http.Client{Timeout: 2 * time.Second}
 	observationsURL := "http://" + addr + "/api/v1/observations"
@@ -135,7 +136,7 @@ func TestRunLoopbackObservationsMatchQuickstart(t *testing.T) {
 		t.Fatalf("workloads status %d", workloadsResp.StatusCode)
 	}
 
-	busy := run(context.Background(), addr)
+	busy := run(context.Background(), addr, false)
 	if busy == nil || !strings.Contains(busy.Error(), "bind: address already in use") {
 		t.Fatalf("expected address in use, got %v", busy)
 	}

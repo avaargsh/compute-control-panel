@@ -31,8 +31,34 @@ PD_SOURCE_PATHS = (
     "internal/httpapi/gpu_reference_read.go",
     "scripts/podresources_identity_kind_smoke.sh",
     "internal/provider/pd_jobset_adapter.go",
+    "internal/provider/pd_jobset_delete.go",
+    "internal/pdstaging/cleanup.go",
+    "internal/pdstaging/cleanup_worker.go",
+    "internal/store/postgres/pd_cleanup_dispatch.go",
+    "internal/store/postgres/pd_cleanup_role.go",
+    "internal/store/postgres/pd_cleanup_kind_role_test.go",
+    "migrations/candidates/pd_cleanup_worker_role.sql",
+    "internal/provider/pd_jobset_serviceaccount.go",
+    "internal/store/postgres/pd_cleanup.go",
+    "internal/store/postgres/pd_jobset_kind_cleanup_test.go",
     "internal/store/postgres/pd_staging_write_fence.go",
     "cmd/pd-jobset-provider-smoke/main.go",
+    "cmd/ccp-pd-cleanup/main.go",
+    "cmd/ccp-pd-cleanup/main_test.go",
+    "internal/store/postgres/pd_cleanup_deployment_kind_test.go",
+    "Dockerfile.pd-cleanup",
+    "scripts/pd-cleanup-candidate.py",
+    "scripts/test-pd-cleanup-candidate.py",
+    "scripts/verify-pd-cleanup-candidate-ci.sh",
+    "scripts/collect-candidate-sbom.py",
+    "scripts/release-sbom-schema-ci.sh",
+    "charts/ccp-pd-cleanup/templates/worker.yaml",
+    "charts/ccp-pd-cleanup/values.yaml",
+    "charts/ccp-pd-cleanup/Chart.yaml",
+    ".dockerignore",
+    "scripts/build-date.sh",
+    "go.mod",
+    "go.sum",
     "scripts/pd_jobset_provider_kind_smoke.sh",
     "scripts/pd_jobset_pg_kind_golden_smoke.sh",
     "internal/pdstaging/stage_kind_process_test.go",
@@ -112,6 +138,53 @@ class PDKueueKindSourceCoverageTests(unittest.TestCase):
         self.assertGreater(text.index("bash scripts/pd_jobset_pg_kind_golden_smoke.sh"),
                            text.index("bash scripts/pd_jobset_provider_kind_smoke.sh"))
 
+    def test_real_cleanup_is_required_after_canonical_staging(self):
+        runner = WORKFLOW.parents[2] / "scripts" / "pd_jobset_pg_kind_golden_smoke.sh"
+        source = runner.read_text(encoding="utf-8")
+        for required in (
+            'resourceNames: ["$jsname"]',
+            'verbs: ["get", "delete"]',
+            'create token ccp-pd-cleanup',
+            'TestPDPostgresKubeJobSetCleanup$',
+            'go build -trimpath -o "$tmp/ccp-pd-cleanup" ./cmd/ccp-pd-cleanup',
+            'CCP_PD_KIND_CLEANUP_BINARY="$tmp/ccp-pd-cleanup"',
+            'git archive "$revision" | docker build -f Dockerfile.pd-cleanup',
+            'docker save -o "$tmp/cleanup-image.tar" "$cleanup_image"',
+            'kind load image-archive "$tmp/cleanup-image.tar" --name ccp-kueue-smoke',
+            'helm package charts/ccp-pd-cleanup',
+            'CCP_PD_KIND_CLEANUP_CHART="$chart"',
+            'python3 -B scripts/pd-cleanup-candidate.py create',
+            'CCP_PD_KIND_CLEANUP_IMAGE="$cleanup_image"',
+            '.kubernetes_deployment==($mode=="delete")',
+            'kubernetes_deployment=true',
+            '.installed_worker==($mode=="delete") and .graceful_shutdown==($mode=="delete")',
+            'run_cleanup delete',
+            'run_cleanup replay',
+            'pd_pg_kube_inert_cleanup=PASS',
+            'canonical_cleanup=true actual_cleanup_sigkill=true worker_sweep=true historical_recovery=true restricted_journal=true',
+            '.cleanup_operation_status=="SUCCEEDED"',
+            '[[ -s "$result_file" ]]',
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required, source)
+        self.assertLess(source.index("TestPDPostgresKubeJobSetGolden$"),
+                        source.index("run_cleanup delete"))
+        self.assertLess(source.index("run_cleanup delete"),
+                        source.index("run_cleanup replay"))
+
+    def test_cleanup_artifact_is_tested_then_verified_then_uploaded(self):
+        checkout = WORKFLOW.parents[2]
+        deploy = (checkout / "internal/store/postgres/pd_cleanup_deployment_kind_test.go").read_text()
+        self.assertIn('d.helm(ctx, "install", pdCleanupRelease, d.chart', deploy)
+        self.assertIn('d.helm(ctx, "upgrade", pdCleanupRelease, d.chart', deploy)
+        self.assertIn('os.Getenv("CCP_PD_KIND_CLEANUP_CHART")', deploy)
+        self.assertLess(self.workflow.index("run: bash scripts/kueue_kind_smoke.sh"),
+                        self.workflow.index("run: bash scripts/verify-pd-cleanup-candidate-ci.sh"))
+        self.assertLess(self.workflow.index("run: bash scripts/verify-pd-cleanup-candidate-ci.sh"),
+                        self.workflow.index("name: Store installation-validated PD cleanup candidate"))
+        self.assertIn("if-no-files-found: error", self.workflow)
+        self.assertIn("EXPECTED_CANDIDATE_CHECKSUMS: ${{ steps.kind-smoke.outputs.cleanup-checksums-sha256 }}", self.workflow)
+
     def test_installed_console_smoke_is_built_invoked_and_required(self):
         runner = WORKFLOW.parents[2] / "scripts" / "podresources_identity_kind_smoke.sh"
         source = runner.read_text(encoding="utf-8")
@@ -127,6 +200,40 @@ class PDKueueKindSourceCoverageTests(unittest.TestCase):
                 self.assertIn(required, source)
         self.assertLess(source.index('go build -o "$dir/ccp-console"'),
                         source.index('tar -C "$dir" -cf -'))
+
+    def test_installed_react_reference_probe_is_required(self):
+        runner = WORKFLOW.parents[2] / "scripts" / "podresources_identity_kind_smoke.sh"
+        source = runner.read_text(encoding="utf-8")
+        for required in (
+            'go build -tags ccp_react -o "$dir/ccp-console-react" ./cmd/ccp-console',
+            'artifacts+=(ccp-console-react)',
+            'CCP_IDENTITY_CONSOLE="$stage/ccp-console-react" CCP_IDENTITY_REACT=1',
+            'installed_react_console_gpu_references=PASS podresources=real-kubelet dra=simulated no_capacity_authority=true',
+        ):
+            self.assertIn(required, source)
+        self.assertIn("CCP_IDENTITY_REQUIRE_REACT:", self.workflow)
+        pr = self.workflow.split("  pull_request:\n", 1)[1].split("  push:\n", 1)[0]
+        branches = next(line for line in pr.splitlines() if line.startswith("    branches: "))
+        for base in (
+            "main", "integration/portal-setup-gpu-facet-convergence-20261214",
+            "integration/portal-p0-gpu-reference-20261214",
+            "integration/portal-unified-delivery-20261214",
+            "integration/portal-node-evidence-list-20261214",
+            "fix/p02-host-inventory-full-scope-20261214",
+            "test/portal-host-inventory-source-binding-20261214",
+            "test/portal-scoped-reference-entry-20261214",
+            "test/portal-reference-kind-positive-20261214",
+        ):
+            with self.subTest(base=base):
+                self.assertIn(base, branches)
+        job = self.workflow.split("  disposable-kind:\n", 1)[1].split("  required-kind:\n", 1)[0]
+        setup = job.split("      - uses: actions/setup-node@", 1)[1].split("      - name: Install kind", 1)[0]
+        self.assertNotIn("        if:", setup)
+        self.assertIn("CCP_IDENTITY_REQUIRE_REACT: '1'", job)
+        self.assertNotIn("github.base_ref", setup)
+        self.assertIn("npm ci --no-audit --no-fund", self.workflow)
+        self.assertIn("npm audit --audit-level=high", self.workflow)
+        self.assertIn("npm run build", self.workflow)
 
     def test_installed_node_observer_is_built_invoked_and_required(self):
         runner = WORKFLOW.parents[2] / "scripts" / "podresources_identity_kind_smoke.sh"
