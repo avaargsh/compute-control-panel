@@ -20,7 +20,11 @@ production release.
    records the accepted Linux/amd64 archive, exact source, separate ZIP and
    inner digests, and expiry. If GitHub download is inaccessible or expired,
    use its pinned public-source fallback; the older screenshot evidence is
-   not the current download. The
+   not the current download. For a fresh trusted checkout containing
+   the source first-run entry, run `python3 -B scripts/react-first-run.py
+   --expect-source "$trusted_source_sha"` after selecting the exact full SHA.
+   The result contains the verified Demo receipt and stops its own process;
+   use its explicit start command for interactive use. The
    separate [five-binary candidate guide](../../docs/operations/CANDIDATE-BUNDLE.md)
    applies to the non-React bundle. Do not confuse these archives. Verify the archive and adjacent sidecar with the trusted
    source verifier, full source SHA and independently obtained archive SHA-256.
