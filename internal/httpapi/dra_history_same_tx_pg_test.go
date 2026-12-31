@@ -26,7 +26,7 @@ func TestDRAHistorySameTxPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	for _, name := range []string{"holds_both_locks", "collector_revoked_first", "provider_revoked_first", "repeatable_read", "serializable", "reader_denied", "lock_only_role", "stored_pair"} {
+	for _, name := range []string{"holds_both_locks", "collector_revoked_first", "provider_revoked_first", "repeatable_read", "serializable", "reader_denied", "lock_only_role", "stored_pair", "stored_pair_nanoseconds", "stored_pair_wrong_timestamp"} {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
@@ -47,6 +47,9 @@ func TestDRAHistorySameTxPostgres(t *testing.T) {
 			ops.Delete.ID = pin.DeleteOperationID
 			ops.Delete.Version = 4
 			ops.Absence.Observation.ObservedAt = now.Add(-time.Second).UTC()
+			if name == "stored_pair_nanoseconds" || name == "stored_pair_wrong_timestamp" {
+				ops.Absence.Observation.ObservedAt = ops.Absence.Observation.ObservedAt.Add(855 * time.Nanosecond)
+			}
 			digests, err := draHistoryContentDigests(scope, pin, queue, ops)
 			if err != nil {
 				t.Fatal(err)
@@ -117,7 +120,7 @@ func TestDRAHistorySameTxPostgres(t *testing.T) {
 				}
 				return
 			}
-			if name == "stored_pair" {
+			if name == "stored_pair" || name == "stored_pair_nanoseconds" || name == "stored_pair_wrong_timestamp" {
 				tx := begin(sql.LevelReadCommitted)
 				defer tx.Rollback()
 				check := func() error {
@@ -128,6 +131,9 @@ func TestDRAHistorySameTxPostgres(t *testing.T) {
 				}
 				for i, a := range attestations {
 					st := a.Statement
+					if name == "stored_pair_wrong_timestamp" && i == 1 {
+						st.ObservedAt = st.ObservedAt.Add(time.Microsecond)
+					}
 					if _, err := tx.ExecContext(ctx, `INSERT INTO public.dra_history_attestations
 						(tenant_id,provider_id,cluster_id,namespace,delete_operation_id,source_role,source_id,key_id,content_digest,observed_at,signature)
 						VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
@@ -141,8 +147,19 @@ func TestDRAHistorySameTxPostgres(t *testing.T) {
 						}
 					}
 				}
+				if name == "stored_pair_wrong_timestamp" {
+					if err := check(); !errors.Is(err, provider.ErrDRAReceiptSourceUntrusted) {
+						t.Fatalf("wrong durable timestamp accepted: %v", err)
+					}
+					return
+				}
 				if err := check(); err != nil {
 					t.Fatalf("exact durable pair rejected: %v", err)
+				}
+				changedOps := ops
+				changedOps.Absence.Observation.ObservedAt = ops.Absence.Observation.ObservedAt.Add(time.Nanosecond)
+				if err := verifyStoredDRAHistoryRecordsSameTx(ctx, tx, scope, identities, pin, queue, changedOps); !errors.Is(err, provider.ErrDRAReceiptSourceUntrusted) {
+					t.Fatalf("different exact source timestamp accepted: %v", err)
 				}
 				changed := pin
 				changed.DeleteOperationID += "-other"
