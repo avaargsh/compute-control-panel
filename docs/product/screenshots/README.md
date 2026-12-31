@@ -1,43 +1,52 @@
-# Actual CCP React Demo screenshots
+# Actual CCP React Console screenshots
 
-These unmodified PNGs come from the real Chromium browser acceptance of
-CCP's synthetic Demo. They show resource reports, not physical GPU inventory,
-free capacity, utilization or production device health.
+These eight unmodified PNGs come from real Chromium acceptance in the
+[successful main React Console CI run](https://github.com/avaargsh/compute-control-panel/actions/runs/51565588913).
+They show resource reports, not physical GPU inventory, free capacity,
+utilization or production device health.
 
-- [Successful React Console CI run](https://github.com/avaargsh/compute-control-panel/actions/runs/51483010239)
-- Tested source commit: `37e22fa5135ec500af2f59b9401992315379283e`
-- Tested source tree: `3d7ad73123722a9e3a100a16b604aedd5269592b`
-- The actual UI merge [5b79e7a](https://github.com/avaargsh/compute-control-panel/commit/5b79e7a65ccee90e0b8b3883225bb018d6c1c421)
-  has exactly that tree. Subsequent documentation-only edits do not change
-  the application shown here.
-- Original [browser evidence artifact](https://github.com/avaargsh/compute-control-panel/actions/runs/51483010239/artifacts/17726805212)
-  SHA-256: `66b78a16a22161f35720f2f39859b55a367a8ea80baa3a59c6b586c001584925`.
-  CI artifacts may expire and GitHub may require sign-in.
+- Tested source: `ae01de403ecfd5811008bfb0ba09244f231a2b09`
+- Tested source tree: `2372798f4032836b40984390ef9e02d5d998c840`
+- Browser evidence artifact: `17759798501` (historical CI retention until
+  2026-12-31 10:31 UTC).
+- Original wrapper ZIP SHA-256:
+  `0832396c556c1f5922d0b10286a085c3acb1e85d5e2b4d20521cefffffaf4c44`.
 
-## Desktop
+The screenshots and original Linux/amd64 preview share the tested source.
+They are retained here regardless of Actions artifact retention. The
+per-image checksums are in [SHA256SUMS](SHA256SUMS); verify them with
+`sha256sum -c SHA256SUMS` from this directory. The source-only installation is documented in the
+[React preview bundle guide](../../operations/REACT-PREVIEW-BUNDLE.md).
+The Demo uses explicitly synthetic observations; the Live lane uses an
+isolated, authenticated HTTPS Node-inventory fixture, not a physical cluster.
+The separate real Kind reader acceptance is reported in the same CI run.
 
-![Synthetic GPU resource reports, light theme, 1440 px](demo-light-gpus-1440.png)
+## Synthetic Demo
 
-![Synthetic GPU resource reports, dark theme, 1440 px](demo-dark-gpus-1440.png)
+### Desktop
 
-## Mobile
+![Synthetic GPU resource reports, light, 1440 px](demo-light-gpus-1440.png)
 
-The full page is vertically scrollable. The report table has its own
-horizontal scrolling region on narrow screens.
+![Synthetic GPU resource reports, dark, 1440 px](demo-dark-gpus-1440.png)
 
-![Synthetic Demo, light theme, 390 px](demo-light-gpus-390.png)
+### Mobile
 
-![Synthetic Demo, dark theme, 390 px](demo-dark-gpus-390.png)
+The page is vertically scrollable. Wide reports scroll inside their own
+labelled table region.
 
-## Install the matching unsigned candidate
+![Synthetic Demo, light, 390 px](demo-light-gpus-390.png)
 
-Download the verified [Linux amd64 React preview artifact](https://github.com/avaargsh/compute-control-panel/actions/runs/51483010239/artifacts/17725813077)
-while retained. It is a CI candidate, not a GitHub Release. Verify the
-outer ZIP against the digest recorded with the CI artifact
-(`c3fac2f0e74225272525b19783d442fcba92869065d6ea2ab43373f8f69bc247`).
-The contained archive `ccp-react-preview-37e22fa5135ec500af2f59b9401992315379283e-linux-amd64.tar.gz`
-has SHA-256 `9ac26be17367365152b222c5a4ee143c5ed6a2043f8b48d7db76af929ed24e05`.
-Use the trusted [React preview verifier and installation guide](../../operations/REACT-PREVIEW-BUNDLE.md)
-from the verified source revision above. No signature or production acceptance
-is asserted. If the download has expired, build the pinned source revision in
-a new checkout using the [README](../../../README.md).
+![Synthetic Demo, dark, 390 px](demo-dark-gpus-390.png)
+
+## Authenticated Live (HTTPS fixture)
+
+These are actual read-only Live browser views backed by the isolated
+inventory fixture. They do not establish physical GPU identity or health.
+
+![Live GPU resource reports, light, 1440 px](live-light-gpus-1440.png)
+
+![Live GPU resource reports, dark, 1440 px](live-dark-gpus-1440.png)
+
+![Live fixture, light, 390 px](live-light-gpus-390.png)
+
+![Live fixture, dark, 390 px](live-dark-gpus-390.png)

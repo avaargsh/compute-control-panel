@@ -7,41 +7,52 @@ legacy UI/API-only behavior is unchanged; use `-ui-react` explicitly.
 
 ## Verified fixed preview
 
-The tested [main React workflow run 51496125760](https://github.com/avaargsh/compute-control-panel/actions/runs/51496125760)
-produced the [native Linux/amd64 preview artifact 17730409114](https://github.com/avaargsh/compute-control-panel/actions/runs/51496125760/artifacts/17730409114)
-from `689199424e34244e0219028c80b38ef2e418e674`.
+The successful [main React workflow run 51565588913](https://github.com/avaargsh/compute-control-panel/actions/runs/51565588913)
+produced the native Linux/amd64 preview, Docker image, Helm reader chart and
+real browser evidence from `ae01de403ecfd5811008bfb0ba09244f231a2b09`.
+These are historical CI artifacts, **not a permanent release download**.
 
-- GitHub wrapper ZIP SHA-256: `d208a0665367595d6a4c7e8f7117d0890770e9ea4dd40518c1725991c49b5f1b`.
-- Inner `.tar.gz` SHA-256: `0b28b3f55008fa5bc8eca69b217c9775c3d2f3371d6b823dff9490f9b00216d1`.
-- GitHub artifact expiry: 2026-12-31 03:02 UTC; sign-in and repository read access are required to download it. Demo use does not need GitHub credentials.
+- Native preview artifact 17759028157 (retention until 2026-12-31 10:33 UTC).
+- GitHub wrapper ZIP SHA-256: `30c438458765f1f2a27ecfae4b91e760baa468172f2b3ff459f4138f6dfd9142`.
+- Inner `.tar.gz` SHA-256: `4948f18ccfcf488045bf26777d4a269d90c841864feef73bdca32cb2a81741ec`.
+- Real browser evidence is [preserved in the screenshot gallery](../product/screenshots/README.md).
+  The Live screenshot lane uses an isolated HTTPS inventory fixture, not
+  physical GPU hardware.
 
-First verify the wrapper ZIP digest; extract the archive and sidecar together.
-Pass the **inner archive** digest, never the ZIP digest, to the verifier below
-from a trusted checkout of that exact source. These checksums are integrity
-checks, not a publisher signature. The original screenshot run is separate.
-If the download is unavailable, either select a later independently accepted
-artifact with its own exact source and digests, or use this fixed public-source
-fallback. It requires Go 1.27.5, Node 22, npm, Git and Python 3, but no GPU,
-Kubernetes, PostgreSQL or GitHub read credential:
+For a retained copy, first verify the wrapper ZIP and extract the archive
+and sidecar together. Pass the **inner archive** digest, never the ZIP digest,
+to the verifier below from a trusted checkout of that exact source.
+These checksums are integrity checks, not a publisher signature.
+
+### Durable public-source install
+
+The source fallback does not depend on artifact retention, GPU, Kubernetes,
+PostgreSQL or GitHub read credentials. It requires Go 1.27.5, Node 22, npm,
+make, Git, Bash, Python 3 and network access for dependency downloads:
 
 ```sh
 git clone https://github.com/avaargsh/compute-control-panel.git
 cd compute-control-panel
-git checkout --detach 689199424e34244e0219028c80b38ef2e418e674
-export GOTOOLCHAIN=local
-bash scripts/doctor.sh --json
-(cd web && npm ci --no-audit --no-fund)
-make build-react
+git checkout --detach ae01de403ecfd5811008bfb0ba09244f231a2b09
+python3 -B scripts/react-first-run.py --expect-source ae01de403ecfd5811008bfb0ba09244f231a2b09
+```
+
+The command builds, starts an isolated Demo, independently checks three
+synthetic Nodes and two GPU resource reports, then stops that exact process.
+It emits a JSON receipt with the source, build version, synthetic result and
+interactive start command. Use that command (below) from the same checkout
+to start a separate interactive instance:
+
+```sh
 bin/react/ccp-demo -addr 127.0.0.1:0 -ui-react
 ```
 
-The source build is not the signed or byte-identical CI archive. From another
-terminal in the same trusted checkout, set `origin` to the actual printed
-loopback URL and run `python3 -B scripts/verify-demo.py --json --origin "$origin"`.
-Confirm three synthetic nodes, two GPU resource reports, their node/provenance
-and unknown physical status. Return only the verified facts and stop the
-owned foreground process with Ctrl-C. Do not stop another process or delete
-an existing installation.
+Open the printed loopback URL. From another terminal use its actual
+`origin` with `python3 -B scripts/verify-demo.py --json --origin "$origin"`.
+Confirm the expected synthetic facts and unknown physical status, then stop
+the owned foreground process with Ctrl-C. Do not stop unrelated processes
+or delete an existing installation. Source builds are not signed or
+byte-identical to the CI archive.
 
 ## Verify before extracting
 

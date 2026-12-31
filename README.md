@@ -23,16 +23,19 @@ Copy this instruction into Codex or another coding agent:
 
 ### No GitHub download account? / 无需下载账户
 
-From a **fresh checkout of an independently selected, trusted CCP commit**,
-run the source first-run command (Go SDK, Node 22, npm, make, Git, Bash and
-Python 3 are required; network access is needed for dependency downloads):
+The durable installation path is a fresh checkout of the independently tested
+public source (Go 1.27.5, Node 22, npm, make, Git, Bash and Python 3 are
+required; network access is needed for dependency downloads):
 
 ```bash
-python3 -B scripts/react-first-run.py --expect-source "$trusted_source_sha"
+git clone https://github.com/avaargsh/compute-control-panel.git
+cd compute-control-panel
+git checkout --detach ae01de403ecfd5811008bfb0ba09244f231a2b09
+python3 -B scripts/react-first-run.py --expect-source ae01de403ecfd5811008bfb0ba09244f231a2b09
 ```
 
-Set `trusted_source_sha` to the full reviewed commit of your new checkout,
-not an arbitrary or moving branch name. The command checks the revision and
+For another independently reviewed revision, pin its full commit SHA in both
+commands, not an arbitrary or moving branch name. The command checks the revision and
 preflight, installs lockfile dependencies, builds the React preview, starts
 an isolated OS-assigned loopback instance, verifies the synthetic business
 scenario and stops that instance. It emits a single JSON receipt; build logs
@@ -46,17 +49,18 @@ release. The fixed historical source fallback below remains available.
 
 ![CCP synthetic GPU resource report, light desktop theme](docs/product/screenshots/demo-light-gpus-1440.png)
 
-**Synthetic Demo:** these are actual Chromium screenshots of the verified React
-preview, not device-health or production claims. See [dark theme and mobile screenshots](docs/product/screenshots/README.md)
-and the [exact CI run](https://github.com/avaargsh/compute-control-panel/actions/runs/51483010239).
-The tested merge commit `37e22fa` has the same source tree as main's UI merge
-`5b79e7a`; that run is the screenshot evidence, not the current download.
+**Synthetic Demo:** actual Chromium screenshots of the verified React preview,
+not device-health or production claims. See [desktop and mobile screenshots,
+both themes, Demo and fixture-backed Live](docs/product/screenshots/README.md)
+from the [successful main CI run](https://github.com/avaargsh/compute-control-panel/actions/runs/51565588913)
+at `ae01de403ecfd5811008bfb0ba09244f231a2b09`.
 
-**Verified fixed Linux/amd64 React preview:** [archive + checksum](https://github.com/avaargsh/compute-control-panel/actions/runs/51496125760/artifacts/17730409114)
-from exact main `689199424e34244e0219028c80b38ef2e418e674`. GitHub Actions
-artifacts require signed-in repository access and expire 2026-12-31 UTC.
-[Verify the archive or build the same pinned source without a download account](docs/operations/REACT-PREVIEW-BUNDLE.md#verified-fixed-preview).
-This is not a signed GitHub Release or physical GPU acceptance.
+**Verified fixed Linux/amd64 React preview:** the same run produced the
+native preview, Docker image and Helm reader chart. Actions archives require
+authorized GitHub access and have finite retention; they are historical
+evidence, not a permanent download or signed Release. Use the fixed-source
+install above, or [verify a retained archive](docs/operations/REACT-PREVIEW-BUNDLE.md#verified-fixed-preview).
+No physical GPU or production acceptance is claimed.
 
 ## Try the local Demo
 
