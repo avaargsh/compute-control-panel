@@ -13,7 +13,11 @@ utilization or production device health.
   `0832396c556c1f5922d0b10286a085c3acb1e85d5e2b4d20521cefffffaf4c44`.
 
 The screenshots and original Linux/amd64 preview share the tested source.
-They are retained here regardless of Actions artifact retention. The
+They are retained here regardless of Actions artifact retention. The newer
+source-install pin includes the dev-only WebSocket lockfile security fix
+([#369](https://github.com/avaargsh/compute-control-panel/pull/369)); all five
+built React asset files matched the earlier source byte-for-byte. These
+images retain their original capture provenance, not the newer revision. The
 per-image checksums are in [SHA256SUMS](SHA256SUMS); verify them with
 `sha256sum -c SHA256SUMS` from this directory. The source-only installation is documented in the
 [React preview bundle guide](../../operations/REACT-PREVIEW-BUNDLE.md).

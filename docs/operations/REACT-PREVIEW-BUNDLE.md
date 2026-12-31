@@ -33,8 +33,8 @@ make, Git, Bash, Python 3 and network access for dependency downloads:
 ```sh
 git clone https://github.com/avaargsh/compute-control-panel.git
 cd compute-control-panel
-git checkout --detach ae01de403ecfd5811008bfb0ba09244f231a2b09
-python3 -B scripts/react-first-run.py --expect-source ae01de403ecfd5811008bfb0ba09244f231a2b09
+git checkout --detach d9c1319465f08825bfaea8cf9dc2cd5160542344
+python3 -B scripts/react-first-run.py --expect-source d9c1319465f08825bfaea8cf9dc2cd5160542344
 ```
 
 The command builds, starts an isolated Demo, independently checks three

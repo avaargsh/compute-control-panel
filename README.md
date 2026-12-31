@@ -30,8 +30,8 @@ required; network access is needed for dependency downloads):
 ```bash
 git clone https://github.com/avaargsh/compute-control-panel.git
 cd compute-control-panel
-git checkout --detach ae01de403ecfd5811008bfb0ba09244f231a2b09
-python3 -B scripts/react-first-run.py --expect-source ae01de403ecfd5811008bfb0ba09244f231a2b09
+git checkout --detach d9c1319465f08825bfaea8cf9dc2cd5160542344
+python3 -B scripts/react-first-run.py --expect-source d9c1319465f08825bfaea8cf9dc2cd5160542344
 ```
 
 For another independently reviewed revision, pin its full commit SHA in both
@@ -43,7 +43,7 @@ go to stderr. On success the receipt includes the explicit command to start
 the installed preview for interactive use. It refuses dirty or previously
 built checkouts, never stops unrelated processes and does not change cluster
 permissions. This is an unsigned source build, not an anonymous binary
-release. The fixed historical source fallback below remains available.
+release. This pinned source includes the dev-only WebSocket security update ([#369](https://github.com/avaargsh/compute-control-panel/pull/369)).
 
 ## Actual product preview / 真实运行截图
 
