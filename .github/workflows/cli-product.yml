@@ -20,6 +20,7 @@ on:
       - 'scripts/installed-console-smoke.py'
       - 'scripts/installed-node-nvidia-smoke.py'
       - 'scripts/installed-metax-smoke.py'
+      - 'scripts/installed-benchmark-smoke.py'
       - 'scripts/package-candidate.sh'
       - 'scripts/check-release-identity.sh'
       - 'scripts/test-release-identity.sh'
@@ -62,6 +63,7 @@ on:
       - 'scripts/installed-console-smoke.py'
       - 'scripts/installed-node-nvidia-smoke.py'
       - 'scripts/installed-metax-smoke.py'
+      - 'scripts/installed-benchmark-smoke.py'
       - 'scripts/package-candidate.sh'
       - 'scripts/check-release-identity.sh'
       - 'scripts/test-release-identity.sh'
@@ -331,6 +333,7 @@ jobs:
               raise SystemExit("benchmark digest rejection or source preservation failed")
           print("benchmark_raw_process=PASS fixture=synthetic evidence=UNATTESTED digest_rejection=verified input=preserved production=false")
           PY
+          python3 scripts/installed-benchmark-smoke.py "$binary" "$expected"
           printf 'benchmark_source_build=PASS source_sha=%s version=verified modes=report,memory,scan,calibrate packaged=false production=false\n' "$EXPECTED_SOURCE_SHA"
       - name: Rehearse real Go release packaging in isolated local Git fixture (not for distribution)
         shell: bash
