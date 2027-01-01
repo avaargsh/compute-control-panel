@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"database/sql"
+	"time"
 
 	"github.com/avaargsh/compute-control-panel/internal/provider"
 	"github.com/avaargsh/compute-control-panel/internal/store/postgres"
@@ -89,6 +90,16 @@ func verifyStoredDRAHistoryRecordsSameTx(ctx context.Context, tx *sql.Tx, scope 
 	signed, err := readDRAHistoryAttestations(ctx, tx, scope, pin.DeleteOperationID)
 	if err != nil {
 		return err
+	}
+	// PostgreSQL timestamptz stores microseconds, but the signed provider
+	// observation can contain nanoseconds. Require its exact stored projection
+	// before recovering the original instant from independently loaded facts.
+	// The signature and content digest still verify the full original instant.
+	for i, want := range [2]time.Time{pin.ObservedAt, ops.Absence.Observation.ObservedAt} {
+		if !signed[i].Statement.ObservedAt.Equal(want.Truncate(time.Microsecond)) {
+			return provider.ErrDRAReceiptSourceUntrusted
+		}
+		signed[i].Statement.ObservedAt = want
 	}
 	return verifyDRAHistoryRecordsSameTx(ctx, tx, scope, ids, pin, queue, ops, signed)
 }
