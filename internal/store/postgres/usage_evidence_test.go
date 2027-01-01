@@ -107,8 +107,23 @@ func fixtureEvidencePolicy() economics.EvidencePolicy {
 	}
 }
 
+// A fixture approval must be current when the real transactional database
+// clock validates it. Keep the frozen historical evidence/AsOf unchanged,
+// and freeze this canonical expiry once per fixture (never per lookup).
+func fixtureEvidencePolicyExpiry(t *testing.T, db *sql.DB) time.Time {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var now time.Time
+	if err := db.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
+		t.Fatal(err)
+	}
+	return now.UTC().Add(time.Hour).Truncate(time.Microsecond)
+}
+
 func newTestEvidenceRepo(t *testing.T, db *sql.DB) *Repository {
 	t.Helper()
+	effectiveUntil := fixtureEvidencePolicyExpiry(t, db)
 	repo, err := NewRepositoryWithEvidencePolicyAuthority(testEvidenceWriterDB(t, db), EvidencePolicyAuthorityFunc(
 		func(ctx context.Context, tenantID, providerID, version string) (TrustedEvidencePolicy, error) {
 			policy := fixtureEvidencePolicy()
@@ -118,7 +133,7 @@ func newTestEvidenceRepo(t *testing.T, db *sql.DB) *Repository {
 			approved := TrustedEvidencePolicy{
 				TenantID: tenantID, ProviderID: providerID, Policy: policy,
 				EffectiveFrom:  time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC),
-				EffectiveUntil: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC),
+				EffectiveUntil: effectiveUntil,
 				Revision:       1,
 			}
 			// Only the isolated PG integration test authority provisions
