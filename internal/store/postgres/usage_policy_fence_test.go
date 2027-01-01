@@ -218,7 +218,7 @@ func TestPersistUsageEvidenceSetRejectsUnprovisionedRevokedAndStalePolicyRevisio
 		ProviderID:     params.Evidence.ProviderID,
 		Policy:         fixtureEvidencePolicy(),
 		EffectiveFrom:  time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC),
-		EffectiveUntil: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC),
+		EffectiveUntil: fixtureEvidencePolicyExpiry(t, db),
 		Revision:       1,
 	}
 	writerDB := testEvidenceWriterDB(t, db)
